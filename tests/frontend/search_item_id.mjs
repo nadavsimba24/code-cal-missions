@@ -128,6 +128,25 @@ ck('but a single letter unfolds nothing while the word is still being typed',
    st.openSubs.size===0, [...st.openSubs].join());
 st.openSubs.clear();
 
+// ── and the open panel shows the sub-item that answered, not all of them ──
+let mode='client';
+const searchedSubs=new Function('st','filterMode',grab('searchedSubs')+'\nreturn searchedSubs;')(st,()=>mode);
+const SUBS=[{id:61,title:'הזמנת חומרים'},{id:62,title:'ניקוי חצר'},{id:63,title:'חומרים לגינה'}];
+const shown=q=>{ st.filters.q=q; return searchedSubs(SUBS).map(s=>s.id).join(); };
+ck('a search by a sub-item\'s name shows the sub-items it matched',
+   shown('חומרים')==='61,63', shown('חומרים'));
+ck('a parent found by its own title still opens on all of its sub-items',
+   shown('שיפוץ')==='61,62,63', shown('שיפוץ'));
+ck('no search, no cut', shown('')==='61,62,63', shown(''));
+ck('a single letter cuts nothing, the same line the panel opens at',
+   shown('ח')==='61,62,63', shown('ח'));
+mode='server';
+ck('past the threshold the server\'s answer is used as it came',
+   shown('חומרים')==='61,62,63', shown('חומרים'));
+mode='client'; st.filters.q='';
+ck('the export reads the whole board, not the search',
+   !/searchedSubs/.test(grab('sortedSubs')));
+
 // ── the rule is stated where it is applied ────────────────────────────────
 ck('what an id looks like is written down once, not in each place that asks',
    /^const IS_ITEM_ID=\/\^\\d\{3,\}\$\/;$/m.test(src)

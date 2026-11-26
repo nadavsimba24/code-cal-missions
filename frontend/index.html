@@ -18533,6 +18533,9 @@ function chatBtnHTML(t){
 function itemRow(t,col){
   const subs=sortedSubs(t.subtasks||[]);
   const cnt=subs.length;
+  // the panel narrows to what the search found; the badge still counts them
+  // all. Through a typeof: harnesses run this function on its own.
+  const shownSubs=(typeof searchedSubs==='function')?searchedSubs(subs):subs;
   const open=st.openSubs.has(t.id);
   const parent=`
     <tr data-tid="${t.id}" class="${st.selected.has(t.id)?'row-sel':''}">
@@ -18581,7 +18584,7 @@ function itemRow(t,col){
 
      So: one cell, spanning, and the 46px indent that was always there. */
   const wrap=`<tr class="sub-wrap" data-parent="${t.id}" style="display:${open?'table-row':'none'}">
-      <td class="sub-wrap-cell" colspan="${totalCols()+1}">${open?subPanelHTML(t,subs,col):''}</td></tr>`;
+      <td class="sub-wrap-cell" colspan="${totalCols()+1}">${open?subPanelHTML(t,shownSubs,col):''}</td></tr>`;
   return parent+wrap;
 }
 /* One parent's sub-items as an independent, indented panel: a narrower table
@@ -18693,6 +18696,25 @@ function subItemRowHTML(s,cols,admin,parentId){
     </tr>`;
 }
 /* sub-item rows are sorted on their own, so sorting them never reorders the items */
+/* Under a search, an open panel shows the sub-items that answered it.
+
+   The server already cuts this way past the threshold — a matching parent
+   shows only its matching sub-items (the hierarchy rules in /items/query) —
+   so a board under it showed every sub-item of the parent that a search had
+   found through ONE of them, and the reader was left hunting through the
+   panel for the row the search was about.
+
+   Only when at least one sub-item matches: a parent found by its own title
+   opens on all of its sub-items, as before. Not past the threshold, where
+   t.subtasks is the server's answer and already cut. Not for a single
+   letter, the same line setSearch draws. The export reads sortedSubs and is
+   untouched — it is the board, not the search. */
+function searchedSubs(subs){
+  const q=((st.filters&&st.filters.q)||'').trim().toLowerCase();
+  if(q.length<2 || (typeof filterMode==='function' && filterMode()==='server')) return subs;
+  const hit=(subs||[]).filter(s=>(s.title||'').toLowerCase().includes(q));
+  return hit.length?hit:subs;
+}
 function sortedSubs(subs){
   const cs=st.subSort;
   if(!cs||!cs.key)return subs;
@@ -24149,7 +24171,7 @@ function toggleSubs(e,id){
     const t=findAnyTask(id);
     if(t){
       const g=((st.board&&st.board.groups)||[]).find(x=>x.id===t.group_id);
-      cell.innerHTML=subPanelHTML(t,sortedSubs(t.subtasks||[]),(g&&g.color)||'#0073ea');
+      cell.innerHTML=subPanelHTML(t,searchedSubs(sortedSubs(t.subtasks||[])),(g&&g.color)||'#0073ea');
       const sb=cell.querySelector('.sub-body[data-parent]');
       if(sb&&window.Sortable)subSortableOn(sb);
       try{ fitLinkChips(cell); }catch(e){}
