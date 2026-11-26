@@ -23142,7 +23142,30 @@ def _notice_of(db, cfg, task, board, event=None, human=None, owner=None):
             bool(n.get("mail")))
 
 
-def _automation_notice_mail(db, uid, task, board, title, body):
+def _notice_subject_of(db, cfg, task, board, event=None, human=None, owner=None):
+    """The mail subject this rule wrote, resolved against THIS item — or None
+    for the subject this system has always sent.
+
+    Flattened again after the values land, not only at the save: the rule
+    holds "תזכורת: {{field.<notes>}}" on one line, and a long-text cell that
+    resolves into it can carry newlines of its own. A newline in a subject is
+    a header injection waiting for the right cell, so it becomes a space here,
+    and the cap is re-applied because a value can be longer than the token.
+    A subject that resolves to nothing (every value it names is empty) falls
+    back to the default rather than sending a mail with no subject at all.
+    """
+    n = cfg.get("notice")
+    if not isinstance(n, dict):
+        return None
+    raw = str(n.get("subject") or "").strip()
+    if not raw:
+        return None
+    said = _resolve_tokens(db, raw, task, board, event, human, owner)
+    said = " ".join(str(said or "").split())[:recipes.NOTICE_SUBJECT_MAX]
+    return said or None
+
+
+def _automation_notice_mail(db, uid, task, board, title, body, subject=None):
     """(to, subject, html) for a notice going out by mail — or None.
 
     Deliberately NOT routed through _item_mail. That one refuses to tell the
@@ -23154,7 +23177,10 @@ def _automation_notice_mail(db, uid, task, board, title, body):
 
     The wording is the rule's own, already resolved. It arrives as text and is
     escaped here — a notice is written in a textarea, and what somebody typed
-    into one is not HTML.
+    into one is not HTML. `subject` is the rule's own subject line, already
+    resolved and flattened (see _notice_subject_of); None keeps the old one.
+    The subject is not escaped: it is a header, not HTML, and a mail client
+    shows it as text.
     """
     if not uid or task is None or not _board_notify_on(board):
         return None
@@ -23164,7 +23190,7 @@ def _automation_notice_mail(db, uid, task, board, title, body):
     bname = board.name if board else ""
     sentence = _mail_esc(body).replace("\n", "<br>")
     return (to.email,
-            f'{title} — בלוח "{bname}" במערכת MISSIONS',
+            subject or f'{title} — בלוח "{bname}" במערכת MISSIONS',
             _item_mail_html(f'{_mail_esc(title)} — בלוח "{_mail_esc(bname)}"',
                             to.name, sentence, "כניסה לרשומה",
                             _item_link(task.board_id, task.id, _app_base_url(None))))
@@ -23453,8 +23479,9 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
         if _by_mail:
             # queued, not sent: the row and the mail announce the same thing,
             # and the mail must not leave ahead of the commit
+            _subj = _notice_subject_of(db, cfg, task, board, event, human, owner)
             _mail_when_committed(db, [_automation_notice_mail(db, uid, task, board,
-                                                              _title, _text)
+                                                              _title, _text, _subj)
                                       for uid in who])
     elif act == "assign_person":
         u = db.query(User).filter(User.id == cfg.get("person")).first()
@@ -30094,6 +30121,9 @@ def _test_action_row(db, board, task, key, values, cur_status, cur_prio, viewer=
             extra = " · נוסח: " + (said[:160] + ("…" if len(said) > 160 else ""))
             if by_mail:
                 extra += " · נשלחת גם במייל"
+                subj = _notice_subject_of(db, values, task, board)
+                if subj:
+                    extra += " · נושא: " + subj
         return {"what": "שליחת התראה", "to": who, "from": "", "no_op": no_op,
                 "note": note + (" · בבדיקה לא נשלחת התראה" if not no_op else "") + extra}
     if key == "create_in_board":

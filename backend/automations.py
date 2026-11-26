@@ -1467,6 +1467,12 @@ def field_optional(f):
 # notice this system has always sent, which is what every rule written before
 # now holds.
 NOTICE_MAX = 2000
+# The mail's subject line, when the rule names one. A subject is what decides
+# whether the mail is opened at all — "תזכורת: {{item.name}}" in an inbox of
+# forty reminders is the one somebody finds, "אוטומציה הופעלה — בלוח …" is
+# forty of the same line. Mail-only: in the bell the rule's own name stays the
+# heading, because there it is how a person tells which rule spoke.
+NOTICE_SUBJECT_MAX = 200
 
 
 def notice_value(raw):
@@ -1485,15 +1491,25 @@ def notice_value(raw):
     if not isinstance(raw, dict):
         return None, "נוסח התראה לא תקין"
     text = str(raw.get("text") or "").strip()[:NOTICE_MAX]
+    # One line by nature — a newline in a subject header is either lost or,
+    # worse, read as the start of another header. Flattened at the save so
+    # what is stored is what will be sent; values from the item are
+    # flattened again after they resolve (see _notice_of).
+    subject = " ".join(str(raw.get("subject") or "").split())[:NOTICE_SUBJECT_MAX]
     if not text:
         # the mail switch on its own says nothing to send — and a notice with
         # no wording is not a notice, it is the default one with a flag beside
         # it that nobody would find again
         return None, None
-    bad = unknown_tokens(text)
+    bad = unknown_tokens(text) or unknown_tokens(subject)
     if bad:
         return None, "ערך דינמי לא מוכר: {{" + bad[0] + "}}"
-    return {"text": text, "mail": bool(raw.get("mail"))}, None
+    out = {"text": text, "mail": bool(raw.get("mail"))}
+    if subject:
+        # only where somebody wrote one: an absent key is the subject this
+        # system has always sent, and every rule written before now holds that
+        out["subject"] = subject
+    return out, None
 
 
 def pick_key(f):

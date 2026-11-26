@@ -641,6 +641,13 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
   border:1px solid var(--border-strong);border-radius:8px;background:var(--surface);
   color:var(--text);font-family:inherit;font-size:13.5px;line-height:1.6}
 .au-notice:focus{outline:none;border-color:var(--primary)}
+/* The mail's subject — one line, so the same box without the paragraph room.
+   Hidden until «לשלוח גם במייל» is on: a subject for a mail that will not be
+   sent is a field she fills in for nothing. */
+.au-notice-subj{margin-top:8px;padding-inline-start:28px}
+.au-notice-subj[hidden]{display:none}
+.au-notice-subj input{min-height:0;height:38px;max-height:none;resize:none}
+.au-notice-subj label{display:block;font-size:12.5px;font-weight:600;margin-bottom:4px}
 .au-tok{margin:4px 0}
 /* A typed value and the button that keeps it, on one line. The button used to
    be an rm-item under the token menu — the same row a menu OPTION is drawn
@@ -13328,6 +13335,7 @@ const Automations = {
                    :this.building.values;
     const cur=(vals[key]||{}).v||null;
     const text=this.tokensToNames((cur&&cur.text)||''), mail=!!(cur&&cur.mail);
+    const subj=this.tokensToNames((cur&&cur.subject)||'');
     showModal(`<h2><i class="fa-solid fa-bell" style="color:var(--primary)"></i> נוסח ההתראה</h2>
       <div class="mbody">
         <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:10px"><i class="fa-solid fa-circle-info"></i>
@@ -13339,12 +13347,20 @@ const Automations = {
                   placeholder="היי,&#10;תזכורת להמשך טיפול&#10;לרשות: {{שם הפריט}}&#10;תודה.">${esc(text)}</textarea>
         ${this.tokenMenuHTML('au-notice')}
         <label class="subc-opt" style="align-items:center;margin-top:10px">
-          <input type="checkbox" id="au-notice-mail" ${mail?'checked':''}>
+          <input type="checkbox" id="au-notice-mail" ${mail?'checked':''}
+                 onchange="document.getElementById('au-notice-subj').hidden=!this.checked">
           <span style="display:flex;flex-direction:column;gap:2px">
             <b style="font-weight:600">לשלוח גם במייל</b>
             <small style="color:var(--text-light);font-size:11.5px">בנוסף להתראה במערכת, לכתובת הרשומה לנמען</small>
           </span>
         </label>
+        <div id="au-notice-subj" class="au-notice-subj" ${mail?'':'hidden'}>
+          <label for="au-notice-subject">נושא המייל</label>
+          <input id="au-notice-subject" class="au-notice" type="text" maxlength="200"
+                 placeholder="תזכורת: {{שם הפריט}} — ריק משאיר את הנושא הרגיל"
+                 value="${esc(subj)}">
+          ${this.tokenMenuHTML('au-notice-subject')}
+        </div>
       </div>
       <div class="mfoot">
         <button class="btn btn-primary" onclick="Automations.saveNotice()"><i class="fa-solid fa-check"></i> שמור נוסח</button>
@@ -13366,20 +13382,27 @@ const Automations = {
     // back to the codes the engine resolves — see tokensToNames for why the
     // box and the wire hold different things
     const text=this.namesToTokens(((ta&&ta.value)||'').trim());
+    // The subject is kept only while the mail is on — the box is hidden when
+    // it is off, and a subject nobody can see is not one she chose to keep.
+    // One line: whatever was pasted with a newline in it is flattened here,
+    // as the server does too.
+    const sj=document.getElementById('au-notice-subject');
+    const subject=mail?this.namesToTokens(((sj&&sj.value)||'').split(/\s+/).join(' ').trim()):'';
     /* Said here rather than only at the save. The server refuses an unknown
        value and is the authority, but by the time it answers the dialog has
        closed and the text is gone; this keeps her in front of the word she
        mistyped. */
-    const bad=this.unknownTokens(text);
-    if(bad.length){
-      toast('אין ערך בשם «'+bad[0]+'» — אפשר לבחור ערך מתוך «ערך מהפריט»');
-      if(ta)ta.focus();
+    const bad=this.unknownTokens(text), badS=this.unknownTokens(subject);
+    if(bad.length||badS.length){
+      toast('אין ערך בשם «'+(bad[0]||badS[0])+'» — אפשר לבחור ערך מתוך «ערך מהפריט»');
+      const f=bad.length?ta:sj; if(f)f.focus();
       return;
     }
     // empty is the default notice, not a notice that says nothing — so an
     // empty box with the mail switch on clears the blank rather than storing a
     // flag nobody would ever find again
-    this._putBlank(c, text?{v:{text:text,mail:mail},label:'התראה מותאמת',color:''}:undefined);
+    const v={text:text,mail:mail}; if(subject) v.subject=subject;
+    this._putBlank(c, text?{v:v,label:'התראה מותאמת',color:''}:undefined);
     this._noticeBack();
   },
   clearNotice(){
