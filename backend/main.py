@@ -10699,6 +10699,223 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         return out
 
 
+# ── a board's serialized rows, kept between opens ────────────────────────
+# Opening board 244 (973 items, 39 columns) spent ~920ms in one phase —
+# `serialize`, turning the same rows into the same dicts — and then ~120ms more
+# warming the caches serialize reads from. Nearly every open of a board answers
+# exactly what the previous open did: nobody wrote anything in between.
+#
+# So the rows a reader was last handed are kept, with a FINGERPRINT of
+# everything they were built from, and reused while the fingerprint is the
+# same. The fingerprint is a handful of aggregate queries — counts, maxima and
+# sums over the rows that feed serialization — which cost a few milliseconds
+# where serialization cost a second.
+#
+# Why a fingerprint and not invalidation on write: there are hundreds of routes
+# that write a task, a comment, an assignee or a link, and an invalidation call
+# missing from one of them is a board that silently shows yesterday. A
+# fingerprint does not depend on anybody remembering anything; it asks the
+# database what is true now.
+#
+# What it covers, and why each part is in it:
+#   · the board's tasks and the FAR boards' — every board a linked id on this
+#     board lives on. Count, max id, max updated_at, max deleted_at, soft-
+#     deleted included. Task.updated_at has onupdate, so any write to a row
+#     moves it — including the per-item permission overrides, which live on
+#     the row; a far item closed to the reader moves its own board's part.
+#   · their assignees — an association table, which moves no updated_at.
+#   · the board's comments (the count and the last one ride on every row).
+#   · the board's two-way link rows.
+#   · the board's open column conversions and their unresolved cells.
+#   · the settings, environment and bin state of the board and the far boards —
+#     columns, column permissions, the status labels a mirror reads, and the
+#     environment that decides who may see a public far board.
+#   · the reader: role, active flag, and every board / workspace / environment
+#     membership — a link is shown only if the reader may open the far item —
+#     and the role-permission table those memberships are read through.
+#   · the user directory's names and pictures, which assignees carry.
+# The reader and their role on this board are part of the KEY, so one reader
+# is never handed rows that were built for another.
+#
+# Which boards are "far" is learned, not configured. The connect columns name
+# the boards they link to, but a cell can still hold ids from a board taken off
+# that list since, and a two-way link names its partner by item, not by board.
+# So every rebuild records the boards the serialization actually looked at, and
+# the next fingerprint covers those too. A board new to the set can only arrive
+# through a change on THIS board (a cell written, a link made), which already
+# misses; that rebuild is then not stored, only its set, because the
+# fingerprint it was compared against did not cover the new board — the open
+# after it rebuilds once more and stores.
+#
+# The fingerprint is taken BEFORE the rows are read. Taken after, a write
+# landing in between would be described by the fingerprint and missing from
+# the rows, and those rows would then be reused as current — a reader still
+# seeing an item just closed to them. Taken before, the same race costs one
+# extra rebuild on the next open, which is the safe way to be wrong.
+#
+# And a ceiling on age (BOARD_ROWS_CACHE_TTL) as the belt to those braces:
+# whatever the list above has missed can be wrong for minutes, not for good.
+#
+# Server memory only — nothing of a board is written anywhere new — bounded in
+# bytes, least recently used out first. One process serves the app (the
+# Dockerfile runs main.py once), so there is one cache to be right about.
+BOARD_ROWS_CACHE_MB = max(0, int(os.environ.get("BOARD_ROWS_CACHE_MB", "128") or 0))
+BOARD_ROWS_CACHE_TTL = max(0, int(os.environ.get("BOARD_ROWS_CACHE_TTL", "300") or 0))
+# (board_id, user_id, role) -> (fingerprint | None, stored_at, utf-8 bytes | None, far boards)
+_ROWS_CACHE = {}
+_ROWS_CACHE_BYTES = [0]
+_ROWS_CACHE_LOCK = threading.Lock()
+
+
+def _rows_cache_clear():
+    with _ROWS_CACHE_LOCK:
+        _ROWS_CACHE.clear()
+        _ROWS_CACHE_BYTES[0] = 0
+
+
+def _rows_fresh_session(db):
+    """Forget what the session holds, so the next read of anything is a read
+    of the database: every loaded object expired, and the per-request read
+    caches beside them dropped. Automation state riding on the session is not
+    a cache and stays."""
+    db.expire_all()
+    for _k in [k for k in db.info if k not in ("_acting_rule", "_automation_chains")]:
+        del db.info[_k]
+
+
+def _rows_far_boards(db, b, key):
+    """The boards this board's rows read: the ones its connect columns name,
+    and every one a previous rebuild was seen to look at."""
+    far = set()
+    for c in (b.settings or {}).get("columns", []) or []:
+        if c.get("type") == "connect":
+            for x in (_connect_cfg(c).get("board_ids") or []):
+                try:
+                    far.add(int(x))
+                except (TypeError, ValueError):
+                    pass
+    with _ROWS_CACHE_LOCK:
+        hit = _ROWS_CACHE.get(key)
+        if hit is not None:
+            far |= set(hit[3])
+    far.discard(b.id)
+    return frozenset(far)
+
+
+def _rows_fingerprint(db, b, user_id, far):
+    """One hash over everything a board's serialized rows are built from —
+    see the block above for what is in it and why."""
+    import hashlib
+    from sqlalchemy import select
+    from models import task_assignees as _ta
+    bid = b.id
+    boards = sorted({bid} | set(far))
+    mine = select(Task.id).where(Task.board_id == bid)
+    parts = [
+        sorted(tuple(r) for r in db.query(
+            Task.board_id, func.count(Task.id), func.max(Task.id),
+            func.max(Task.updated_at), func.max(Task.deleted_at))
+            .filter(Task.board_id.in_(boards)).group_by(Task.board_id)
+            .execution_options(include_deleted=True).all()),
+        sorted(tuple(r) for r in db.query(
+            Task.board_id, func.count(), func.sum(_ta.c.user_id),
+            func.sum(_ta.c.user_id * _ta.c.task_id))
+            .join(_ta, _ta.c.task_id == Task.id)
+            .filter(Task.board_id.in_(boards)).group_by(Task.board_id)
+            .execution_options(include_deleted=True).all()),
+        tuple(db.query(func.count(Comment.id), func.max(Comment.id),
+                       func.max(Comment.created_at))
+              .filter(Comment.task_id.in_(mine)).one()),
+        tuple(db.query(func.count(ItemLink.id), func.max(ItemLink.id), func.sum(ItemLink.id))
+              .filter(or_(ItemLink.a_task_id.in_(mine), ItemLink.b_task_id.in_(mine))).one()),
+        sorted(tuple(r) for r in db.query(ColumnConversion.id, ColumnConversion.status)
+               .filter(ColumnConversion.board_id == bid).all()),
+        tuple(db.query(func.count(ColumnConversionCell.id),
+                       func.count(ColumnConversionCell.resolved_at))
+              .join(ColumnConversion,
+                    ColumnConversion.id == ColumnConversionCell.conversion_id)
+              .filter(ColumnConversion.board_id == bid).one()),
+        sorted((r[0], json.dumps(r[1] or {}, sort_keys=True, default=str), r[2], r[3])
+               for r in db.query(Board.id, Board.settings, Board.deleted_at,
+                                 Board.environment_id)
+               .filter(Board.id.in_(boards))
+               .execution_options(include_deleted=True).all()),
+        sorted(repr(tuple(getattr(r, c.name) for c in RolePermission.__table__.columns))
+               for r in db.query(RolePermission).all()),
+    ]
+    if user_id is not None:
+        parts += [
+            tuple(db.query(User.role, User.is_active).filter(User.id == user_id).first() or ()),
+            sorted(tuple(r) for r in db.query(BoardMember.board_id, BoardMember.role)
+                   .filter(BoardMember.user_id == user_id).all()),
+            sorted(tuple(r) for r in db.query(WorkspaceMember.id, WorkspaceMember.role)
+                   .filter(WorkspaceMember.user_id == user_id).all()),
+            sorted(tuple(r) for r in db.query(EnvironmentMember.environment_id,
+                                              EnvironmentMember.role)
+                   .filter(EnvironmentMember.user_id == user_id).all()),
+        ]
+    parts.append(sorted(tuple(r) for r in db.query(User.id, User.name, User.avatar_url,
+                                                   User.is_active).all()))
+    return hashlib.sha1(repr(parts).encode("utf-8")).hexdigest()
+
+
+def _rows_cache_get(key, fp):
+    """The rows kept under this key, as fresh objects, or None."""
+    if not BOARD_ROWS_CACHE_MB:
+        return None
+    with _ROWS_CACHE_LOCK:
+        hit = _ROWS_CACHE.get(key)
+        if hit is None or hit[2] is None:
+            return None
+        hfp, at, raw, _far = hit
+        if hfp != fp or (BOARD_ROWS_CACHE_TTL and time.time() - at > BOARD_ROWS_CACHE_TTL):
+            return None                    # replaced by the rebuild this miss is about to do
+        _ROWS_CACHE[key] = _ROWS_CACHE.pop(key)          # most recently used last
+    # Parsed per request: every caller gets objects of its own, so nothing
+    # done to one answer can leak into the next reader's.
+    return json.loads(raw)
+
+
+def _rows_cache_put(key, fp, rows, far_covered, far_seen):
+    """Keep a rebuild's rows — or, when it read a board the fingerprint did
+    not cover, only the boards it read, so the next fingerprint covers them."""
+    if not BOARD_ROWS_CACHE_MB:
+        return
+    far_seen = frozenset(far_seen) - {key[0]}
+    raw = None
+    if far_seen <= far_covered:
+        # the same encoding the response uses, so a row read back is
+        # byte-for-byte what it would have been (see _json_default)
+        raw = json.dumps(rows, ensure_ascii=False, default=_json_default).encode("utf-8")
+    cap = BOARD_ROWS_CACHE_MB * 1024 * 1024
+    if raw is not None and len(raw) > cap:
+        raw = None
+    with _ROWS_CACHE_LOCK:
+        old = _ROWS_CACHE.pop(key, None)
+        if old is not None and old[2] is not None:
+            _ROWS_CACHE_BYTES[0] -= len(old[2])
+        # what this rebuild was SEEN to read, not a running union: a board
+        # every link to has gone stops being fingerprinted (the configured
+        # ones are added back by _rows_far_boards either way)
+        _ROWS_CACHE[key] = (fp if raw is not None else None, time.time(), raw, far_seen)
+        if raw is not None:
+            _ROWS_CACHE_BYTES[0] += len(raw)
+        while _ROWS_CACHE_BYTES[0] > cap and _ROWS_CACHE:
+            _old = _ROWS_CACHE.pop(next(iter(_ROWS_CACHE)))
+            if _old[2] is not None:
+                _ROWS_CACHE_BYTES[0] -= len(_old[2])
+
+
+def _rows_boards_read(db):
+    """The boards a rebuild looked at for its links and mirrors — whatever
+    _link_states and _prefetch_links left in the session's caches."""
+    seen = set(db.info.get("_board_state") or {})
+    seen |= set(db.info.get("_board_by") or {})
+    seen |= {t.board_id for t in (db.info.get("_task_by") or {}).values()
+             if getattr(t, "board_id", None) is not None}
+    return seen
+
+
 @app.get("/api/boards/{board_id}")
 def get_board(board_id: int, user_id: int = Depends(current_user_id)):
     # "It still takes a long time" was reported on one production board (204)
@@ -10775,7 +10992,41 @@ def get_board(board_id: int, user_id: int = Depends(current_user_id)):
         # asked for anything by. The id is arbitrary as a rule and that is the
         # point: it is the same arbitrary answer every time, and it puts the
         # newer of two tied items below the older, which is where it was added.
-        tasks = [] if paged else (
+        # The rows this reader was handed last time, if nothing they were
+        # built from has changed since — see _rows_fingerprint. Only for a
+        # board whose rows travel at all (past the threshold they do not) and
+        # only for a real reader. Looked up BEFORE the rows are read, so a
+        # write landing in between can only cost a rebuild, never be missed.
+        _rc_key = _rc_fp = _rc_far = None
+        tasks_out = None
+        if not paged and user_id is not None and BOARD_ROWS_CACHE_MB:
+            # Everything this request loaded so far — the board row at the
+            # top, and the items the automation sweeps read — predates the
+            # fingerprint, and the session would hand those same objects back
+            # to the rows below. A column hidden from this reader, or an item
+            # closed to them, while the sweeps ran would then be built from
+            # the old copy and stored under a fingerprint that already
+            # describes the new one: served as current until the next change.
+            # So the session is let go of here — committed (nothing is
+            # pending; the sweeps commit their own) and expired — and the read
+            # caches kept beside it are dropped, and everything the rows read
+            # is read again AFTER the fingerprint. Automation state riding on
+            # the session is not a cache and stays.
+            #
+            # And once more AFTER the fingerprint: working it out reads the
+            # board row again (which boards are far), and a write landing
+            # between that read and the fingerprint would leave the same old
+            # copy behind. Let go of after it, nothing the rows are built from
+            # can be older than what the fingerprint describes.
+            db.commit()
+            _rows_fresh_session(db)
+            _rc_key = (b.id, user_id, my_role)
+            _rc_far = _rows_far_boards(db, b, _rc_key)
+            _rc_fp = _rows_fingerprint(db, b, user_id, _rc_far)
+            _rows_fresh_session(db)
+            tasks_out = _rows_cache_get(_rc_key, _rc_fp)
+            _lap("rows_cache_hit" if tasks_out is not None else "rows_cache_miss")
+        tasks = [] if (paged or tasks_out is not None) else (
             db.query(Task).filter(Task.board_id == b.id, Task.is_archived == False,
                                   Task.parent_id == None).order_by(Task.position, Task.id).all())
         dept_name = db.query(Department.name).filter(Department.id == b.department_id).scalar() or ""
@@ -10786,46 +11037,49 @@ def get_board(board_id: int, user_id: int = Depends(current_user_id)):
         if _board_has_item_id_col(b):
             _backfill_item_uids(db, b.id)
         _lap("item_uids")
-        # hide items the user has no view permission on — an assigned member's
-        # "is it mine" asked once for the board, not lazily per row
-        _scope = _assign_scope(db, b, user_id) if my_role in ASSIGNED_ROLES else None
-        _hidden = []
-        if user_id is not None:
-            _kept = [t for t in tasks if _item_perm(t, user_id, my_role, _scope) != "none"]
-            if my_role == "assigned_only":
-                _ok = {t.id for t in _kept}
-                _hidden = [t for t in tasks if t.id not in _ok]
-            tasks = _kept
-        # one pass for everything an item is about to be asked — its sub-items,
-        # assignees and counts (_prefetch_items), then its links (_prefetch_links)
-        _subs = _prefetch_items(db, tasks)
-        _lap("prefetch_items")
-        _prefetch_links(db, list(tasks) + _subs, columns, user_id)
-        _lap("prefetch_links")
-        tasks_out = [_serialize_task(t, db, user_id=user_id, board_role=my_role, columns=columns) for t in tasks]
-        # An assigned_only member named on a SUB-item of an item that is not
-        # theirs would otherwise see nothing at all here: the board's rows are
-        # its top-level items, and the parent is not theirs to see. The paged
-        # fetch already answers this with a context shell (see _context_shell
-        # in /items/query) — an empty wrapper holding the sub-items they may
-        # read — and the board does the same, at the end like there.
-        if _hidden:
-            # Only the sub-items this member may see are loaded at all — cut in
-            # SQL by the same condition the count uses — and of those, the
-            # ones under a parent that was hidden. A visible parent's own
-            # sub-items already travel inside it.
-            _kids, _hid = {}, {t.id for t in _hidden}
-            for sub in (db.query(Task)
-                          .filter(Task.board_id == b.id, Task.parent_id.isnot(None),
-                                  Task.is_archived == False,                 # noqa: E712
-                                  _assigned_only_sql(db, b, user_id))
-                          .order_by(Task.position, Task.id).all()):
-                if (sub.parent_id in _hid
-                        and _item_perm(sub, user_id, my_role, _scope) != "none"):
-                    _kids.setdefault(sub.parent_id, []).append(sub)
-            tasks_out += [_context_shell(t, _kids[t.id], db, user_id=user_id,
-                                         board_role=my_role, columns=columns)
-                          for t in _hidden if t.id in _kids]
+        if tasks_out is None:
+            # hide items the user has no view permission on — an assigned member's
+            # "is it mine" asked once for the board, not lazily per row
+            _scope = _assign_scope(db, b, user_id) if my_role in ASSIGNED_ROLES else None
+            _hidden = []
+            if user_id is not None:
+                _kept = [t for t in tasks if _item_perm(t, user_id, my_role, _scope) != "none"]
+                if my_role == "assigned_only":
+                    _ok = {t.id for t in _kept}
+                    _hidden = [t for t in tasks if t.id not in _ok]
+                tasks = _kept
+            # one pass for everything an item is about to be asked — its sub-items,
+            # assignees and counts (_prefetch_items), then its links (_prefetch_links)
+            _subs = _prefetch_items(db, tasks)
+            _lap("prefetch_items")
+            _prefetch_links(db, list(tasks) + _subs, columns, user_id)
+            _lap("prefetch_links")
+            tasks_out = [_serialize_task(t, db, user_id=user_id, board_role=my_role, columns=columns) for t in tasks]
+            # An assigned_only member named on a SUB-item of an item that is not
+            # theirs would otherwise see nothing at all here: the board's rows are
+            # its top-level items, and the parent is not theirs to see. The paged
+            # fetch already answers this with a context shell (see _context_shell
+            # in /items/query) — an empty wrapper holding the sub-items they may
+            # read — and the board does the same, at the end like there.
+            if _hidden:
+                # Only the sub-items this member may see are loaded at all — cut in
+                # SQL by the same condition the count uses — and of those, the
+                # ones under a parent that was hidden. A visible parent's own
+                # sub-items already travel inside it.
+                _kids, _hid = {}, {t.id for t in _hidden}
+                for sub in (db.query(Task)
+                              .filter(Task.board_id == b.id, Task.parent_id.isnot(None),
+                                      Task.is_archived == False,                 # noqa: E712
+                                      _assigned_only_sql(db, b, user_id))
+                              .order_by(Task.position, Task.id).all()):
+                    if (sub.parent_id in _hid
+                            and _item_perm(sub, user_id, my_role, _scope) != "none"):
+                        _kids.setdefault(sub.parent_id, []).append(sub)
+                tasks_out += [_context_shell(t, _kids[t.id], db, user_id=user_id,
+                                             board_role=my_role, columns=columns)
+                              for t in _hidden if t.id in _kids]
+            if _rc_key is not None:
+                _rows_cache_put(_rc_key, _rc_fp, tasks_out, _rc_far, _rows_boards_read(db))
         _lap("serialize")
 
         # board owners = members with the board-scoped admin role (creator + any

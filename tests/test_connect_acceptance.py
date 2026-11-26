@@ -230,12 +230,19 @@ def test_12_the_board_loads_without_the_target_boards_data(client, admin_id):
 
     n = {"q": 0}
     h = lambda *args, **kw: n.__setitem__("q", n["q"] + 1)
+    # Both opens are measured building their rows. The board kept the rows
+    # of the open above (see _rows_fingerprint), so the first measured open
+    # would be a reuse and the second — after the links changed — a rebuild:
+    # two different paths, and a difference between them that says nothing
+    # about whether loading scales with the links.
+    cityos_main._rows_cache_clear()
     event.listen(cityos_main.engine, "before_cursor_execute", h)
     client.get(f"/api/boards/{a}", headers=AS(admin_id))
     one_each = n["q"]
     for t in near:
         _set(client, t, c["id"], far[:8], admin_id)
     n["q"] = 0
+    cityos_main._rows_cache_clear()
     client.get(f"/api/boards/{a}", headers=AS(admin_id))
     four_each = n["q"]
     event.remove(cityos_main.engine, "before_cursor_execute", h)
