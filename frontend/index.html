@@ -4933,7 +4933,89 @@ function cacheBoard(b){
   _boardCache.delete(b.id); _boardCache.set(b.id,b);          // most recent last
   while(_boardCache.size>BOARD_CACHE_MAX) _boardCache.delete(_boardCache.keys().next().value);
 }
-function dropCachedBoard(id){ _boardCache.delete(id); }
+function dropCachedBoard(id){
+  _boardCache.delete(id);
+  // the rows go with the board — through a typeof, since harnesses run this alone
+  if(typeof _pagedCache!=='undefined') _pagedCache.delete(id);
+}
+/* …and the rows a PAGED board had, kept beside it.
+
+   Past the client threshold the board arrives with `tasks: []` and its rows
+   come fifty at a time through Paged — and Paged.reset() threw them away on
+   every switch. So the cache above brought the board back instantly with
+   nothing in it, and every return to a heavy board asked for its rows again.
+   Lowering the threshold to 300 moved board 244 onto exactly that path: its
+   first open got faster and going back to it got slower, which read on QA as
+   "no improvement".
+
+   Kept under the same rules as the board: in memory only (nothing reaches
+   disk, so nothing outlives the tab or a logout), at most BOARD_CACHE_MAX
+   boards, and checked against the server as soon as the board is up (see
+   revalidatePaged). Only the UNFILTERED answer is kept: openBoard clears the
+   filters on the way in, so a stash taken under a search is an answer to a
+   question the returning board is not asking, and restorePaged refuses it by
+   comparing the question itself. */
+const _pagedCache=new Map();
+function stashPaged(id){
+  if(!id||typeof Paged==='undefined')return;
+  _pagedCache.delete(id);
+  if(!Paged.on||Paged.loading||Paged.failed||!Paged.rows.length||!Paged.question)return;
+  _pagedCache.set(id,{rows:Paged.rows,offset:Paged.offset,more:Paged.more,
+    matched:Paged.matched,total:Paged.total,group_matched:Paged.group_matched,
+    question:Paged.question});
+  while(_pagedCache.size>BOARD_CACHE_MAX) _pagedCache.delete(_pagedCache.keys().next().value);
+}
+function restorePaged(id){
+  const s=_pagedCache.get(id);
+  if(!s||typeof Paged==='undefined')return false;
+  // the board is being redrawn, not returned to: what it holds now is newer
+  if(Paged.on||Paged.loading)return false;
+  // the board may have shrunk under the threshold since, and then it filters
+  // locally and holds its own rows
+  if(filterMode()!=='server'){ _pagedCache.delete(id); return false; }
+  if(s.question!==JSON.stringify(Paged.query()))return false;
+  Object.assign(Paged,{on:true,rows:s.rows,offset:s.offset,more:s.more,matched:s.matched,
+    total:s.total,group_matched:s.group_matched,question:s.question,
+    pending:false,failed:false,loading:false});
+  return true;
+}
+/* The restored rows, checked. The same idea as revalidateBoard: what is on
+   screen came from memory, so the server is asked once the board is up, and
+   the screen is redrawn only when the answer differs.
+
+   One request for the rows already held (up to the server's largest page),
+   not a page at a time. Dropped silently if anything moved underneath it —
+   another board opened, a filter typed, a page arriving from a scroll — since
+   each of those is already asking its own, newer question. Held past the
+   largest page, the rows beyond it are kept and the next page still starts
+   where it did. */
+async function revalidatePaged(id){
+  if(typeof Paged==='undefined'||!Paged.on||!st.board||st.board.id!==id)return;
+  const seq=Paged.seq, question=Paged.question, held=Paged.rows.length;
+  const limit=Math.min(Math.max(held,50),200);
+  let r;
+  try{
+    r=await api('/api/boards/'+id+'/items/query',
+      {method:'POST',headers:{'Content-Type':'application/json'},
+       body:withMe(Object.assign(Paged.query(),{limit,offset:0}))});
+  }catch(e){ _pagedCache.delete(id); return; }          // gone, or no longer hers to see
+  if(!st.board||st.board.id!==id||Paged.seq!==seq||Paged.question!==question||Paged.loading)return;
+  const fresh=r.items||[];
+  const gm=(r.group_matched&&typeof r.group_matched==='object')?r.group_matched:null;
+  const same=JSON.stringify(fresh)===JSON.stringify(Paged.rows.slice(0,fresh.length))
+    && (r.matched||0)===Paged.matched && (r.total||0)===Paged.total
+    && JSON.stringify(gm)===JSON.stringify(Paged.group_matched);
+  if(same)return;
+  Paged.mergeLinkDisplay(r.link_display);
+  if(held>limit){
+    Paged.rows=fresh.concat(Paged.rows.slice(fresh.length));
+  }else{
+    Paged.rows=fresh; Paged.offset=r.next_offset||fresh.length; Paged.more=!!r.has_more;
+  }
+  Paged.matched=r.matched||0; Paged.total=r.total||0; Paged.group_matched=gm;
+  Paged._autoAsked.clear();
+  renderView(); refreshToolbar();
+}
 /* Cheap enough to run on every switch, specific enough that a real change
    shows: the items and their newest edit, and the board's structure in full.
    A cell edited anywhere moves updated_at, which is what makes this safe to
@@ -4989,7 +5071,7 @@ async function openBoard(id){
      Closed where the board changes and nowhere else: reopening the same board
      — a revalidate, a deep link that lands on the board already open — must
      leave an open conversation exactly as it is. */
-  if(st.board && st.board.id!==id){ closeItemPanel(); Paged.reset(); }
+  if(st.board && st.board.id!==id){ closeItemPanel(); stashPaged(st.board.id); Paged.reset(); }
   if(typeof Dash!=='undefined' && Dash.onBoard()) Dash.reset();
   if(!st.board || st.board.id!==id){ st.view='table'; st.openSubs.clear(); st.selected.clear(); st.collapsedGroups.clear(); st.colSort=null; st.subSort=null; }
   st.filters={q:'',people:[],status:'',priority:'',sort:'',links:{col:'',mode:'',item:0},adv:null,advIds:null};
@@ -5050,6 +5132,11 @@ function whenIdle(fn,ms){
    the fetched path must not be able to drift apart. */
 function paintBoard(id){
   try{ localStorage.setItem('cc_board', id); }catch(e){}   // remember the open board across refreshes
+  /* A paged board's rows come back with it from memory, before the render
+     that would otherwise ask for them (ensurePagedRows) — and are checked
+     against the server once the board is up. See _pagedCache. */
+  const rowsFromMemory=(typeof restorePaged==='function')&&restorePaged(id);
+  if(rowsFromMemory) whenIdle(()=>revalidatePaged(id));
   renderSidebar();
   renderBoardHead();
   document.getElementById('bh-desc').textContent = '';
