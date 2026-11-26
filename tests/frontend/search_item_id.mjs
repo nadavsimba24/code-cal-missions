@@ -109,6 +109,25 @@ setSearch('70000000001');
 ck('and neither does an id that belongs to the item itself',
    st.openSubs.size===0);
 
+// ── a sub-item found by its name ──────────────────────────────────────────
+// The server's search already returned the parent of a sub-item whose name
+// matched; the local engine (a board under the threshold) did not.
+ck('a sub-item\'s name finds the item that holds it',
+   find('חומרים').join()==='5', find('חומרים').join());
+ck('part of the name is enough, as it is for a title',
+   find('הזמנ').join()==='5', find('הזמנ').join());
+ck('and an item is not found by a sub-item it does not hold',
+   find('חשמל').length===0, find('חשמל').join());
+st.openSubs.clear();
+setSearch('חומרים');
+ck('the item opens on the sub-item whose name answered',
+   st.openSubs.has(5), [...st.openSubs].join());
+st.openSubs.clear();
+setSearch('ה');
+ck('but a single letter unfolds nothing while the word is still being typed',
+   st.openSubs.size===0, [...st.openSubs].join());
+st.openSubs.clear();
+
 // ── the rule is stated where it is applied ────────────────────────────────
 ck('what an id looks like is written down once, not in each place that asks',
    /^const IS_ITEM_ID=\/\^\\d\{3,\}\$\/;$/m.test(src)

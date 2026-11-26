@@ -9046,6 +9046,11 @@ function applyFilters(tasks){
       // a sub-item prints its own number on its own row and is copied from
       // there, so the item holding it is the answer to a search for it
       || (t.subtasks||[]).some(hasId)
+      // …and by its name. The server already answered a search with the
+      // parent of a matching sub-item (see the hierarchy rules in
+      // /items/query), so a board past the threshold found a sub-item by name
+      // and a board under it did not — the same box, two answers.
+      || (t.subtasks||[]).some(s=>(s.title||'').toLowerCase().includes(q))
       || (t.assignees||[]).some(a=>(a.name||'').toLowerCase().includes(q))
       // an item is findable by what it is linked to, not only by its own words
       || linkNamesOf(t).some(n=>n.toLowerCase().includes(q))
@@ -9535,6 +9540,16 @@ function setSearch(v){
   if(IS_ITEM_ID.test(q)) held.forEach(t=>{
     if((t.subtasks||[]).some(s=>String(s.item_uid||'').includes(q))) st.openSubs.add(t.id);
   });
+  /* The same for a sub-item found by its NAME: the row that answered is
+     behind the panel, so the panel opens. Not for a single letter — that
+     would unfold most of the board while the first key of a word is typed,
+     and the word is coming. */
+  else if(q.length>=2){
+    const lq=q.toLowerCase();
+    held.forEach(t=>{
+      if((t.subtasks||[]).some(s=>(s.title||'').toLowerCase().includes(lq))) st.openSubs.add(t.id);
+    });
+  }
   refreshToolbar(); renderView();
 }
 function clearFilters(){st.filters={q:'',people:[],status:'',priority:'',sort:'',links:{col:'',mode:'',item:0},adv:null,advIds:null};st.colSort=null;const i=document.getElementById('tb-q');if(i)i.value='';closePops();
