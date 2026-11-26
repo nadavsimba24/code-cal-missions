@@ -139,7 +139,7 @@ def test_the_toolbar_and_the_tree_narrow_together(client, admin_id):
 # ── the threshold ─────────────────────────────────────────────────────────
 def test_the_threshold_is_configuration_not_an_opinion():
     assert cityos_main.FILTER_CLIENT_MAX == int(
-        __import__("os").environ.get("FILTER_CLIENT_MAX", "1000") or 1000)
+        __import__("os").environ.get("FILTER_CLIENT_MAX", "300") or 300)
     src = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
     assert 'os.environ.get("FILTER_CLIENT_MAX"' in src
 

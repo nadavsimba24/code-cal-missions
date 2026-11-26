@@ -2670,8 +2670,16 @@ def _link_states(db, ids, user_id):
     unknown = [i for i in set(ids) if i not in seen]
     if unknown:
         # explicitly including binned items: the global soft-delete hook would
-        # otherwise make them indistinguishable from ids that never existed
-        found = {t.id: t for t in db.query(Task).filter(Task.id.in_(unknown))
+        # otherwise make them indistinguishable from ids that never existed.
+        #
+        # The assignees come in the same pass. When the far board gives this
+        # viewer an assigned role, _item_perm below answers through
+        # _is_assigned, which reads t.assignees — a lazy load, so one query
+        # per linked item. On a board of 973 rows each linking elsewhere that
+        # was 981 round trips to Postgres inside one board open; loaded here
+        # it is one more query for the whole batch.
+        found = {t.id: t for t in db.query(Task).options(selectinload(Task.assignees))
+                 .filter(Task.id.in_(unknown))
                  .execution_options(include_deleted=True).all()}
         for i in unknown:
             t = found.get(i)
@@ -3411,7 +3419,14 @@ def _is_sys_admin(db, user_id):
 # The number is configuration, not a constant with an opinion: a board of
 # 1,000 rows on a laptop is not the same board on a five-year-old phone, and
 # whoever runs the deployment is the one who knows which they have.
-FILTER_CLIENT_MAX = max(0, int(os.environ.get("FILTER_CLIENT_MAX", "1000") or 1000))
+#
+# The default was 1,000 and that was too high. Board 244 — 973 items and 39
+# columns, one under the line — went out whole on every open: the server spent
+# ~920ms serialising rows nobody had scrolled to, and the browser waited ~1.7s
+# for the first one, on a Mac and on a Windows PC alike. Past 300 the board
+# opens on its first page of fifty and fetches the rest as they come near the
+# screen, which is the path every large board already takes.
+FILTER_CLIENT_MAX = max(0, int(os.environ.get("FILTER_CLIENT_MAX", "300") or 300))
 # What happens when a view filters by a column its reader may not see.
 #
 #   skip  (default) — the rule is not applied for them. They see MORE rows

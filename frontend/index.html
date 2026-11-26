@@ -3668,7 +3668,7 @@ body, body *{ font-weight:400!important; }
       <div class="tb-sep"></div>
       <div class="tb-search">
         <i class="fa-solid fa-magnifying-glass"></i>
-        <input id="tb-q" placeholder="חיפוש פריטים..." oninput="setSearch(this.value)" aria-label="חיפוש פריטים">
+        <input id="tb-q" placeholder="חיפוש פריטים..." oninput="typeSearch(this.value)" aria-label="חיפוש פריטים">
         <button class="tb-q-clear" id="tb-q-clear" onclick="setSearch('')" title="נקה חיפוש"><i class="fa-solid fa-xmark"></i></button>
       </div>
       <!-- One filter control with two doors: the button opens the panel of
@@ -9493,7 +9493,37 @@ function goHome(){
   else { document.getElementById('view').innerHTML='<div class="empty"><i class="fa-regular fa-folder-open"></i><div>אין לוחות שהוזמנת אליהם</div></div>'; }
 }
 
+/* Typing in the search box redraws the board once the typing pauses, not on
+   every key.
+
+   oninput used to call setSearch directly, and setSearch ends in renderView —
+   the whole table rebuilt, synchronously, before the browser could paint the
+   letter just typed. On board 244 (973 rows × 39 columns) that was a rebuild
+   per keystroke, and it was reported as exactly what it looks like: a delay
+   between pressing a key and seeing it. The letter itself needs nothing from
+   us — the input draws it natively — so the redraw waits until no key has
+   come for SEARCH_TYPE_MS, and a word typed at speed costs one rebuild.
+
+   Only the keyboard path is deferred. The clear button, views and every other
+   caller still go through setSearch and answer at once; and a timer left
+   running when the board changes, or when the box no longer says what was
+   typed (cleared, or overwritten by a view), is dropped rather than applied
+   to something it was not typed for. */
+const SEARCH_TYPE_MS=150;
+let _typeSearchT=0;
+function typeSearch(v){
+  clearTimeout(_typeSearchT);
+  const bid=st.board&&st.board.id;
+  _typeSearchT=setTimeout(()=>{
+    const i=document.getElementById('tb-q');
+    if((st.board&&st.board.id)!==bid || (i&&i.value!==v))return;
+    setSearch(v);
+  },SEARCH_TYPE_MS);
+}
 function setSearch(v){
+  // an immediate answer retires a pending typed one; through a typeof because
+  // tests/frontend/search_item_id.mjs runs this function on its own
+  if(typeof _typeSearchT!=='undefined')clearTimeout(_typeSearchT);
   st.filters.q=v;
   const i=document.getElementById('tb-q'); if(i&&i.value!==v)i.value=v;
   // An item found by a sub-item's number opens on it: without this the search
