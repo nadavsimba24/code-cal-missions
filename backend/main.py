@@ -17622,6 +17622,22 @@ def create_task(data: dict, request: Request = None,
         # board grants an implicit viewer role: being able to SEE a board must
         # not mean being able to add to it.
         _require_board_edit(db, board_id, actor_id)
+        # "Below this sub-item" — checked now, before anything is written, so
+        # a bad anchor refuses the whole create instead of leaving a row at
+        # the bottom. Only a sibling under the SAME parent is an anchor: one
+        # from another parent's list says nothing about where in this list the
+        # new row belongs. Ignored for a top-level item, as it always was.
+        sub_after = None
+        if parent_id and data.get("after_id") is not None:
+            try:
+                _aid = int(data.get("after_id"))
+            except (TypeError, ValueError):
+                raise HTTPException(400, "after_id must be a number")
+            sub_after = db.query(Task).filter(Task.id == _aid).first()
+            if not sub_after:
+                raise HTTPException(404, "תת-הפריט שמתחתיו מוסיפים לא נמצא")
+            if sub_after.parent_id is None or sub_after.parent_id != parent.id:
+                raise HTTPException(400, "after_id חייב להיות תת-פריט של אותו פריט אב")
         # a board-defined priority is not an enum value — resolve it to the one
         # it behaves as, and carry its label/colour on the item
         prio, prio_cf = _resolve_priority(board, data.get("priority"))
@@ -17752,15 +17768,20 @@ def create_task(data: dict, request: Request = None,
         #
         # Top-level items only. A sub-item's position is an index in its
         # parent's list, and _place_item renumbers a GROUP — handed one it
-        # would renumber the items around the parent instead. Nothing asks for
-        # it: the only way to add a sub-item is the line at the foot of the
-        # sub-list, which means the bottom.
+        # would renumber the items around the parent instead. A sub-item is
+        # placed by `after_id` instead: the sub-item row's "…" menu has
+        # "צור תת-פריט חדש מתחת", which means directly below THAT row, not the
+        # foot of the list the "+ הוסף תת-פריט" line means. The anchor was
+        # checked before the row existed (sub_after above); _place_subitem
+        # renumbers the parent's list the way /subitems/reorder numbers it.
         want_pos = data.get("position")
         if want_pos is not None and parent_id is None:
             try:
                 _place_item(db, task, position=int(want_pos))
             except (TypeError, ValueError):
                 raise HTTPException(400, "position must be a number")
+        if sub_after is not None:
+            _place_subitem(db, task, sub_after.id)
         # a brand-new item (or sub-item) gets its own automatic identifier — an
         # item created after another was deleted never reuses that one's number
         _ensure_item_uid(db, task)
@@ -24584,29 +24605,16 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
         # exists to prevent. It skips rather than fails, so the history says
         # so instead of going quiet.
         _creation_guard(db, rule, task)
-        made = Task(board_id=task.board_id, group_id=grp.id,
-                    # a name that renders empty is a token on a blank cell,
-                    # and the source's own name says more there than
-                    # "פריט חדש" would
-                    title=((text(cfg.get("text")) or "").strip()[:500]
-                           or (task.title or "")[:500] or "פריט חדש"),
-                    status=task.status, priority=task.priority,
-                    description=task.description, due_date=task.due_date,
-                    start_date=task.start_date,
-                    estimated_hours=task.estimated_hours,
-                    location_lat=task.location_lat, location_lng=task.location_lng,
-                    address=task.address, created_by=actor_id,
-                    position=_top_position(db, task.board_id, grp.id))
-        db.add(made)
-        db.flush()
-        _ensure_item_uid(db, made)
-        # actual_hours is deliberately NOT among the fields above: it is work
-        # somebody logged against the original, and a copy that opens with
-        # eleven hours already on it is a lie about the copy.
-        made.custom_fields = _duplicable_cells(db, task)
-        for u in list(task.assignees):
-            if _can_be_assigned(db, made.board_id, u.id):
-                made.assignees.append(u)
+        # what the copy carries (and what it deliberately does not, such as
+        # actual_hours) lives in _duplicate_task_row, shared with the row menu
+        made = _duplicate_task_row(
+            db, task, actor_id, group_id=grp.id,
+            # a name that renders empty is a token on a blank cell,
+            # and the source's own name says more there than
+            # "פריט חדש" would
+            title=((text(cfg.get("text")) or "").strip()[:500]
+                   or (task.title or "")[:500] or "פריט חדש"),
+            position=_top_position(db, task.board_id, grp.id))
         _audit(db, made.id, "create", field="item", old=None, new=made.title,
                user_id=actor_id)
         _note_creation(db, rule, task, made, records, group=grp)
@@ -24875,6 +24883,45 @@ def _duplicable_cells(db, task):
     skip = {c.get("id") for c in (_board_columns(db, task.board_id) or [])
             if str(c.get("type") or "") in DUPLICATE_SKIPS_COLUMNS}
     return {k: v for k, v in cells.items() if k not in skip}
+
+
+def _duplicate_task_row(db, task, actor_id, *, group_id, title, position,
+                        parent_id=None):
+    """Make the copy of an item on its own board, flushed and with its own uid.
+
+    Shared by the duplicate_item automation action and the row menu's
+    "שכפול" (POST /api/tasks/{id}/duplicate), so that what a copy carries is
+    decided once: two copies of the same rule drifted apart is how one of them
+    starts handing out logged hours or somebody else's files. Where it lands,
+    what it is called and how it is logged and announced stay with the caller
+    — the automation files it into a group a rule named, the menu puts it
+    directly below the original.
+
+    actual_hours is deliberately NOT copied: it is work somebody logged
+    against the original, and a copy that opens with eleven hours already on
+    it is a lie about the copy. Comments, files and links do not travel
+    either — _duplicable_cells says why for the cells, and a conversation
+    belongs to the item it was had on. Assignees are re-checked with
+    _can_be_assigned, since a member who has since left the board cannot be
+    handed a new item.
+    """
+    made = Task(board_id=task.board_id, group_id=group_id, parent_id=parent_id,
+                title=title,
+                status=task.status, priority=task.priority,
+                description=task.description, due_date=task.due_date,
+                start_date=task.start_date,
+                estimated_hours=task.estimated_hours,
+                location_lat=task.location_lat, location_lng=task.location_lng,
+                address=task.address, created_by=actor_id,
+                position=position)
+    db.add(made)
+    db.flush()
+    _ensure_item_uid(db, made)
+    made.custom_fields = _duplicable_cells(db, task)
+    for u in list(task.assignees):
+        if _can_be_assigned(db, made.board_id, u.id):
+            made.assignees.append(u)
+    return made
 
 
 def _copy_item_fields(db, src, dst, fields, actor_id):
@@ -34324,6 +34371,31 @@ def _place_item(db, task, position=None, after_id=_NO_ANCHOR):
         t.position = i
 
 
+def _place_subitem(db, sub, after_id):
+    """Put a sub-item directly below a sibling — and renumber the parent's list.
+
+    _place_item cannot do this: it renumbers a GROUP, and a sub-item's
+    position is an index in its parent's list instead (the same dense 0..n-1
+    that /subitems/reorder writes). Handed a sub-item it would renumber the
+    items around the parent.
+
+    The siblings in the recycle bin are renumbered along with the live ones,
+    in the place they held. create_task appends past the bin for the reason
+    it gives — a number in the bin can come back — and renumbering only the
+    live rows here would hand a binned sub-item's number to a live one, so
+    restoring it would tie the two and the list would read back in whatever
+    order the database felt like. An anchor that is not in the list (the
+    caller is expected to have checked) puts the sub-item last.
+    """
+    siblings = (db.query(Task).execution_options(include_deleted=True)
+                  .filter(Task.parent_id == sub.parent_id, Task.id != sub.id)
+                  .order_by(Task.position, Task.id).all())
+    ids = [t.id for t in siblings]
+    idx = ids.index(after_id) + 1 if after_id in ids else len(siblings)
+    for i, t in enumerate(siblings[:idx] + [sub] + siblings[idx:]):
+        t.position = i
+
+
 @app.post("/api/tasks/{task_id}/move")
 def move_task(task_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
@@ -34378,6 +34450,67 @@ def move_task(task_id: int, data: dict, actor_id: int = Depends(current_user_id)
             bus.publish("task.deleted", board_id=_src_board, task_id=task_id, actor_id=actor)
             bus.publish("task.created", board_id=target, task_id=task_id, actor_id=actor)
             return {"status": "moved", "board_id": target, "item_uid": task.item_uid}
+        if "parent_id" in data:
+            # ── move a sub-item under another item ("העברה לפריט אחר") ──
+            # Handled alone and answered at once: a change of parent already
+            # decides the group (the new parent's) and the position (the
+            # bottom of its list), so a group_id or after_id riding alongside
+            # could only contradict it.
+            if task.parent_id is None:
+                raise HTTPException(400, "רק תת-פריט עובר לפריט אחר")
+            try:
+                new_pid = int(data.get("parent_id"))
+            except (TypeError, ValueError):
+                raise HTTPException(400, "מזהה פריט היעד לא תקין")
+            from_pid = task.parent_id
+            if new_pid != from_pid:
+                np_ = db.query(Task).filter(Task.id == new_pid).first()
+                # an item this caller is closed out of is answered like one
+                # that is not there, so the menu cannot be used to probe for it
+                if (not np_ or _item_perm(np_, actor, _board_role(db, np_.board_id, actor))
+                        == "none"):
+                    raise HTTPException(404, "פריט היעד לא נמצא")
+                if np_.parent_id is not None or np_.is_archived:
+                    raise HTTPException(400, "אפשר להעביר תת-פריט רק אל פריט ראשי פעיל")
+                # Cross-board is a different operation: the columns the cells
+                # are keyed on, the links (_carry_links_across_boards) and the
+                # identifier all change with the board, and the item-level
+                # /move already owns that for a whole item. Out of scope here.
+                if np_.board_id != task.board_id:
+                    raise HTTPException(400, "אפשר להעביר תת-פריט רק לפריט באותו לוח")
+                old_parent = db.query(Task).filter(Task.id == from_pid).first()
+                task.parent_id = np_.id
+                # a sub-item lives in its parent's group — a filter or a group
+                # count reading group_id would otherwise still place it under
+                # the item it left
+                task.group_id = np_.group_id
+                # the bottom of the new list, past the binned siblings too, the
+                # way create_task appends and for the same reason
+                maxpos = (db.query(func.max(Task.position))
+                            .execution_options(include_deleted=True)
+                            .filter(Task.parent_id == np_.id).scalar())
+                task.position = (maxpos + 1) if maxpos is not None else 0
+                # Titles rather than ids, the way a group move logs group
+                # names: the line has to read on its own after the ids mean
+                # nothing to anybody. Not undoable — _revert_field knows no
+                # "parent", and the undo route refuses it by saying so.
+                _audit(db, task_id, "update", "parent",
+                       (old_parent.title if old_parent else None), np_.title, actor)
+                db.commit()
+                # The list itself changed — a row left one parent's sub-list
+                # and joined another's, and both parents' counts moved — which
+                # every client answers with a refresh anyway, as for the bulk
+                # move; task.changed alone would patch one row in place.
+                bus.publish("board.changed", board_id=_src_board, actor_id=actor)
+                bus.publish("task.changed", board_id=_src_board, task_id=task_id,
+                            actor_id=actor)
+                db.refresh(task)
+            role = _board_role(db, task.board_id, actor)
+            cols = _board_columns(db, task.board_id)
+            return {"status": "moved", "from_parent_id": from_pid,
+                    "to_parent_id": task.parent_id,
+                    "task": _serialize_task(task, db, with_subs=False, user_id=actor,
+                                            board_role=role, columns=cols)}
         src_group = task.group_id
         if "group_id" in data:
             # Items are dragged between groups now, so a group id arrives from
@@ -34550,6 +34683,78 @@ def reorder_subitems(parent_id: int, data: dict, actor_id: int = Depends(current
                 idx += 1
         db.commit()
         return {"status": "reordered", "order": [sid for sid in order if sid in subs]}
+
+
+DUPLICATE_TITLE_SUFFIX = " (עותק)"
+
+
+@app.post("/api/tasks/{task_id}/duplicate")
+def duplicate_task(task_id: int, actor_id: int = Depends(current_user_id)):
+    """"שכפול" from an item's or a sub-item's "…" menu: a copy, directly below.
+
+    A copy is a NEW item on the same board, so it is gated exactly like
+    creating one (create_task): edit rights on the board. On top of that the
+    caller must be able to see the original — a copy hands over everything
+    the original holds, so duplicating is reading it, and an item an override
+    closes to this caller is answered like one that is not there.
+
+    What travels is _duplicate_task_row's decision, shared with the
+    duplicate_item automation. A top-level item's sub-items are NOT copied:
+    each would be a fresh row with its own uid, audit line and automations,
+    and nobody has asked for a deep copy yet — the menu entry is about the
+    row it sits on.
+    """
+    with Session(engine) as db:
+        task = db.query(Task).filter(Task.id == task_id).first()
+        if not task:
+            raise HTTPException(404, "task not found")
+        _require_board_edit(db, task.board_id, actor_id)
+        role = _board_role(db, task.board_id, actor_id)
+        if _item_perm(task, actor_id, role) == "none":
+            raise HTTPException(404, "task not found")
+        parent = None
+        if task.parent_id:
+            parent = db.query(Task).filter(Task.id == task.parent_id).first()
+            if not parent:
+                # a sub-item whose parent is in the bin is in the bin with it
+                raise HTTPException(404, "parent task not found")
+        title = ((task.title or "")[:500 - len(DUPLICATE_TITLE_SUFFIX)]
+                 + DUPLICATE_TITLE_SUFFIX)
+        made = _duplicate_task_row(db, task, actor_id, group_id=task.group_id,
+                                   title=title, position=task.position,
+                                   parent_id=task.parent_id)
+        # Directly below the original — where the menu was opened, and where
+        # the person is looking. A sub-item is placed in its parent's list,
+        # a top-level item in its group; each helper renumbers its own list.
+        if task.parent_id:
+            _place_subitem(db, made, task.id)
+        else:
+            _place_item(db, made, after_id=task.id)
+        _audit(db, made.id, "create", field=("subitem" if task.parent_id else "item"),
+               old=None, new=made.title, user_id=actor_id)
+        # The same events create_task raises, because to a rule a copy is an
+        # item being created: "when an item is created, assign …" holds for
+        # this row like any other, and a sub-item appearing is an event on its
+        # parent.
+        _made = _event("item_created", "create")
+        _event_ids = [_made["id"]]
+        _run_automations(db, made, _made, actor_id)
+        if parent is not None:
+            _sub = _event("subitem_created", "create", subitem_id=made.id,
+                          parent_id=parent.id)
+            _event_ids.append(_sub["id"])
+            _run_automations(db, parent, _sub, actor_id)
+        _bid, _tid = made.board_id, made.id
+        db.commit()
+        bus.publish("task.created", board_id=_bid, task_id=_tid, actor_id=actor_id)
+        db.refresh(made)
+        cols = _board_columns(db, _bid)
+        # the shape POST /api/tasks answers with, so the client inserts the
+        # row the same way it inserts one it has just added
+        return {**_serialize_task(made, db, user_id=actor_id,
+                                  board_role=_board_role(db, _bid, actor_id),
+                                  columns=cols),
+                "event_ids": _event_ids}
 
 # ── Groups (board columns / קבוצות) ─────────────────────────────────
 

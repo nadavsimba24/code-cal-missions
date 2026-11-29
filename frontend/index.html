@@ -1353,6 +1353,20 @@ tr:hover .row-grip{opacity:.55}
 .sub-del{margin-inline-start:auto;color:var(--text-light);opacity:0;transition:.12s;width:22px;height:22px;border-radius:5px;display:grid;place-items:center;font-size:12px}
 .sub-item-row:hover .sub-del{opacity:1}
 .sub-del:hover{background:#fdebed;color:var(--red)}
+/* The sub-item row's ⋯ (subItemMenu). It is the item row's .item-menu, pushed
+   to the far end of the name cell where the trash button used to sit, and shown
+   on hover the same way. Also shown while it holds keyboard focus — a button
+   that is opacity:0 under the caret is a button nobody can find by Tab — and
+   always on a screen that has no hover, which would otherwise never reveal it. */
+.sub-menu-btn{margin-inline-start:auto}
+.sub-item-row:hover .sub-menu-btn,.sub-menu-btn:focus-visible{opacity:.7}
+@media (hover:none){.sub-menu-btn{opacity:.7}}
+/* "העבר לפריט" lists every item on the board, so its flyout opens with a search
+   box that stays put while the list under it scrolls */
+.sub-move-subm{min-width:230px}
+.sub-move-search{position:sticky;top:-5px;z-index:1;display:block;width:100%;box-sizing:border-box;margin-bottom:4px;
+  padding:7px 9px;border:1px solid var(--border);border-radius:7px;font:inherit;font-size:12.5px;background:var(--surface);color:var(--text)}
+.sub-move-search:focus{outline:2px solid var(--primary);outline-offset:-1px}
 .status-clik{cursor:pointer;display:inline-block;width:100%}
 /* sub-item header row — the sub-item column titles, mirroring the main header */
 .tbl tr.subhead td{background:var(--bg);color:var(--text-light);font-size:11.5px;font-weight:700;
@@ -8169,7 +8183,14 @@ function copyItemId(e,taskId,mode){
   const asUrl=mode==='url';
   if(!asUrl&&!(t&&t.item_uid)){ toast('המזהה טרם הונפק'); return; }
   const txt=asUrl?itemUrl(taskId):String(t.item_uid);
-  const done=()=>toast(asUrl?'הקישור לפריט הועתק':'מזהה הפריט הועתק: '+txt);
+  copyToClipboard(txt,()=>toast(asUrl?'הקישור לפריט הועתק':'מזהה הפריט הועתק: '+txt));
+}
+/* Text onto the clipboard, then done(). The async clipboard API is refused on
+   a plain-http origin and inside some embedded frames, so a rejected or missing
+   writeText falls back to the old hidden-textarea copy rather than failing
+   silently. Lifted out of copyItemId so the sub-item menu's "copy link" copies
+   the same way instead of growing a second, subtly different copy of it. */
+function copyToClipboard(txt,done){
   const fallback=()=>{ try{ const ta=document.createElement('textarea'); ta.value=txt; ta.style.cssText='position:fixed;opacity:0'; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done(); }catch(_){ toast('לא ניתן להעתיק'); } };
   try{ (navigator.clipboard&&navigator.clipboard.writeText)?navigator.clipboard.writeText(txt).then(done).catch(fallback):fallback(); }catch(_){ fallback(); }
 }
@@ -18549,7 +18570,7 @@ function wireTable(el){
    panel is now built either by the render or by toggleSubs opening it for the
    first time, and both have to end up with the same behaviour. */
 function subSortableOn(sb){
-  sortableOn(sb,{draggable:'tr[data-sid]',disabled:isTouch()||(typeof boardMayEdit==='function'&&!!st.board&&!!st.board.my_role&&!boardMayEdit()),filter:'input,textarea,select,button,a,[contenteditable],.cc-inp,.status-clik,.avatars,.people-disp,.chat-btn,.sub-del,.col-resizer',preventOnFilter:false,
+  sortableOn(sb,{draggable:'tr[data-sid]',disabled:isTouch()||(typeof boardMayEdit==='function'&&!!st.board&&!!st.board.my_role&&!boardMayEdit()),filter:'input,textarea,select,button,a,[contenteditable],.cc-inp,.status-clik,.avatars,.people-disp,.chat-btn,.sub-del,.sub-menu-btn,.col-resizer',preventOnFilter:false,
     forceFallback:true,fallbackTolerance:4,animation:150,ghostClass:'sortable-ghost',dragClass:'sortable-drag',
     // a drag is not a text selection — switched off when it starts, not on the
     // press, so a double-click still selects (see the item list)
@@ -18832,11 +18853,11 @@ function subItemRowHTML(s,cols,admin,parentId){
   // Offered only where this person may edit the sub-item, as on items.
   const box=canEditItem(s)?`<input type="checkbox" class="item-check" title="סימון תת-פריט" ${st.selected.has(sid)?'checked':''} onclick="toggleItemSelect(event,${sid})">`:'';
   return `<tr class="sub-item-row${st.selected.has(sid)?' row-sel':''}" data-sid="${sid}" data-parent="${pid}">
-      <td class="sub-name-cell" data-tipf="${esc(s.title)}"><div class="ci-flex">
+      <td class="sub-name-cell" data-tipf="${esc(s.title)}"><div class="ci-flex" oncontextmenu="subItemMenu(event,${sid});return false">
         ${box}
         <span class="item-title editable" data-tipf="${esc(s.title)}" data-tiph="לחץ לעריכת השם" onclick="titleEdit(event,${sid})">${esc(s.title)}</span>
         ${chatBtnHTML(s)}
-        <button class="sub-del" title="מחק תת-פריט" onclick="deleteSubItem(event,${sid})"><i class="fa-solid fa-trash"></i></button>
+        <button class="item-menu sub-menu-btn" title="פעולות תת-פריט" aria-label="פעולות תת-פריט" aria-haspopup="menu" onclick="subItemMenu(event,${sid})"><i class="fa-solid fa-ellipsis-vertical"></i></button>
       </div></td>
       ${rest}
       ${admin?'<td class="sub-endcell"></td>':''}
@@ -24387,6 +24408,164 @@ function deleteSubItem(e,id){
     catch(err){toast(String(err.message||'').includes('403')?'אין לך הרשאה מתאימה למחיקה בלוח זה':'שגיאה במחיקה');}
   },{title:'מחיקת תת-פריט',confirmText:'מחק',note:`המחיקה תסיר גם את כל הקישורים הקיימים שלו.
 תת-הפריט ישמר בסל המחזור של הלוח למשך ${recycleDays()} יום, ולאחר מכן ימחק לצמיתות.`});
+}
+/* ===== the sub-item row's ⋯ menu =====
+   The trash button that used to end every sub-item row became this menu, the
+   way monday does it: copy a link, move under another item, duplicate, add a
+   sibling right below, delete. Opened by the ⋯ button and by a right-click on
+   the name cell, as the item row's menu is.
+
+   Copying a link changes nothing, so anybody who can see the row gets it; the
+   rest needs edit rights on the sub-item (canEditItem). Moving, duplicating and
+   adding are also changes to the board's structure, which an assigned_editor
+   may not make (boardMayEdit — the same gate addSubItem and the item row's
+   "העבר" already apply), so for them the menu holds what they may do and the
+   server stays the authority either way. */
+const SUB_MOVE_CAP=50;
+function subItemMenu(e,id){
+  e.preventDefault(); e.stopPropagation();
+  const f=findSub(id); if(!f)return;
+  const s=f.sub, sid=parseInt(s.id,10)||0, pid=parseInt(f.parent.id,10)||0;
+  const mayEdit=canEditItem(s);
+  const mayBoard=mayEdit&&(typeof boardMayEdit!=='function'||!st.board||!st.board.my_role||boardMayEdit());
+  const item=(icon,label,call,cls)=>`<button class="rm-item${cls?' '+cls:''}" onclick="${call}"><i class="${icon}"></i> ${label}</button>`;
+  const move=mayBoard?`<div class="pop-sub sub-move">
+      <button class="rm-item" aria-haspopup="true" onclick="togglePopSub(event);subMoveOpened(this)"><i class="fa-solid fa-arrow-right-arrow-left"></i> העבר לפריט<i class="fa-solid fa-chevron-left pop-sub-caret"></i></button>
+      <div class="pop-subm sub-move-subm">
+        <input class="sub-move-search" type="search" placeholder="חיפוש פריט…" aria-label="חיפוש פריט יעד" autocomplete="off"
+          data-sid="${sid}" data-from="${pid}" oninput="subMoveFilter(this)" onclick="event.stopPropagation()"
+          onfocus="this.closest('.pop-sub').classList.add('open')" onkeydown="subMoveKey(event)">
+        <div class="sub-move-list">${subMoveListHTML(sid,pid,'')}</div>
+      </div>
+    </div>`:'';
+  const html=`<div class="row-menu sub-row-menu">
+    ${item('fa-solid fa-link','העתק קישור לתת-הפריט',`copySubItemLink(event,${sid})`)}
+    ${move}
+    ${mayBoard?item('fa-regular fa-copy','שכפל',`duplicateSubItem(event,${sid})`):''}
+    ${mayBoard?item('fa-solid fa-plus','צור תת-פריט חדש מתחת',`addSubItemBelow(event,${sid})`):''}
+    ${mayEdit?`<div class="rm-sep"></div>${item('fa-regular fa-trash-can','מחק',`closeCellPops();deleteSubItem(event,${sid})`,'danger')}`:''}
+  </div>`;
+  const pop=openCellPop(e.currentTarget,html,'row-menu-pop sub-row-menu-pop');
+  // Opened from the keyboard (Enter/Space on the ⋯ give a click with detail 0):
+  // the menu is appended at the end of <body>, out of the Tab order of the row,
+  // so the caret is carried into it or the menu could not be reached at all.
+  if(e.type==='click'&&e.detail===0&&pop){ const b=pop.querySelector('.rm-item'); if(b)b.focus(); }
+}
+function copySubItemLink(e,id){
+  if(e)e.stopPropagation();
+  closeCellPops();
+  copyToClipboard(itemUrl(parseInt(id,10)||0),()=>toast('הקישור הועתק'));
+}
+/* The items a sub-item can move under: the board's live top-level rows except
+   the one it is already under. On a paged board that is the rows loaded so
+   far (loadedRows), which is also all the rows the board can draw. A board can
+   hold hundreds, so the list is filtered by the search box and capped — a
+   flyout with six hundred buttons is neither readable nor quick to build. */
+function subMoveListHTML(sid,fromId,q){
+  const all=loadedRows().filter(t=>!t.parent_id&&!t.deleted_at&&t.id!==fromId);
+  if(!all.length) return '<div class="rm-note">אין פריט אחר בלוח</div>';
+  const needle=String(q||'').trim().toLowerCase();
+  const hits=needle?all.filter(t=>String(t.title||'').toLowerCase().includes(needle)):all;
+  if(!hits.length) return '<div class="rm-note">לא נמצאו פריטים</div>';
+  const rows=hits.slice(0,SUB_MOVE_CAP).map(t=>{
+    const tid=parseInt(t.id,10)||0;
+    return `<button class="rm-item sub-move-opt" onclick="moveSubItemTo(event,${sid},${tid})"><span class="rm-grow">${esc(t.title||'ללא שם')}</span></button>`;
+  }).join('');
+  const more=hits.length>SUB_MOVE_CAP
+    ? `<div class="rm-note sub-move-more">מוצגים ${SUB_MOVE_CAP} מתוך ${hits.length} — הקלד כדי לצמצם</div>`:'';
+  return rows+more;
+}
+function subMoveFilter(inp){
+  const list=inp.parentElement&&inp.parentElement.querySelector('.sub-move-list'); if(!list)return;
+  list.innerHTML=subMoveListHTML(parseInt(inp.dataset.sid,10)||0,parseInt(inp.dataset.from,10)||0,inp.value);
+}
+/* Clicking "העבר לפריט" opens the flyout; the caret goes straight to its search,
+   since typing a name is how anybody finds one item among hundreds. */
+function subMoveOpened(btn){
+  const sub=btn.closest('.pop-sub'); if(!sub||!sub.classList.contains('open'))return;
+  const inp=sub.querySelector('.sub-move-search'); if(inp)setTimeout(()=>inp.focus(),0);
+}
+/* Keys inside the search box. They stop here: the box is in a popover, and the
+   app's single keydown listener must not read typing as shortcuts. Escape
+   closes the menu and hands the caret back to the ⋯ it came from; Enter takes
+   the first match; ArrowDown walks into the list. */
+function subMoveKey(e){
+  e.stopPropagation();
+  const inp=e.currentTarget;
+  if(e.key==='Escape'){
+    e.preventDefault();
+    const pop=inp.closest('.cell-pop'), anchor=pop&&pop._anchor;
+    closeCellPops();
+    if(anchor&&anchor.focus)anchor.focus();
+  }else if(e.key==='Enter'||e.key==='ArrowDown'){
+    const first=inp.parentElement.querySelector('.sub-move-opt'); if(!first)return;
+    e.preventDefault();
+    if(e.key==='Enter') first.click(); else first.focus();
+  }
+}
+async function moveSubItemTo(e,id,toId){
+  if(e)e.stopPropagation();
+  closeCellPops();
+  const f=findSub(id); if(!f)return;
+  try{
+    const r=await api('/api/tasks/'+id+'/move',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({parent_id:toId,actor_id:meId()})});
+    const from=(r&&r.from_parent_id!=null&&findTask(r.from_parent_id))||f.parent;
+    const to=findTask(r&&r.to_parent_id!=null?r.to_parent_id:toId);
+    const before=(from.subtasks||[]).length;
+    from.subtasks=(from.subtasks||[]).filter(s=>s.id!==id);
+    if(from.subtasks.length<before) from.subtask_count=Math.max(0,(from.subtask_count||1)-1);
+    st.selected.delete(id);            // a ticked row leaving the panel leaves the selection
+    if(to&&r&&r.task){
+      to.subtasks=(to.subtasks||[]).filter(s=>s.id!==r.task.id).concat(r.task);
+      to.subtask_count=(to.subtask_count||0)+1;
+      st.openSubs.add(to.id);          // show where it went
+    }
+    renderView();
+    renderSelBar();
+    toast('תת-הפריט הועבר');
+  }catch(err){ toast(typeof err.detail==='string'&&err.detail?err.detail:'שגיאה בהעברת תת-הפריט'); }
+}
+/* A new sub-item placed right after `id` in its parent's list — where the
+   server put it (duplicate copies in place, after_id inserts there). */
+function insertSubAfter(parent,id,row){
+  const list=(parent.subtasks||[]).slice();
+  const at=list.findIndex(s=>s.id===id);
+  list.splice(at<0?list.length:at+1,0,row);
+  parent.subtasks=list;
+  parent.subtask_count=(parent.subtask_count||0)+1;
+  st.openSubs.add(parent.id);
+}
+async function duplicateSubItem(e,id){
+  if(e)e.stopPropagation();
+  closeCellPops();
+  const f=findSub(id); if(!f||window._creatingItem)return;
+  window._creatingItem=true;            // the same double-submit guard addSubItem keeps
+  try{
+    const ns=await api('/api/tasks/'+id+'/duplicate',{method:'POST'});
+    if(ns&&ns.id){ insertSubAfter(f.parent,id,ns); renderView(); toast('תת-הפריט שוכפל'); }
+  }catch(err){ toast(typeof err.detail==='string'&&err.detail?err.detail:'שגיאה בשכפול תת-הפריט'); }
+  finally{ window._creatingItem=false; }
+}
+/* "צור תת-פריט חדש מתחת" — addSubItem, but placed after this row rather than
+   at the end of the list, then opened for renaming the same way. */
+async function addSubItemBelow(e,id){
+  if(e)e.stopPropagation();
+  closeCellPops();
+  if(!st.board||window._creatingItem)return;            // guard against double-submit
+  if(typeof boardMayEdit==='function'&&st.board.my_role&&!boardMayEdit()){ toast('אין לך הרשאה להוסיף תתי-פריטים בלוח זה'); return; }
+  const f=findSub(id); if(!f)return;
+  window._creatingItem=true;
+  try{
+    const s=await api('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:withMe({parent_id:f.parent.id,after_id:id,title:'תת-פריט חדש'})});
+    if(s&&s.id){
+      insertSubAfter(f.parent,id,s);
+      renderView();
+      focusNewItemTitle(s.id);                          // rename it inline
+    }
+  }catch(err){ toast('שגיאה ביצירת תת-הפריט'); }
+  finally{ window._creatingItem=false; }
 }
 /* item options menu — opened by right-click on the row or the hover 3-dots button */
 /* Item menu: "העבר" opens קבוצה / לוח, each leading to its own targets, then
