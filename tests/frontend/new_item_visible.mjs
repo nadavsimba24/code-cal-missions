@@ -21,7 +21,7 @@ function grab(name){
 
 const GROUP={id:7, task_status:'backlog'};
 
-async function add({filters, group=7, view='table', paged=null}){
+async function add({filters, group=7, view='table', paged=null, atTop=false}){
   const st={board:{id:1, groups:[GROUP], tasks:[{id:1, title:'קיים', status:'done',
                     assignees:[{id:9,name:'דנה'}], custom_fields:{}}]},
             filters:Object.assign({q:'',people:[],status:'',priority:'',sort:'',
@@ -53,7 +53,7 @@ async function add({filters, group=7, view='table', paged=null}){
     t=>t.status, t=>t.priority||'', ()=>[], ()=>[], {}, /^\d{3,}$/,
     (gid,shut)=>log.unfolded.push([gid,shut]),
     ()=>0, ()=>true, paged||{on:false,rows:[]}, ()=>[]);
-  await fn(group);
+  await fn(group, atTop);
   return {log, st, visible:st.board.tasks.length};
 }
 
@@ -134,6 +134,44 @@ let pass=0,fail=0; const ck=(n,c,x='')=>{c?(pass++,console.log('  OK   '+n)):(fa
   ck('a view change and a cleared filter are said together',
      r.log.toasts.length===1 && r.log.toasts[0]==='התצוגה הוחלפה לטבלה והסינון נוקה כדי להציג את הפריט החדש',
      JSON.stringify(r.log.toasts));
+}
+{
+  /* The blue "פריט חדש" button means the top of the first group. A heavy board
+     draws its rows in the order they are held — the server orders them — so a
+     push drew the item at the foot of the group while the server had it at the
+     top ("it lands at the bottom again", 2026-11-29). */
+  const rows=[{id:1,title:'א',group_id:7},{id:2,title:'ב',group_id:7},{id:3,title:'ג',group_id:8}];
+  const r=await add({filters:{}, group:null, atTop:true, paged:{on:true, more:true, rows}});
+  ck('the top button asks the server for the top', r.log.posted.position===0, JSON.stringify(r.log.posted));
+  ck('…and on a paged board the row is drawn first in its group, not last',
+     rows.map(x=>x.id).join(',')==='42,1,2,3', rows.map(x=>x.id).join(','));
+  ck('…and is not marked as a foot-of-group row', !rows[0]._tail);
+}
+{
+  const rows=[{id:1,title:'א',group_id:7},{id:3,title:'ג',group_id:8}];
+  const r=await add({filters:{}, group:7, paged:{on:true, more:true, rows}});
+  ck("a group's own \"+ הוסף פריט\" asks for no position — the server appends",
+     r.log.posted.position===undefined, JSON.stringify(r.log.posted));
+  ck('…and on a group still arriving the new row is marked to stay at its foot',
+     rows.some(x=>x.id===42 && x._tail===true), JSON.stringify(rows));
+}
+{
+  /* …and keepTails moves it back under the rows of its group that a later page
+     brings, which belong above it — "יש פה איזה עניין עם הטעינה בקבוצות שמנות". */
+  const m=/^  keepTails\(\)\{/m.exec(src);
+  let i=src.indexOf('{',m.index), d=0, body='';
+  for(let j=i;j<src.length;j++){ if(src[j]==='{')d++; else if(src[j]==='}'){d--; if(!d){ body=src.slice(i,j+1); break; }} }
+  const P={more:true, rows:[{id:1,group_id:7},{id:42,group_id:7,_tail:true},{id:3,group_id:8},
+                            {id:2,group_id:7},{id:4,group_id:8}]};
+  P.keepTails=new Function(body.slice(1,-1));
+  P.keepTails();
+  // the table draws each group from its own rows (groupsOf filters by group),
+  // so the order that matters is the order inside the group
+  const g7=P.rows.filter(x=>x.group_id===7).map(x=>x.id).join(',');
+  ck('a later page of the group goes above the row added at its foot', g7==='1,2,42', g7);
+  ck('…and the mark stays while more is still to come', P.rows.find(x=>x.id===42)._tail===true);
+  P.more=false; P.keepTails();
+  ck('…and is dropped once the board has fully arrived', !P.rows.find(x=>x.id===42)._tail);
 }
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);

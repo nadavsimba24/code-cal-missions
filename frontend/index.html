@@ -6025,6 +6025,24 @@ const Paged = {
   // the footers say «טוען…» from the moment a page is asked for until it is
   // painted; `loading` itself stays on until the finally below, after the paint
   _footerBusy:false,
+  /* An item added from a group's "+ הוסף פריט" while the group was still
+     arriving (openNewItem marks it _tail). The server filed it last, but it was
+     drawn under the rows held so far, and every later page brings rows that
+     belong above it — "יש פה איזה עניין עם הטעינה בקבוצות שמנות". After each
+     page it goes back under the last row of its group. The mark is dropped
+     once nothing is left to arrive: from then on the server's order stands. */
+  keepTails(){
+    const tails=this.rows.filter(x=>x._tail);
+    if(!tails.length)return;
+    const rest=this.rows.filter(x=>!x._tail);
+    tails.forEach(t=>{
+      let j=-1;
+      rest.forEach((x,k)=>{ if(x.group_id===t.group_id && !x.parent_id) j=k; });
+      rest.splice(j<0?rest.length:j+1,0,t);
+    });
+    this.rows=rest;
+    if(!this.more)tails.forEach(t=>{ delete t._tail; });
+  },
   reset(){ this.on=false; this.rows=[]; this.offset=0; this.more=false;
            this.matched=0; this.total=0; this.loading=false; this.pending=false;
            this.failed=false; this._filled=0; this.question=null;
@@ -6098,6 +6116,7 @@ const Paged = {
       this.mergeLinkDisplay(r.link_display);
       this.offset=r.next_offset||this.rows.length;
       this.more=!!r.has_more;
+      this.keepTails();
       this.matched=r.matched||0; this.total=r.total||0;
       this.group_matched=(r.group_matched&&typeof r.group_matched==='object')?r.group_matched:null;
       this.pending=false; this._footerBusy=false;
@@ -6292,6 +6311,7 @@ const Paged = {
         this.mergeLinkDisplay(r.link_display);
         this.offset=r.next_offset||this.rows.length;
         this.more=!!r.has_more && (r.items||[]).length>0;
+        this.keepTails();
         this.matched=r.matched||0; this.total=r.total||0;
         if(r.group_matched&&typeof r.group_matched==='object')this.group_matched=r.group_matched;
         if(onProgress)try{ onProgress(this.rows.length,this.matched); }catch(_){}
@@ -27447,7 +27467,21 @@ async function openNewItem(group,atTop){
          globals it uses — Paged among them. */
       const rows=(typeof Paged!=='undefined'&&Paged.on)?Paged.rows
                                                        :(st.board.tasks=st.board.tasks||[]);
-      rows.push(t);
+      /* …and where in that list the button promised. A heavy board draws its
+         rows in the order they are held (the server orders them, see
+         applyFilters), so a push put the blue button's item at the foot of the
+         group on screen while the server had it at the top — "it lands at the
+         bottom again" (2026-11-29). The top goes in before the group's first
+         row. The foot is a push, and on a group still arriving it is marked:
+         the pages that come later bring rows that belong ABOVE it, and
+         Paged.keepTails moves it back under them as they land. */
+      if(atTop){
+        const at=rows.findIndex(x=>x.group_id===gid && !x.parent_id);
+        if(at<0)rows.push(t); else rows.splice(at,0,t);
+      }else{
+        rows.push(t);
+        if(typeof Paged!=='undefined'&&Paged.on&&Paged.more)t._tail=true;
+      }
       /* …and the group it landed in is one item bigger than the board said it
          was when it was fetched — nothing refetches it here, so the header
          would have gone on showing the old size while the new row sat under
