@@ -34633,8 +34633,26 @@ def delete_group_api(group_id: int, actor_id: int = Depends(current_user_id)):
         # so this line is the only trace that the shelf they were on ever
         # existed, and the only place its name survives.
         _log_board(db, _bid, "delete", field="group", old=g.name, actor=actor_id)
-        for t in db.query(Task).filter(Task.group_id == group_id).all():
-            t.group_id = None
+        # Every row that points at the group lets go of it BEFORE the delete,
+        # and "every" includes the recycle bin. The detach used to be an ORM
+        # select, which _hide_deleted_tasks narrows to live items — so a
+        # trashed item kept its group_id, and Postgres refused the DELETE on
+        # tasks_group_id_fkey: «שגיאה במחיקה» on any group that had ever had
+        # an item deleted out of it (board 294, 2026-11-29). SQLite does not
+        # enforce the key, which is why no local run or test ever saw it.
+        # A bulk UPDATE is not a select, so the filter does not apply; an item
+        # restored from the bin later lands in "ללא קבוצה" like its live
+        # neighbours did.
+        db.query(Task).filter(Task.group_id == group_id).update(
+            {Task.group_id: None}, synchronize_session=False)
+        # …and a form whose submissions land in this group would be the next
+        # refusal on the same key. It moves to the board's first remaining
+        # group — the default a form is given at publish — or to none.
+        _next = (db.query(Group).filter(Group.board_id == _bid, Group.id != group_id)
+                   .order_by(Group.position, Group.id).first())
+        db.query(FormView).filter(FormView.target_group_id == group_id).update(
+            {FormView.target_group_id: _next.id if _next else None},
+            synchronize_session=False)
         db.delete(g)
         db.commit()
         bus.publish("board.changed", board_id=_bid, actor_id=actor_id)
