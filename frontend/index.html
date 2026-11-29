@@ -1353,12 +1353,16 @@ tr:hover .row-grip{opacity:.55}
 .sub-del{margin-inline-start:auto;color:var(--text-light);opacity:0;transition:.12s;width:22px;height:22px;border-radius:5px;display:grid;place-items:center;font-size:12px}
 .sub-item-row:hover .sub-del{opacity:1}
 .sub-del:hover{background:#fdebed;color:var(--red)}
-/* The sub-item row's ⋯ (subItemMenu). It is the item row's .item-menu, pushed
-   to the far end of the name cell where the trash button used to sit, and shown
-   on hover the same way. Also shown while it holds keyboard focus — a button
+/* The sub-item row's ⋯ (subItemMenu). It is the item row's .item-menu, in the
+   same place an item row has it — beside the checkbox, before the name — and
+   shown on hover the same way. It first went to the far end, where the trash
+   button had been; asked for where the item's own ⋯ is (2026-11-29). Also shown while it holds keyboard focus — a button
    that is opacity:0 under the caret is a button nobody can find by Tab — and
    always on a screen that has no hover, which would otherwise never reveal it. */
-.sub-menu-btn{margin-inline-start:auto}
+/* With it off the far end, the conversation icon (.chat-btn, auto margin) is
+   the only thing pushed there, so the icons line up down the panel. While the
+   trash — and then this button — also took an auto margin, the two split the
+   free space and each icon floated at its own distance from its name. */
 /* the outer item rule (.tbl tr:hover .item-menu) also matches here, because the
    whole panel sits inside one outer row: hovering anywhere in it lit every
    sub-row's button at once. Off unless THIS sub-row is hovered or focused. */
@@ -18900,9 +18904,9 @@ function subItemRowHTML(s,cols,admin,parentId){
   return `<tr class="sub-item-row${st.selected.has(sid)?' row-sel':''}" data-sid="${sid}" data-parent="${pid}">
       <td class="sub-name-cell" data-tipf="${esc(s.title)}"><div class="ci-flex" oncontextmenu="subItemMenu(event,${sid});return false">
         ${box}
+        <button class="item-menu sub-menu-btn" title="פעולות תת-פריט" aria-label="פעולות תת-פריט" aria-haspopup="menu" onclick="subItemMenu(event,${sid})"><i class="fa-solid fa-ellipsis-vertical"></i></button>
         <span class="item-title editable" data-tipf="${esc(s.title)}" data-tiph="לחץ לעריכת השם" onclick="titleEdit(event,${sid})">${esc(s.title)}</span>
         ${chatBtnHTML(s)}
-        <button class="item-menu sub-menu-btn" title="פעולות תת-פריט" aria-label="פעולות תת-פריט" aria-haspopup="menu" onclick="subItemMenu(event,${sid})"><i class="fa-solid fa-ellipsis-vertical"></i></button>
       </div></td>
       ${rest}
       ${admin?'<td class="sub-endcell"></td>':''}
