@@ -2035,6 +2035,24 @@ def _board_role(db, board_id, user_id):
 def _is_board_admin(db, board_id, user_id):
     return _board_role(db, board_id, user_id) == "admin"
 
+
+def _may_undo_on_board(db, board_id, user_id):
+    """Whether this person may press "בטל" on a line of this board's logs.
+
+    Narrower than _is_board_admin, on purpose. That one makes a system
+    administrator admin of every board, which is right for managing a board
+    and wrong for this: undo rewrites an item's history, and "בטל" turned up
+    for a system administrator on nearly every board she opened — boards she
+    was never made admin of (2026-11-29). So it is the board's OWN admin,
+    the membership row, and nobody else; a system administrator who wants it
+    on a board is made that board's admin like anybody else.
+    """
+    if user_id is None:
+        return False
+    m = db.query(BoardMember).filter(BoardMember.board_id == board_id,
+                                     BoardMember.user_id == user_id).first()
+    return bool(m and m.role == "admin")
+
 def _account_blocked(db, user_id):
     """Is this a deactivated account?
 
@@ -33555,7 +33573,7 @@ def task_activity(task_id: int, actor_id: int = Depends(current_user_id),
         task = _require_task_view(db, task_id, actor_id)
         cols = {c.get("id"): c for c in _board_columns(db, task.board_id)}
         # undo is the board admin's (see undo_activity) — offered only to them
-        _may_undo = _is_board_admin(db, task.board_id, actor_id)
+        _may_undo = _may_undo_on_board(db, task.board_id, actor_id)
         q = db.query(AuditLog).filter(AuditLog.entity_type == "task", AuditLog.entity_id == task_id)
         if user_id:
             q = q.filter(AuditLog.changed_by == user_id)
@@ -33764,7 +33782,7 @@ def _board_activity_page(db, board_id, user_id=None, date=None, limit=400, viewe
     _may_restore = _board_role(db, board_id, viewer) in ("admin", "editor") if viewer else False
     # Undoing a change is narrower than restoring an item: the board admin's
     # alone, which is what undo_activity enforces. Offered to nobody else.
-    _may_undo = _is_board_admin(db, board_id, viewer) if viewer else False
+    _may_undo = _may_undo_on_board(db, board_id, viewer) if viewer else False
     users = {u.id: u.name for u in db.query(User).all()}
     cols = {c.get("id"): c for c in _board_columns(db, board_id)}
     # Which deletion lines can still be undone. A column's definition is kept
@@ -34113,11 +34131,11 @@ def undo_activity(log_id: int, data: dict, actor_id: int = Depends(current_user_
         # it wrong both ways: a manager could undo changes on a board they had
         # never been invited to, and the admin of the board itself could not
         # undo anything on it unless their account happened to say manager.
-        # A system administrator is still let through, because _board_role
-        # makes them admin of every board.
+        # Not a system administrator by virtue of the account either, since
+        # 2026-11-29 — see _may_undo_on_board.
         _owner = db.query(Task.board_id).execution_options(include_deleted=True) \
                    .filter(Task.id == log.entity_id).first()
-        if not _owner or not _is_board_admin(db, _owner[0], user.id):
+        if not _owner or not _may_undo_on_board(db, _owner[0], user.id):
             raise HTTPException(403, "רק מנהל הלוח יכול לבטל פעולות")
         # The gate, not the hint. The row's button is hidden, and a request that
         # arrives anyway — an old page, a script, a guessed id — is refused

@@ -13,7 +13,10 @@ button (can_undo) only to the person the server would let through:
 - the board's admin may undo, even though their account is an ordinary member;
 - an editor of the same board may not;
 - a system manager who is not on the board may not;
-- the system administrator still may, because they are admin of every board.
+- and a system administrator may only where they are the board's own admin.
+  They used to keep it everywhere, as admin of every board, and "בטל" then
+  showed on nearly every board a system administrator opened (2026-11-29).
+  Undo rewrites an item's history; it belongs to whoever runs that board.
 """
 import pytest
 
@@ -56,11 +59,14 @@ def people(client, admin_id, board):
     editor = _user(client, admin_id, "עורך לוח", "undo.board.editor@cityos.test")
     outsider = _user(client, admin_id, "מנהל מערכת חיצוני",
                      "undo.sys.manager@cityos.test", role="manager")
+    sysadmin = _user(client, admin_id, "מנהלת מערכת שאינה מנהלת הלוח",
+                     "undo.sys.admin@cityos.test", role="admin")
     for uid, role in ((boss, "admin"), (editor, "editor")):
         r = client.post(f"/api/boards/{board}/members", headers=AS(admin_id),
                         json={"user_id": uid, "role": role})
         assert r.status_code == 200, r.text
-    return {"boss": boss, "editor": editor, "outsider": outsider}
+    return {"boss": boss, "editor": editor, "outsider": outsider,
+            "sysadmin": sysadmin}
 
 
 def _a_change(client, admin_id, board):
@@ -107,8 +113,23 @@ def test_a_system_manager_off_the_board_cannot_undo_on_it(client, admin_id, boar
     assert client.get(f"/api/tasks/{tid}", headers=AS(admin_id)).json()["title"] == "אחרי"
 
 
-def test_the_system_administrator_still_undoes_anywhere(client, admin_id, board, people):
+def test_a_system_administrator_who_is_not_the_boards_admin_is_not_offered_undo(
+        client, admin_id, board, people):
+    """She can see and manage the board — and still has no "בטל" on it."""
     tid, log_id = _a_change(client, admin_id, board)
-    assert _can_undo(client, admin_id, board, tid, log_id) == (True, True)
-    r = client.post(f"/api/activity/{log_id}/undo", headers=AS(admin_id), json={})
+    assert _can_undo(client, people["sysadmin"], board, tid, log_id) == (False, False)
+    r = client.post(f"/api/activity/{log_id}/undo", headers=AS(people["sysadmin"]), json={})
+    assert r.status_code == 403, r.text
+    assert client.get(f"/api/tasks/{tid}", headers=AS(admin_id)).json()["title"] == "אחרי"
+
+
+def test_a_system_administrator_made_the_boards_admin_undoes_on_it(
+        client, admin_id, board, people):
+    r = client.post(f"/api/boards/{board}/members", headers=AS(admin_id),
+                    json={"user_id": people["sysadmin"], "role": "admin"})
     assert r.status_code == 200, r.text
+    tid, log_id = _a_change(client, admin_id, board)
+    assert _can_undo(client, people["sysadmin"], board, tid, log_id) == (True, True)
+    r = client.post(f"/api/activity/{log_id}/undo", headers=AS(people["sysadmin"]), json={})
+    assert r.status_code == 200, r.text
+    assert client.get(f"/api/tasks/{tid}", headers=AS(admin_id)).json()["title"] == "לפני"
