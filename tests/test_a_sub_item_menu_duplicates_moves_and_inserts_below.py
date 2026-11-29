@@ -431,3 +431,62 @@ def test_a_board_viewer_cannot_create_a_sub_item_below_another(client, admin_id,
     assert r.status_code == 403, r.text
     assert _subs(client, board["id"], admin_id, board["p1"]) == [
         board["a"], board["b"], board["c"]]
+
+
+# ── הרשאות פריט: מה שנסגר נשאר סגור ───────────────────────────────────────
+# A board role is not the whole answer: an admin can close one item to one
+# person. The first version of the menu checked only the board, so an editor
+# could move a sub-item closed to them (and read it back in the answer), and a
+# duplicate opened a closed item to everybody it had been closed to.
+
+@pytest.fixture
+def editor(client, admin_id, board):
+    uid = _user(client, admin_id, "עורך בתפריט", "submenu.editor@cityos.test")
+    r = client.post(f"/api/boards/{board['id']}/members", headers=AS(admin_id),
+                    json={"user_id": uid, "role": "editor"})
+    assert r.status_code == 200, r.text
+    return uid
+
+
+def _close(client, admin_id, tid, uid, perm="none"):
+    r = client.post(f"/api/tasks/{tid}/permissions", headers=AS(admin_id),
+                    json={"user_id": uid, "perm": perm})
+    assert r.status_code == 200, r.text
+
+
+def test_an_editor_cannot_move_a_sub_item_closed_to_them(client, admin_id, board, editor):
+    _close(client, admin_id, board["a"], editor)
+    r = client.post(f"/api/tasks/{board['a']}/move", headers=AS(editor),
+                    json={"parent_id": board["p2"]})
+    assert r.status_code in (403, 404), r.text
+    assert "task" not in (r.json() if r.headers.get("content-type", "").startswith(
+        "application/json") else {}), "the refusal handed the closed row over"
+    assert _subs(client, board["id"], admin_id, board["p1"]) == [board["a"], board["b"], board["c"]]
+
+
+def test_a_same_parent_move_does_not_read_out_a_closed_sub_item(client, admin_id, board, editor):
+    _close(client, admin_id, board["a"], editor)
+    r = client.post(f"/api/tasks/{board['a']}/move", headers=AS(editor),
+                    json={"parent_id": board["p1"]})
+    assert r.status_code in (403, 404), r.text
+
+
+def test_a_sub_item_cannot_be_moved_under_an_item_the_mover_may_only_view(
+        client, admin_id, board, editor):
+    _close(client, admin_id, board["p2"], editor, perm="view")
+    r = client.post(f"/api/tasks/{board['a']}/move", headers=AS(editor),
+                    json={"parent_id": board["p2"]})
+    assert r.status_code == 403, r.text
+    assert _subs(client, board["id"], admin_id, board["p1"]) == [board["a"], board["b"], board["c"]]
+
+
+def test_a_copy_stays_closed_to_whoever_the_original_was_closed_to(
+        client, admin_id, board, viewer, editor):
+    _close(client, admin_id, board["a"], viewer)
+    r = client.post(f"/api/tasks/{board['a']}/duplicate", headers=AS(editor))
+    assert r.status_code == 200, r.text
+    copy = r.json()["id"]
+    seen = _board_json(client, board["id"], viewer)
+    ids = {s["id"] for t in seen["tasks"] for s in (t.get("subtasks") or [])}
+    assert board["a"] not in ids
+    assert copy not in ids, "the duplicate reopened a closed item to the person it was closed to"

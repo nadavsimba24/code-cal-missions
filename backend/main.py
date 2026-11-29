@@ -34458,6 +34458,11 @@ def move_task(task_id: int, data: dict, actor_id: int = Depends(current_user_id)
             # could only contradict it.
             if task.parent_id is None:
                 raise HTTPException(400, "רק תת-פריט עובר לפריט אחר")
+            # The board-level gate above is not the item's: an override that
+            # closes this sub-item to an editor closes it to every write, and
+            # without this the move went through — and its answer (the row,
+            # serialized) handed over an item the caller may not even read.
+            _require_item_edit(db, task, actor)
             try:
                 new_pid = int(data.get("parent_id"))
             except (TypeError, ValueError):
@@ -34472,6 +34477,9 @@ def move_task(task_id: int, data: dict, actor_id: int = Depends(current_user_id)
                     raise HTTPException(404, "פריט היעד לא נמצא")
                 if np_.parent_id is not None or np_.is_archived:
                     raise HTTPException(400, "אפשר להעביר תת-פריט רק אל פריט ראשי פעיל")
+                # moving a row under an item changes that item's list, so it is
+                # a write on the target too — seeing it is not enough
+                _require_item_edit(db, np_, actor)
                 # Cross-board is a different operation: the columns the cells
                 # are keyed on, the links (_carry_links_across_boards) and the
                 # identifier all change with the board, and the item-level
@@ -34723,6 +34731,12 @@ def duplicate_task(task_id: int, actor_id: int = Depends(current_user_id)):
         made = _duplicate_task_row(db, task, actor_id, group_id=task.group_id,
                                    title=title, position=task.position,
                                    parent_id=task.parent_id)
+        # …and who may see it. Without this the copy opened to everybody the
+        # original was closed to: an item an admin had shut to one person came
+        # back to that person, cells and all, one click on «שכפל» away. Copied
+        # here and not in the shared helper, because what the duplicate_item
+        # automation carries is a separate decision nobody has made yet.
+        made.permissions = dict(task.permissions or {})
         # Directly below the original — where the menu was opened, and where
         # the person is looking. A sub-item is placed in its parent's list,
         # a top-level item in its group; each helper renumbers its own list.

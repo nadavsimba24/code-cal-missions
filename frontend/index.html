@@ -1359,8 +1359,13 @@ tr:hover .row-grip{opacity:.55}
    that is opacity:0 under the caret is a button nobody can find by Tab — and
    always on a screen that has no hover, which would otherwise never reveal it. */
 .sub-menu-btn{margin-inline-start:auto}
-.sub-item-row:hover .sub-menu-btn,.sub-menu-btn:focus-visible{opacity:.7}
-@media (hover:none){.sub-menu-btn{opacity:.7}}
+/* the outer item rule (.tbl tr:hover .item-menu) also matches here, because the
+   whole panel sits inside one outer row: hovering anywhere in it lit every
+   sub-row's button at once. Off unless THIS sub-row is hovered or focused. */
+.tbl tr:hover .sub-menu-btn{opacity:0}
+.tbl tr.sub-item-row:hover .sub-menu-btn,.tbl tr .sub-menu-btn:focus-visible{opacity:.7}
+.tbl tr .sub-menu-btn:hover{opacity:1}
+@media (hover:none){.sub-menu-btn,.tbl tr:hover .sub-menu-btn{opacity:.7}}
 /* "העבר לפריט" lists every item on the board, so its flyout opens with a search
    box that stays put while the list under it scrolls */
 .sub-move-subm{min-width:230px}
@@ -24509,7 +24514,7 @@ async function moveSubItemTo(e,id,toId){
   const f=findSub(id); if(!f)return;
   try{
     const r=await api('/api/tasks/'+id+'/move',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({parent_id:toId,actor_id:meId()})});
+      body:JSON.stringify({parent_id:toId})});
     const from=(r&&r.from_parent_id!=null&&findTask(r.from_parent_id))||f.parent;
     const to=findTask(r&&r.to_parent_id!=null?r.to_parent_id:toId);
     const before=(from.subtasks||[]).length;
@@ -24564,7 +24569,7 @@ async function addSubItemBelow(e,id){
       renderView();
       focusNewItemTitle(s.id);                          // rename it inline
     }
-  }catch(err){ toast('שגיאה ביצירת תת-הפריט'); }
+  }catch(err){ toast((err&&typeof err.detail==='string'&&err.detail)||'שגיאה ביצירת תת-הפריט'); }
   finally{ window._creatingItem=false; }
 }
 /* item options menu — opened by right-click on the row or the hover 3-dots button */
