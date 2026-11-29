@@ -109,25 +109,24 @@ def test_a_status_change_can_reach_the_mapped_action():
     assert "a_fields" not in kinds, "the mapped rule must not also offer the fixed five"
 
 
-def test_the_older_rule_keeps_its_own_question_and_gains_an_optional_one():
-    """A rule somebody already built is not re-asked a question it was never
-    asked. That rules out REPLACING its blank — not adding one beside it.
+def test_the_older_rule_asks_only_the_optional_mapping_for_what_travels():
+    """Version 2 of this template gained the column pairing as an OPTIONAL
+    blank beside "השדות להעתקה". Version 3 (2026-11-29) removed "השדות
+    להעתקה" altogether: the rule read «העתק …, מפה 9 שדות», two answers to one
+    question, and only the mapping can name the boards' own columns — the five
+    built-ins are pairs in it like any other column.
 
-    The older cross-board rule keeps "השדות להעתקה" exactly as it was, and has
-    gained the column pairing as an OPTIONAL blank. Optional is the whole of
-    the argument: a rule written before it existed holds no mapping, is still
-    complete, and runs as it always did — so this is a version of the same
-    template rather than a different one, and the person who needs «מספר
-    הפנייה» carried across reaches it on the rule they already have.
+    The mapping stays optional, so a rule holding no mapping is still complete
+    and makes a bare linked item. Removing a blank is a change to the template,
+    so it has to say it is a new version of itself.
     """
     old = recipes.recipe("status_create_in_group_and_link")
     by = {f["key"]: f for f in old["fields"]}
-    assert by["a_fields"]["type"] == "fields", "the original question was replaced"
+    assert "a_fields" not in by, "the copy-fields blank is still asked: " + str(list(by))
     assert by["a_map"]["type"] == "map", list(by)
-    assert recipes.field_optional(by["a_map"]), "the new blank is not optional"
-    assert not recipes.field_optional(by["a_fields"])
-    assert recipes.template_version("status_create_in_group_and_link") == 2, \
-        "a template that grew a blank has to say it is a new version of itself"
+    assert recipes.field_optional(by["a_map"]), "the mapping is not optional"
+    assert recipes.template_version("status_create_in_group_and_link") == 3, \
+        "a template that lost a blank has to say it is a new version of itself"
 
 
 def test_the_library_lists_it_under_a_name_of_its_own():
@@ -387,7 +386,8 @@ def _cells(bid, title):
 def test_an_item_a_rule_creates_has_no_priority_until_someone_chooses_one(client, admin_id):
     a, b, link, grp, _s, _d, _n = _setup(client, admin_id, "prio0")
     cfg = {"t_status": "done", "a_connect": link["id"], "a_board": b,
-           "a_target_group": grp, "a_text": "מק״ל ללא עדיפות", "a_fields": ["due"]}
+           "a_target_group": grp, "a_text": "מק״ל ללא עדיפות",
+           "a_map": [{"from": "due", "to": "due"}]}
     assert client.post(f"/api/boards/{a}/automations",
                        json={"actor_id": admin_id, "recipe_id": OLD,
                              "config": cfg}).status_code == 200
@@ -401,9 +401,13 @@ def test_an_item_a_rule_creates_has_no_priority_until_someone_chooses_one(client
 
 
 def test_a_copied_medium_priority_is_copied_and_an_unset_one_is_not(client, admin_id):
+    """Priority travels through the mapping now ("השדות להעתקה" was removed),
+    and _map_read reads an unset priority as unset — not as the MEDIUM the
+    enum holds underneath — so the copy carries a choice only if one was made."""
     a, b, link, grp, _s, _d, _n = _setup(client, admin_id, "prio1")
     cfg = {"t_status": "done", "a_connect": link["id"], "a_board": b,
-           "a_target_group": grp, "a_text": "{{item.name}}", "a_fields": ["priority"]}
+           "a_target_group": grp, "a_text": "{{item.name}}",
+           "a_map": [{"from": "priority", "to": "priority"}]}
     assert client.post(f"/api/boards/{a}/automations",
                        json={"actor_id": admin_id, "recipe_id": OLD,
                              "config": cfg}).status_code == 200

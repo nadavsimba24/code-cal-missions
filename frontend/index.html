@@ -13738,7 +13738,8 @@ const Automations = {
     create_in_board:{text:'צור {item} בלוח {board}', group:'target_group', board:'board'},
     create_and_link:{text:'צור {item} בלוח {board} וקשר אותו לפריט המקור בעמודה {connect}',
                      group:null, board:'board'},
-    create_in_group_and_link:{text:'צור {item} בלוח {board}, העתק {fields} וקשר אותו לפריט המקור בעמודה {connect}',
+    // «העתק {fields}» was removed (2026-11-29): the mapping is the one answer
+    create_in_group_and_link:{text:'צור {item} בלוח {board} וקשר אותו לפריט המקור בעמודה {connect}',
                      group:'target_group', board:'board'},
     create_mapped_and_link:{text:'צור {item} בלוח {board} וקשר אותו לפריט המקור בעמודה {connect}',
                      group:'target_group', board:'board', mapRequired:true},

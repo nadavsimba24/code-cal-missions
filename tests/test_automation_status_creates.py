@@ -17,6 +17,12 @@ So four things hold it together:
   ומתועדת   · the log keeps the source item, the status change, the target board
               and group, the mapping and the id of what was made — a creation
               nobody can point at afterwards is a creation nobody can undo
+
+What travels is said by the optional column mapping (a_map) alone. The rule
+used to ask "השדות להעתקה" (a_fields) as well and read «העתק …, מפה 9 שדות» —
+two answers to one question — so that blank was removed on 2026-11-29. The
+priority these tests carry across now goes as a mapping pair
+{"from": "priority", "to": "priority"}.
 """
 from sqlalchemy.orm import Session
 import main as cityos_main
@@ -58,7 +64,8 @@ def _setup(client, admin_id, tag, two_way=True):
 
 def _rule(client, admin_id, a, b, col, grp, **over):
     cfg = {"t_status": "done", "a_connect": col["id"], "a_board": b,
-           "a_target_group": grp, "a_text": "משימת יעד", "a_fields": ["priority"]}
+           "a_target_group": grp, "a_text": "משימת יעד",
+           "a_map": [{"from": "priority", "to": "priority"}]}
     cfg.update(over)
     r = client.post(f"/api/boards/{a}/automations",
                     json={"actor_id": admin_id,
@@ -261,7 +268,8 @@ def test_the_log_keeps_what_was_made_and_where(client, admin_id):
     one = made[0]
     assert one["task_id"] == _made(b)[0], one
     assert one["board_id"] == b and one["group_id"] == grp, one
-    assert one.get("fields") or one.get("map"), "the log does not say what travelled"
+    assert one.get("map") == [{"from": "priority", "to": "priority"}], \
+        "the log does not say what travelled"
     assert run["task_id"] == src and run["event_type"] == "status_changes_to"
     assert (run.get("event") or {}).get("status", "done") == "done"
 
@@ -291,18 +299,22 @@ def test_the_rule_needs_rights_on_the_target_board(client, admin_id, guinea_id):
                           "recipe_id": "status_create_in_group_and_link",
                           "config": {"t_status": "done", "a_connect": col["id"],
                                      "a_board": b, "a_target_group": grp,
-                                     "a_text": "משימת יעד", "a_fields": ["priority"]}})
+                                     "a_text": "משימת יעד",
+                                     "a_map": [{"from": "priority", "to": "priority"}]}})
     assert r.status_code == 403, r.text
 
 
 # ── נוסח המשפט ────────────────────────────────────────────────────────────
 
 def test_the_sentence_reads_the_way_the_spec_writes_it(client, admin_id):
+    """«העתק {fields}» was taken out of the sentence with its blank: next to
+    the mapping it was a second answer to what travels."""
     import automations as recipes
     s = recipes.sentence("status_create_in_group_and_link")
     for part in ("כאשר הסטטוס משתנה ל", "צור פריט בשם", "בקבוצה", "בלוח",
-                 "העתק", "וקשר אותו לפריט המקור"):
+                 "וקשר אותו לפריט המקור"):
         assert part in s, (part, s)
+    assert "העתק" not in s and "{a_fields}" not in s, s
 
 
 # ── תתי־פריטים ─────────────────────────────────────────────────────────────

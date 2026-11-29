@@ -24693,15 +24693,12 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
         if not grp:
             raise _Skipped("הקבוצה שנבחרה אינה קיימת בלוח היעד")
         _creation_guard(db, rule, task)
-        fields = [k for k in (cfg.get("fields") or []) if k in recipes.COPY_FIELDS]
-        # ── ולצד חמשת המובנים, זוגות עמודות אם נקבעו ──────────────────────
-        # "השדות להעתקה" is five built-ins and cannot be more: a column lives
-        # on one board under one id and on the target board under another, so
-        # carrying one across is a pairing and not a sixth checkbox. The
-        # pairing is an OPTIONAL blank on this same rule rather than a rule of
-        # its own, because the rules that need it are already written and
-        # already running — asking somebody to rebuild one to reach a column
-        # is asking them to throw away the rule to fix the rule.
+        # ── זוגות עמודות, אם נקבעו ─────────────────────────────────────────
+        # "השדות להעתקה" — five built-ins ticked beside the pairing — was
+        # removed from this action (2026-11-29): the rule read «העתק …, מפה 9
+        # שדות», two answers to one question. The pairing reads status,
+        # priority and the rest as well (_map_read), so it is the one answer.
+        # A `fields` an older rule still holds is not read any more.
         #
         # Checked before the item is made, so a mapping that cannot work stops
         # the rule instead of leaving a half-filled item on another board.
@@ -24714,14 +24711,13 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
                                    text(cfg.get("text")), actor_id, group=grp)
         if made is None:
             raise _Skipped("לוח היעד אינו אחד הלוחות שעמודת הקישור מפנה אליהם")
-        _copy_item_fields(db, task, made, fields, actor_id)
         if mapping:
             # "יצירת הפריט והזנת השדות יבוצעו כפעולה אטומית" — a value the
             # target column cannot hold raises here, and the rule's savepoint
             # takes the item it just created back with it
             _copy_mapped_fields(db, task, made, mapping, actor_id,
                                 board_id=cfg.get("board"))
-        _note_creation(db, rule, task, made, records, group=grp, fields=fields,
+        _note_creation(db, rule, task, made, records, group=grp,
                        mapping=mapping or None)
         out.append({"type": "link_added", "col": col["id"], "item_ids": [made.id]})
     return out
@@ -30847,8 +30843,6 @@ def _test_action_row(db, board, task, key, values, cur_status, cur_prio, viewer=
         if key == "create_in_group_and_link":
             g = db.query(Group).filter(Group.id == values.get("target_group")).first()
             note += f" · בקבוצה {g.name if g else '—'}"
-            if values.get("fields"):
-                note += " · מעתיק: " + recipes.copy_fields_label(values.get("fields"))
         return {"what": "קישור בין לוחות",
                 "to": shown("item", values.get("item")) if key == "link_to_item"
                       else (values.get("text") or ""),

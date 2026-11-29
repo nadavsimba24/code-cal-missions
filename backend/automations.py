@@ -1243,8 +1243,14 @@ ACTIONS = {
     # and she did not want it there (2026-11-25). Left out of the wording, an
     # empty pairing reads as nothing and a set one reads on at the end as the
     # " · {map}" tail, like create_in_board's.
+    # «העתק {fields}» is gone from this sentence, and the blank with it
+    # (2026-11-29). It read «העתק השדות להעתקה, מפה 9 שדות» on one rule: two
+    # answers to the same question, and only the mapping can name the boards'
+    # own columns. The five built-ins are still reachable — the mapping pairs
+    # them like any other column — so nothing a person wanted copied lost its
+    # way across. copy_to_linked keeps its {fields}: there it is the action.
     "create_in_group_and_link":
-        "צור פריט בשם {text} בקבוצה {target_group} בלוח {board}, העתק {fields} "
+        "צור פריט בשם {text} בקבוצה {target_group} בלוח {board} "
         "וקשר אותו לפריט המקור בעמודה {connect}",
     # ── the rest of the MVP table ──
     "set_column":       "עדכן את העמודה {column} ל{text}",
@@ -1625,13 +1631,10 @@ ACTION_FIELDS = {
                          _f("board", "board", "לוח היעד"),
                          _f("target_group", "target_group", "הקבוצה בלוח היעד"),
                          _f("text", "text", "שם הפריט החדש"),
-                         _f("fields", "fields", "השדות להעתקה"),
-                         # …and the columns the catalog above cannot name. It
-                         # is optional, so every rule already built on this
-                         # action goes on meaning exactly what it meant, and
-                         # the person who needs «מספר הפנייה» carried across
-                         # reaches it on the rule they already have instead of
-                         # rebuilding it from a different template.
+                         # The columns to carry across. Optional, so a rule
+                         # built before the pairing existed is still complete.
+                         # "השדות להעתקה" used to sit beside it and was removed
+                         # (2026-11-29) — see the sentence in ACTIONS.
                          _f("map", "map", "מיפוי עמודות (לא חובה)",
                             optional=True)],
 }
@@ -2289,7 +2292,6 @@ RECIPES = [
                 _f("a_board", "board", "לוח היעד"),
                 _f("a_target_group", "target_group", "הקבוצה בלוח היעד"),
                 _f("a_text", "text", "שם הפריט החדש"),
-                _f("a_fields", "fields", "השדות להעתקה"),
                 _f("a_map", "map", "מיפוי עמודות (לא חובה)", optional=True)]},
 
     # ── ואותו כלל, כשהשדות הם העמודות של שני הלוחות ──────────────────────
@@ -2537,7 +2539,7 @@ MVP_TEMPLATES = [
     ("created_create_and_link",
      "כאשר נוצר פריט בלוח מקור, צור פריט בלוח יעד וקשר ביניהם"),
     ("status_create_in_group_and_link",
-     "כאשר סטטוס בלוח המקור משתנה, צור פריט בקבוצה בלוח היעד, העתק שדות וקשר אותו"),
+     "כאשר סטטוס בלוח המקור משתנה, צור פריט בקבוצה בלוח היעד וקשר אותו"),
     ("assigned_post_update",
      "כאשר אחראי משתנה, הוסף עדכון לשיחת הפריט"),
 ]
@@ -2607,7 +2609,11 @@ TEMPLATE_VERSIONS = {
     # Version 2 added the optional column pairing beside "השדות להעתקה". A
     # rule built on version 1 holds no mapping and runs exactly as it did —
     # which is what makes the addition a version rather than a new id.
-    "status_create_in_group_and_link": 2,
+    # Version 3 removed "השדות להעתקה". A rule that still holds a_fields
+    # keeps it stored until its next save (validate keeps only declared
+    # blanks); the engine no longer reads it, so the mapping is the one
+    # answer to "what is carried across".
+    "status_create_in_group_and_link": 3,
     # …and version 2 of these three is the same optional pairing, on the rule
     # that creates an item on another board without linking it
     "status_create_in_board": 2,

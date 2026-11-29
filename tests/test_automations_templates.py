@@ -364,7 +364,12 @@ def test_only_the_named_fields_travel(client, admin_id):
 
 def test_a_status_change_creates_the_item_in_the_group_that_was_chosen(client, admin_id):
     """"כאשר סטטוס בלוח המקור משתנה ל־[ערך], צור פריט חדש בקבוצה [קבוצה] בלוח
-    [לוח יעד], העתק אליו את השדות שהוגדרו וקשר אותו לפריט המקור"."""
+    [לוח יעד], העתק אליו את השדות שהוגדרו וקשר אותו לפריט המקור".
+
+    The fields that travel are named by the column mapping (a_map). The rule's
+    own "השדות להעתקה" blank was removed on 2026-11-29 — next to the mapping it
+    was a second answer to the same question — so the priority and due date go
+    across as mapping pairs between the built-ins."""
     far = _board(client, admin_id, "לוח יעד מלא")
     near = _connect_board(client, admin_id, "לוח מקור מלא", [far])
     grp = client.post("/api/groups", json={"board_id": far, "name": "נכנסים",
@@ -372,7 +377,8 @@ def test_a_status_change_creates_the_item_in_the_group_that_was_chosen(client, a
     _add(client, near, admin_id, "status_create_in_group_and_link",
          {"t_status": "done", "a_connect": "col_link", "a_board": far,
           "a_target_group": grp, "a_text": "המשך טיפול",
-          "a_fields": ["priority", "due"]})
+          "a_map": [{"from": "priority", "to": "priority"},
+                    {"from": "due", "to": "due"}]})
     src = _item(client, near, admin_id, "מקור", priority="critical",
                 due_date="2026-12-01T00:00:00")
     client.patch(f"/api/tasks/{src}", json={"status": "done", "user_id": admin_id})

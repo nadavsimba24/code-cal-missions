@@ -9,8 +9,12 @@ with it. Nothing ever appeared on the other board.
 
 Pinned here: a list of ids reaches the target cell; an imported email is
 matched to the target board's member who has it; a name matching nobody is
-carried as the text it was; and the rule's sentence names the copied fields
-and the target columns in words, not as ['description'] and col_… ids.
+carried as the text it was; and the rule's sentence names the mapped columns
+in words, not as col_… ids.
+
+"השדות להעתקה" (a_fields) was removed from this recipe on 2026-11-29: the rule
+read «העתק …, מפה 9 שדות», two answers to one question. The mapping is now the
+only way values travel, and a rule with no mapping at all is complete.
 """
 from sqlalchemy.orm import Session
 
@@ -50,7 +54,6 @@ def _setup(client, admin_id, tag):
                           "config": {"t_status": "done", "a_connect": conn["id"],
                                      "a_board": b, "a_target_group": grp,
                                      "a_text": "{{item.name}}",
-                                     "a_fields": ["description"],
                                      "a_map": [{"from": src["id"], "to": dst["id"]}]}})
     assert r.status_code == 200, r.text
     return a, b, src, dst, r.json()
@@ -97,14 +100,18 @@ def test_a_name_matching_nobody_is_carried_as_text_not_refused(client, admin_id)
     assert made[0].get(dst["id"]) == ["אדם שאין לו חשבון"]
 
 
-def test_the_sentence_names_the_fields_and_the_target_columns(client, admin_id):
+def test_the_sentence_names_the_mapped_columns_in_words_and_copies_nothing_else(client, admin_id):
+    """The mapping is said as a " · «מקור → יעד»" tail with both columns'
+    titles. «העתק» is no longer part of the sentence — the clause was removed
+    with its blank, so it must not come back as a stray word."""
     *_, rule = _setup(client, admin_id, "said")
     said = rule.get("sentence") or rule.get("label") or ""
     if not said:
         bid = rule["board_id"]
         said = next(x for x in client.get(f"/api/boards/{bid}/automations").json()
                     ["automations"] if x["id"] == rule["id"])["sentence"]
-    assert "['description']" not in said and "תיאור" in said, said
+    assert "העתק" not in said, said
+    assert "col_pm_said" not in said and 'מנה"פ מקומי' in said, said
     assert "col_mgr_said" not in said and "מנהל פרויקט" in said, said
 
 
@@ -167,7 +174,10 @@ def test_a_rule_that_copies_only_board_columns_needs_no_built_in_ticked(client, 
     assert len(made) == 1 and made[0].get(t["id"]) == "נוהל 12", [(x.get("outcome"), x.get("reason")) for x in runs]
 
 
-def test_without_a_mapping_the_copy_fields_blank_is_still_required(client, admin_id):
+def test_a_rule_without_a_mapping_is_complete_and_saves(client, admin_id):
+    """The mapping is optional and "השדות להעתקה" is gone, so a rule naming
+    only the board, group, name and link column is a whole rule: it saves,
+    asks nothing more, and makes a bare linked item when it fires."""
     a, b = _board(client, admin_id, "בלי מיפוי א"), _board(client, admin_id, "בלי מיפוי ב")
     _add_col(client, a, admin_id, {"type": "connect", "title": "קישור",
                                    "connect": {"board_ids": [b], "multiple": True}})
@@ -178,6 +188,11 @@ def test_without_a_mapping_the_copy_fields_blank_is_still_required(client, admin
                           "recipe_id": "status_create_in_group_and_link",
                           "config": {"t_status": "done", "a_connect": conn["id"],
                                      "a_board": b, "a_target_group": grp,
-                                     "a_text": "x"}})
-    assert r.status_code == 400, r.text
-    assert "השדות להעתקה" in r.text
+                                     "a_text": "{{item.name}}"}})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["missing_fields"] == [], body
+    assert "a_fields" not in body["config"], body["config"]
+    assert "השדות להעתקה" not in r.text
+    _fire(client, a, admin_id, "בלי מיפוי פריט", {})
+    assert len(_made(b, "בלי מיפוי פריט")) == 1
