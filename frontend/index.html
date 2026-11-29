@@ -1432,6 +1432,12 @@ body.coldragging .col-grip{opacity:1}
 .cc-num{direction:ltr;text-align:center;font-variant-numeric:tabular-nums}
 .cc-mail{color:var(--text-light);font-size:12px;flex:0 0 auto;padding:2px}
 .cc-mail:hover{color:var(--primary)}
+/* A text cell that holds a web address: open and copy sit over the end of the
+   input, which leaves room for them. Not .cc-mailwrap — the label is usually
+   Hebrew and keeps its own direction, where an e-mail address is forced LTR. */
+.cc-links{position:absolute;inset-inline-end:8px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;background:var(--surface);border-radius:4px}
+.cell-custom:has(> .cc-links) > .cc-inp{padding-inline-end:44px}
+.cc-linkcopy{background:none;border:0;cursor:pointer;font-family:inherit}
 /* A date cell is a box to type in, like the text and number cells beside it,
    plus a button for the calendar. The native `<input type="date">` is still
    there behind both — it holds the value and it is what the picker opens over —
@@ -8198,6 +8204,40 @@ function copyItemId(e,taskId,mode){
 function copyToClipboard(txt,done){
   const fallback=()=>{ try{ const ta=document.createElement('textarea'); ta.value=txt; ta.style.cssText='position:fixed;opacity:0'; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done(); }catch(_){ toast('לא ניתן להעתיק'); } };
   try{ (navigator.clipboard&&navigator.clipboard.writeText)?navigator.clipboard.writeText(txt).then(done).catch(fallback):fallback(); }catch(_){ fallback(); }
+}
+
+/* The web address a text cell holds, if it holds one. A monday "link" column
+   has no column of its own here — the importer brings it in as text, "label —
+   https://…" (or the bare address) — and a text cell is an <input>, so the
+   address in it could be neither clicked nor copied on its own: a click put
+   the caret in the box, and copying meant selecting exactly the address out
+   of the label around it. Board 262 was imported that way. Any text cell that
+   carries an address is treated the same, whoever typed it, because the
+   problem is the same. Only http(s) and a bare "www." — never javascript: or
+   data:, since what comes out of here becomes an href. Trailing punctuation
+   that ends a sentence is not part of the address. */
+function cellUrl(v){
+  if(v==null)return '';
+  const m=String(v).match(/\b(?:https?:\/\/|www\.)[^\s<>"'`]+/i);
+  if(!m)return '';
+  let u=m[0].replace(/[.,;:!?)\]]+$/,'');
+  if(/^www\./i.test(u))u='https://'+u;
+  return /^https?:\/\/[^\s\/]+/i.test(u)?u:'';
+}
+/* An "open" link and a "copy" button for a text cell whose value carries an
+   address — the same idea as the e-mail cell's envelope. They follow the
+   <input> rather than wrapping it, so the cell keeps the shape the hover
+   tooltip and its harness rely on, and sit over the input's end (see
+   .cc-links). With no address this is nothing, and the cell is as before. */
+function cellLinks(v){
+  const u=cellUrl(v);
+  if(!u)return '';
+  return `<span class="cc-links"><a class="cc-mail" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="פתח קישור" aria-label="פתח קישור" onclick="event.stopPropagation()"><i class="fa-solid fa-arrow-up-right-from-square"></i></a><button type="button" class="cc-mail cc-linkcopy" title="העתק קישור" aria-label="העתק קישור" data-url="${esc(u)}" onclick="copyCellUrl(event,this)"><i class="fa-regular fa-copy"></i></button></span>`;
+}
+function copyCellUrl(e,btn){
+  if(e)e.stopPropagation();
+  const u=btn&&btn.getAttribute('data-url');
+  if(u)copyToClipboard(u,()=>toast('הקישור הועתק'));
 }
 
 /* ===== board filtering / search / sort ===== */
@@ -19627,12 +19667,12 @@ function customCellHTML(c,t){
      the cell AND on the input — the input does not cover the cell's padding, and
      that strip is easy to land on. oninput keeps both current, because a tooltip
      still showing what was there before the user typed is worse than none. */
-  if(c.type==='text')   return `<td class="cell cell-custom" data-tipf="${esc(v==null?'':v)}"><input class="cc-inp" value="${esc(v==null?'':v)}" data-tipf="${esc(v==null?'':v)}" placeholder="—" oninput="this.dataset.tipf=this.value;this.parentNode.dataset.tipf=this.value" onchange="setCell(${id},'${c.id}',this.value)"></td>`;
+  if(c.type==='text')   return `<td class="cell cell-custom" data-tipf="${esc(v==null?'':v)}"><input class="cc-inp" value="${esc(v==null?'':v)}" data-tipf="${esc(v==null?'':v)}" placeholder="—" oninput="this.dataset.tipf=this.value;this.parentNode.dataset.tipf=this.value" onchange="setCell(${id},'${c.id}',this.value)">${cellLinks(v)}</td>`;
   /* A paragraph in a grid cell is still one line wide — the full text is in
      the hover tooltip and in the item's own panel. An <input> rather than a textarea
      on purpose: a row that grows to four lines because one cell holds four
      breaks the alignment of every other column in it. */
-  if(c.type==='long_text') return `<td class="cell cell-custom" data-tipf="${esc(v==null?'':v)}"><input class="cc-inp" value="${esc(v==null?'':String(v).replace(/\n/g,' '))}" data-tipf="${esc(v==null?'':v)}" placeholder="—" oninput="this.dataset.tipf=this.value;this.parentNode.dataset.tipf=this.value" onchange="setCell(${id},'${c.id}',this.value)"></td>`;
+  if(c.type==='long_text') return `<td class="cell cell-custom" data-tipf="${esc(v==null?'':v)}"><input class="cc-inp" value="${esc(v==null?'':String(v).replace(/\n/g,' '))}" data-tipf="${esc(v==null?'':v)}" placeholder="—" oninput="this.dataset.tipf=this.value;this.parentNode.dataset.tipf=this.value" onchange="setCell(${id},'${c.id}',this.value)">${cellLinks(v)}</td>`;
   /* Like the email cell, and for the same reason: the value is a way of
      reaching somebody, so the cell offers to do it. `tel:` on a phone dials;
      on a desktop it hands off to whatever is registered, or does nothing,
