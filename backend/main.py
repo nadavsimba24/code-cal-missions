@@ -10761,14 +10761,14 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
                         for c in (_mirror_cells(db, t, col, user_id, seen_cols) or [])]
             return hay, exact
 
-        def _passes_toolbar(t):
+        def _passes_toolbar(t, search=True):
             if want_status and _task_status_key(t) != want_status:
                 return False
             if want_prio and _task_priority_key(t) != want_prio:
                 return False
             if want_people and not ({u.id for u in t.assignees} & want_people):
                 return False
-            if q:
+            if q and search:
                 hay, exact = _searchable(t)
                 if any(q in h.lower() for h in hay):
                     return True
@@ -10843,8 +10843,9 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
 
         total = len(rows)
 
-        def _asked(t):
-            """Does this row answer the cut — the conditions and the search."""
+        def _asked(t, search=True):
+            """Does this row answer the cut — the conditions and the search.
+            search=False asks the conditions alone (see `kids_shown`)."""
             item = {
                 "id": t.id, "title": t.title,
                 "status": _task_status_key(t), "priority": _task_priority_key(t),
@@ -10853,7 +10854,7 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
                 # …and the columns nobody typed, beside the ones somebody did
                 "custom_fields": {**(t.custom_fields or {}), **_derived_cells(b, t)},
             }
-            return (_passes_toolbar(t)
+            return (_passes_toolbar(t, search)
                     and filter_ast.match(item, tree, fields, today, off, user_id))
 
         own = {t.id for t in rows if _asked(t)}
@@ -11102,8 +11103,35 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         # row on the page. Narrow it to the ones that matched, which is what
         # _serialize_task reads: a parent that answered the cut still shows
         # only the children that did, and one that answered nothing shows none.
-        db.info["_kids_by"] = {t.id: kids_hit.get(t.id, []) for t in page}
-        _subs = [s for t in page for s in kids_hit.get(t.id, [])]
+        #
+        # A SEARCH is the exception to "only the children that matched", for
+        # the parent the search found by its own words. A search is a way of
+        # finding an item, not a cut through its structure: "הסבות" finds the
+        # item "הסבות ניסיון…", and answering it with that item stripped of
+        # its four sub-items looked like the sub-items were gone — on board
+        # 204 that is how it was reported. The browser already answers this
+        # way under the threshold (searchedSubs): a parent found by its own
+        # title opens on all of its sub-items, and narrows to the ones the
+        # search names only when some of them match too. So here: a parent
+        # that answered the search itself and none of whose children did
+        # shows the children that answer everything ELSE — the view's
+        # conditions and the toolbar still apply to a sub-item, the words
+        # typed in the search box do not. Only for the page being sent; the
+        # counts above stay counts of what matched.
+        kids_shown = dict(kids_hit)
+        if q:
+            subs_of = {}
+            for sub in subs_all:
+                subs_of.setdefault(sub.parent_id, []).append(sub)
+            for t in page:
+                if t.id in own and not kids_hit.get(t.id) and subs_of.get(t.id):
+                    kept = [sub for sub in subs_of[t.id] if _asked(sub, search=False)]
+                    if want_sort in _SORTS:
+                        kept.sort(key=lambda x: (_SORTS[want_sort](x), x.position or 0, x.id))
+                    if kept:
+                        kids_shown[t.id] = kept
+        db.info["_kids_by"] = {t.id: kids_shown.get(t.id, []) for t in page}
+        _subs = [s for t in page for s in kids_shown.get(t.id, [])]
         # Warmed from empty. _prefetch_links APPENDS each two-way link to the
         # lists already in _links_by, so a second warm-up over rows an earlier
         # one covered — the search's, when the board has a mirror column —
