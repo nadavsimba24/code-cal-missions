@@ -24545,7 +24545,7 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
                     status=grp.task_status or TaskStatus.TODO,
                     priority=Priority.MEDIUM, created_by=actor_id,
                     custom_fields=dict(_AUTO_MADE_CF),
-                    position=_bottom_position(db, task.board_id, grp.id))
+                    position=_top_position(db, task.board_id, grp.id))
         db.add(made)
         db.flush()
         _ensure_item_uid(db, made)
@@ -24578,7 +24578,7 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
                     estimated_hours=task.estimated_hours,
                     location_lat=task.location_lat, location_lng=task.location_lng,
                     address=task.address, created_by=actor_id,
-                    position=_bottom_position(db, task.board_id, grp.id))
+                    position=_top_position(db, task.board_id, grp.id))
         db.add(made)
         db.flush()
         _ensure_item_uid(db, made)
@@ -25062,7 +25062,7 @@ def _create_board_item(db, task, board_id, title, actor_id, group=None):
                 priority=Priority.MEDIUM, created_by=actor_id,
                 # nobody chose this priority — see _AUTO_MADE_CF
                 custom_fields=dict(_AUTO_MADE_CF),
-                position=_bottom_position(db, board_id, grp.id if grp else None))
+                position=_top_position(db, board_id, grp.id if grp else None))
     db.add(made)
     db.flush()
     _ensure_item_uid(db, made)
@@ -25099,7 +25099,7 @@ def _create_linked_item(db, task, col, board_id, title, actor_id, group=None):
                 priority=Priority.MEDIUM, created_by=actor_id,
                 # nobody chose this priority — see _AUTO_MADE_CF
                 custom_fields=dict(_AUTO_MADE_CF),
-                position=_bottom_position(db, board_id, grp.id if grp else None))
+                position=_top_position(db, board_id, grp.id if grp else None))
     db.add(made)
     db.flush()
     _ensure_item_uid(db, made)
@@ -34250,6 +34250,27 @@ def _bottom_position(db, board_id, group_id):
     q = q.filter(Task.group_id == group_id) if group_id is not None else q.filter(Task.group_id == None)  # noqa: E711
     m = q.scalar()
     return (m + 1) if m is not None else 0
+
+
+def _top_position(db, board_id, group_id):
+    """The number that puts a new top-level item FIRST in its group.
+
+    What an automation makes is news — the rule fired because something just
+    happened — and it was filed last, under every row the group already had,
+    where on a long group nobody saw it arrive. It goes on top instead.
+
+    One below the smallest number in the group rather than shifting every row
+    down by one: a group of thousands is a single write this way, not
+    thousands, and the order is the same. A negative position is fine — the
+    board orders by it and nothing reads it as a count — and the next drag in
+    the group renumbers it from 0 (_place_item). The recycle bin counts, as in
+    _bottom_position, because a number there can come back.
+    """
+    q = (db.query(func.min(Task.position)).execution_options(include_deleted=True)
+         .filter(Task.board_id == board_id, Task.parent_id == None))   # noqa: E711
+    q = q.filter(Task.group_id == group_id) if group_id is not None else q.filter(Task.group_id == None)  # noqa: E711
+    m = q.scalar()
+    return (m - 1) if m is not None else 0
 
 
 def _place_item(db, task, position=None, after_id=_NO_ANCHOR):
