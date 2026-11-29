@@ -10145,6 +10145,378 @@ def widget_records(dash_id: int, widget_id: int, data: dict = None,
                       "rows": rows})
 
 
+# ── per-column sorting, over every row that matched ────────────────────
+# The arrows on a column header sort the board in the browser, and below the
+# client threshold that is the whole board. Past it the browser holds one page
+# of the server's answer, so the same arrows ordered fifty rows chosen by
+# position and called the result sorted — board 285 "doesn't give a full
+# answer", because page two was ordered against itself and repeated and
+# skipped what page one had. So the header's sort is done here too, before the
+# page is cut, and it has to be the SAME sort: the browser re-sorts every page
+# it holds with colCompare, and pages only stitch together if both sides put
+# every pair of rows in the same order.
+#
+# Everything below is therefore a port of sortVal / customSortVal / colCompare
+# in index.html, value for value — including the parts that look arbitrary,
+# like an empty assignee sorting FIRST while an empty connect sorts last. A
+# "better" rule here would be a page boundary where the order visibly jumps.
+import math                 # noqa: E402  (a formula can answer NaN or infinity)
+import unicodedata as _ud   # noqa: E402  (only the collation key below needs it)
+
+# What colCompare uses for anything that is not two numbers is
+# localeCompare(…, 'he', {numeric: true}), i.e. ICU's Hebrew collation, and
+# Python's code-point order disagrees with it in ways a person sees: ICU puts
+# Hebrew before Latin (the 'he' tailoring reorders the script first), ignores
+# case and accents until everything else ties, files a final letter with its
+# ordinary form, reads digit runs as numbers ("2" before "10"), and orders
+# punctuation by its own table rather than by ASCII. The key below models
+# exactly those rules. The punctuation string is ICU's order, read off node
+# for the characters people actually type; anything not in it sorts after
+# them as a symbol, by code point.
+_ICU_PUNCT_RANK = {ch: i for i, ch in enumerate(" _-,;:!?.'׳\"״()[]{}@*/\\&#%־`^+<=>|~$")}
+_HEB_FINALS = {"ך": "כ", "ם": "מ", "ן": "נ", "ף": "פ", "ץ": "צ"}
+# The browser's "sorts last" marker for an empty cell. U+FFFF carries the
+# highest primary weight in ICU's root collation, so in localeCompare it lands
+# after every real value — the key gives it a rank of its own to say the same.
+_COL_SORT_LAST = "￿"
+_JS_MAX_SAFE_INT = 2 ** 53 - 1
+
+
+def _he_collate_key(s):
+    """A sort key that orders strings the way localeCompare('he', numeric) does.
+
+    Three levels, compared in turn, as ICU does: the letters themselves
+    (case-folded, accents and niqqud stripped, finals as their base letter,
+    digit runs as integers), then whether accents were there, then case and
+    final forms — so "a" < "A" and "כ" < "ך" only break what would otherwise
+    tie. Each primary element is an (int, int) pair whatever it came from, so
+    a digit run and a letter never meet as an int and a str in a comparison.
+    """
+    prim, sec, ter = [], [], []
+    i, n = 0, len(s)
+    while i < n:
+        ch = s[i]
+        if "0" <= ch <= "9":
+            j = i
+            while j < n and "0" <= s[j] <= "9":
+                j += 1
+            prim.append((2, int(s[i:j])))
+            i = j
+            continue
+        i += 1
+        if _ud.combining(ch):
+            sec.append(1)          # a niqqud mark or a lone accent: secondary only
+            continue
+        d = _ud.normalize("NFD", ch)
+        base = d[0]
+        sec.append(1 if len(d) > 1 else 0)
+        low = base.lower()
+        if low in _HEB_FINALS:
+            ter.append(1)
+            low = _HEB_FINALS[low]
+        else:
+            ter.append(1 if base != low else 0)
+        if low.isspace():
+            prim.append((1, 0))
+        elif low in _ICU_PUNCT_RANK:
+            prim.append((1, _ICU_PUNCT_RANK[low]))
+        elif "א" <= low <= "ת":
+            prim.append((3, ord(low)))
+        elif low.isalpha():
+            prim.append((4, ord(low)))
+        else:
+            prim.append((1, 1000 + ord(low)))
+    return (tuple(prim), tuple(sec), tuple(ter))
+
+
+def _js_str(v):
+    """String(v) as the browser would print it — "null", "true", "12" not "12.0"."""
+    if v is None:
+        return "null"
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    if isinstance(v, (int, float)):
+        return formula._ftext(v)
+    return str(v)
+
+
+def _col_sort_keys(raw):
+    """{id: comparable key} from {id: the value sortVal would return}.
+
+    colCompare compares two numbers numerically and anything else as text, so
+    whether a number sorts as a number depends on what it is being compared
+    WITH — something a per-row key cannot know. The column decides instead:
+    while its values are numbers, blanks and the empty-last marker, numbers
+    stay numbers (a number against "" or U+FFFF orders the same either way);
+    once real text is mixed in, the numbers are put through String() like the
+    browser does for every such pair. The ranks keep the four kinds apart so
+    Python never compares a float with a tuple.
+    """
+    def is_num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    as_text = (any(is_num(v) for v in raw.values())
+               and any(isinstance(v, str) and v not in ("", _COL_SORT_LAST)
+                       for v in raw.values()))
+    memo = {}
+
+    def key(v):
+        if is_num(v):
+            if not math.isfinite(v):
+                return (3,)        # NaN has no place in an order; JS would scramble it
+            if not as_text:
+                return (1, v)
+            v = _js_str(v)
+        elif not isinstance(v, str):
+            v = _js_str(v)
+        if v == "":
+            return (0,)            # an empty string precedes everything in ICU
+        if v == _COL_SORT_LAST:
+            return (3,)
+        if v not in memo:
+            memo[v] = _he_collate_key(v)
+        return (2, memo[v])
+    return {tid: key(v) for tid, v in raw.items()}
+
+
+def _col_sort_values(db, b, key, rows, user_id, role, today):
+    """{task_id: value} for sorting `rows` by column `key`, or None when this
+    reader may not sort by it at all.
+
+    None is the answer for a column the board does not have, for a built-in the
+    board took off itself (col_hidden), and for a column this reader may not
+    see — sorting by a hidden column reads its values out through the order of
+    the rows, the reasoning _redact_view_sort already applies to a saved view.
+
+    Nothing here queries per row. Names come in one query per chunk of ids,
+    links and their far items through _prefetch_links, which is the same warm
+    cache the serializer reads.
+    """
+    settings = b.settings or {}
+    cols = settings.get("columns") or []
+    off = {str(k) for k in (settings.get("col_hidden") or [])}
+    if key in ("assignees", "status", "priority", "due") and key in off:
+        return None
+    if key == "item":
+        return {t.id: (t.title or "").lower() for t in rows}
+    if key == "assignees":
+        # The paged rows carry their assignees ordered by user id (see
+        # _prefetch_items), so "the first assignee" the browser reads is the
+        # lowest id — and a row with none sorts as "", which is FIRST.
+        return {t.id: ((min(t.assignees, key=lambda u: u.id).name or "").lower()
+                       if t.assignees else "") for t in rows}
+    if key in ("status", "priority"):
+        vocab = _board_statuses(b) if key == "status" else _board_priorities(b)
+        rank = {}
+        for i, s in enumerate(vocab):
+            rank.setdefault(str(s["key"]), i)
+        unset = key + "_unset"
+        keyof = _task_status_key if key == "status" else _task_priority_key
+
+        def order(t):
+            # statusOrder / prioOrder: nothing chosen is 999, a key the board
+            # no longer lists is 998 — so it stays visible, just before blanks
+            if (t.custom_fields or {}).get(unset):
+                return 999
+            k = keyof(t)
+            return 999 if k is None else rank.get(str(k), 998)
+        return {t.id: order(t) for t in rows}
+    if key == "due":
+        return {t.id: (t.due_date.isoformat() if t.due_date else "9999-99-99") for t in rows}
+
+    col = next((c for c in cols if str(c.get("id")) == key), None)
+    if col is None:
+        return None
+    if user_id is not None and _col_perm(col, user_id, role) == "none":
+        return None
+    ctype = col.get("type")
+
+    def cell(t):
+        return (t.custom_fields or {}).get(key)
+
+    def names_for(ids):
+        got = {}
+        ids = sorted(ids)
+        for part in [ids[i:i + _PREFETCH_CHUNK] for i in range(0, len(ids), _PREFETCH_CHUNK)]:
+            for uid_, nm in db.query(User.id, User.name).filter(User.id.in_(part)):
+                got[uid_] = nm or ""
+        return got
+
+    if ctype == "status":
+        # statusColOpts, not _status_col_options: the latter mints an id for an
+        # option stored without one, and a fresh random id would match nothing
+        # the browser matches.
+        opts = []
+        for o in (col.get("options") or []) if isinstance(col.get("options"), list) else []:
+            if isinstance(o, str):
+                o = {"label": o}
+            if isinstance(o, dict) and o.get("label"):
+                opts.append((o.get("id") or None, o.get("label")))
+        if not opts:
+            opts = [(None, o["label"]) for o in STATUS_COL_FALLBACK]
+
+        def sorder(t):
+            v = cell(t)
+            if v is None or v == "":
+                return 999
+            oid = v.get("id") if isinstance(v, dict) else None
+            label = v.get("label") if isinstance(v, dict) else _js_str(v)
+            i = next((n for n, (x, _l) in enumerate(opts) if oid is not None and x == oid), -1)
+            if i < 0 and label is not None:
+                i = next((n for n, (_x, l) in enumerate(opts) if l == label), -1)
+            return 998 if i < 0 else i
+        return {t.id: sorder(t) for t in rows}
+    if ctype == "timeline":
+        return {t.id: (str(cell(t)["from"]) if isinstance(cell(t), dict) and cell(t).get("from")
+                       else "9999-99-99") for t in rows}
+    if ctype == "files":
+        return {t.id: (len(cell(t)) if isinstance(cell(t), list) else 0) for t in rows}
+    if ctype == "connect":
+        # Whatever an earlier pass left in the link cache is dropped first:
+        # _prefetch_links appends two-way rows to it rather than replacing them,
+        # so a second warm-up over the same items would double every link and
+        # count a multi cell twice over.
+        db.info.pop("_links_by", None)
+        _prefetch_links(db, rows, [col], user_id)
+        # "Multiple" as the BROWSER decides it (connectIsMulti), not as the
+        # picker does: a column with no connect config at all is single there
+        # and multiple in _is_multi, and the two halves would sort it by
+        # different things — by name in the held rows, by count here.
+        two_way = _is_two_way(col)
+        multi = isinstance(col.get("connect"), dict) and col["connect"].get("multiple") is not False
+        field = _display_field(col)
+        tb = db.info.get("_task_by") or {}
+
+        def cval(t):
+            ids = _linked_ids(db, t.id, col["id"]) if two_way else (cell(t) or [])
+            ids = _visible_link_ids(db, ids if isinstance(ids, list) else [], user_id)
+            if multi:
+                return len(ids)
+            if not ids:
+                return _COL_SORT_LAST
+            # linkText: the column's display field where it says something,
+            # the far item's title otherwise, "#id" when even that is missing
+            ft = tb.get(ids[0])
+            txt = (_link_display_text(db, ft, field, user_id) if ft is not None else "") \
+                or "#" + str(ids[0])
+            return txt.lower()
+        out = {t.id: cval(t) for t in rows}
+        db.info.pop("_links_by", None)   # the page's own serialization warms it afresh
+        return out
+    if ctype == "people":
+        names = names_for({x for t in rows
+                           for x in (cell(t) if isinstance(cell(t), list) else [])
+                           if isinstance(x, int) and not isinstance(x, bool)})
+
+        def pval(t):
+            v = cell(t)
+            got = [names.get(x) if isinstance(x, int) and not isinstance(x, bool) else x
+                   for x in (v if isinstance(v, list) else [])]
+            got = [_js_str(x) for x in got if x]
+            return min(got, key=_he_collate_key).lower() if got else ""
+        return {t.id: pval(t) for t in rows}
+    if ctype == "item_id":
+        def ival(t):
+            try:
+                n = float(t.item_uid) if t.item_uid else _JS_MAX_SAFE_INT
+            except (TypeError, ValueError):
+                return float("nan")
+            # "nan" and a digit string past float range parse, and int() of
+            # either raises — a 500 for a value that only has to sort last
+            if not math.isfinite(n):
+                return float("nan")
+            return int(n) if n == int(n) else n
+        return {t.id: ival(t) for t in rows}
+    if ctype == "created_at":
+        return {t.id: (t.created_at.isoformat() if t.created_at else "9999-99-99") for t in rows}
+    if ctype == "created_by":
+        names = names_for({t.created_by for t in rows if t.created_by is not None})
+        return {t.id: ((names.get(t.created_by) or "").lower() or _COL_SORT_LAST) for t in rows}
+    if ctype == "formula":
+        # The second engine in backend/formula.py, with the browser's lookup
+        # rather than the dashboard's: a reference resolves by exact title, a
+        # list or a computed cell (connect, mirror) reads as "", and a column
+        # this reader may not see reads as nothing — the browser never received
+        # its value, and computing with it here would leak it through the order.
+        try:
+            tday = date.fromisoformat(today)
+        except (TypeError, ValueError):
+            tday = None
+
+        def fval(t):
+            src = col.get("formula")
+            if not src:
+                return _COL_SORT_LAST
+            cf = t.custom_fields or {}
+
+            def lookup(ref):
+                c = next((x for x in cols if x.get("title") == ref and x.get("id") != col.get("id")), None)
+                if c is None:
+                    raise formula.FormulaError("אין עמודה בשם " + str(ref))
+                if user_id is not None and _col_perm(c, user_id, role) == "none":
+                    v = None
+                elif c.get("type") in ("connect", "mirror"):
+                    v = []
+                else:
+                    v = cf.get(c.get("id"))
+                if c.get("type") == "checkbox":
+                    return 1 if v else 0
+                if c.get("type") == "number":
+                    return None if v is None or v == "" else formula._fnum(v)
+                if v is None:
+                    return None
+                if isinstance(v, dict):
+                    return formula._ftext(v.get("label") or v.get("text") or "")
+                if isinstance(v, list):
+                    return ""
+                return v
+            # evalFormula swallows every failure into a blank cell, and so must
+            # this — a sort is not the place to report a broken formula
+            try:
+                r = formula.evaluate(src, lookup, tday)
+            except Exception:
+                return _COL_SORT_LAST
+            if r is None or r == "" or r is False:
+                return _COL_SORT_LAST
+            if r is True:
+                return "✓"
+            if isinstance(r, (int, float)):
+                if not math.isfinite(r):
+                    return _COL_SORT_LAST
+                return math.floor(r * 100 + 0.5) / 100      # Math.round, half up
+            return str(r).lower()
+        return {t.id: fval(t) for t in rows}
+    if ctype == "mirror":
+        src = next((c for c in cols if c.get("id") == _mirror_cfg(col).get("connect")
+                    and c.get("type") == "connect"), None)
+        if src is not None:
+            db.info.pop("_links_by", None)    # see the connect branch above
+            _prefetch_links(db, rows, [src], user_id)
+
+        def mval(t):
+            txt = ", ".join(e.get("text") or "" for e in (_mirror_cells(db, t, col, user_id, cols) or [])
+                            if e.get("text"))
+            return txt.lower() or _COL_SORT_LAST
+        out = {t.id: mval(t) for t in rows}
+        db.info.pop("_links_by", None)
+        return out
+
+    def gval(t):
+        v = cell(t)
+        if isinstance(v, list):
+            return ", ".join(_js_str(x.get("label") or x.get("name") or x.get("title") or "")
+                             if isinstance(x, dict) else _js_str(x) for x in v).lower()
+        if isinstance(v, dict):
+            return _js_str(v.get("label") or v.get("name") or v.get("title") or "").lower()
+        if v is None:
+            return ""
+        if isinstance(v, bool):
+            return _js_str(v)
+        return v
+    return {t.id: gval(t) for t in rows}
+
+
 # ── the advanced filter, evaluated here ────────────────────────────────
 # The client sends the condition tree as JSON — an AST, groups holding groups —
 # and gets back the ids that answer it. It filters locally too, for the
@@ -10513,18 +10885,56 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         # is cut, which is also the order the spec gives: permissions, then
         # the conditions and the search, then sort, then the hierarchy.
         #
-        # The same three keys the toolbar offers and a view stores. Per-COLUMN
-        # sorting (the arrows on a header) is still the browser's own and is
-        # still wrong past the threshold — it is not part of a saved view's
-        # configuration, and giving it the same treatment is its own change.
+        # The same three keys the toolbar offers and a view stores — and, ahead
+        # of them, the arrows on a column header (`col_sort`), which were the
+        # browser's alone until a heavy board showed what that costs: sorting
+        # by a column there ordered the page in hand and nothing else. See
+        # _col_sort_values for how the order is kept identical to the
+        # browser's, which is what lets its pages stitch together.
         prio_rank = {p["key"]: i for i, p in enumerate(_board_priorities(b))}
         _SORTS = {
             # a missing date sorts last, exactly as the browser does it
             "due": lambda t: (t.due_date is None, t.due_date or date.min),
-            "priority": lambda t: prio_rank.get(_task_priority_key(t), 998),
-            "title": lambda t: (t.title or ""),
+            # nothing chosen is 999 and a key the board no longer lists is 998,
+            # as prioOrder has it — the two used to share 998
+            # — and "nothing chosen" is the priority_unset flag, not an empty
+            # key: an item created without one is stored as "medium" with the
+            # flag beside it, exactly what priorityKeyOf reads as null
+            "priority": lambda t: (999 if (t.custom_fields or {}).get("priority_unset")
+                                   or not _task_priority_key(t)
+                                   else prio_rank.get(_task_priority_key(t), 998)),
+            # Collated the way the browser collates, and not by code point.
+            # This key went live only when the browser started sending `sort`:
+            # by code point a heavy board read "Alpha, Zed, beta, אלף" where
+            # the same board under the threshold, and the item column's own
+            # arrows, read "אלף, Alpha, beta, Zed".
+            "title": lambda t: _he_collate_key((t.title or "").lower()),
         }
         want_sort = str(data.get("sort") or "")
+
+        # A header's sort wins over the toolbar's, as it does in the browser
+        # (colSort first, else f.sort). Only for the paged answer: `ids_only`
+        # and `only` hand back membership, not order, and the browser sorts
+        # those rows itself — computing a key per row for them is wasted work.
+        #
+        # A key that cannot be applied is dropped, not refused: an unknown
+        # column, a malformed body, or a column this reader may not see, where
+        # applying it would read the hidden values out through the row order.
+        # The answer says what was applied (`col_sort: null` when nothing was),
+        # and the toolbar's sort, if any, stands in its place.
+        col_keys, col_desc, applied_cs = None, False, None
+        cs = data.get("col_sort")
+        if (isinstance(cs, dict) and not isinstance(only, list) and not data.get("ids_only")
+                and isinstance(cs.get("key"), (str, int)) and not isinstance(cs.get("key"), bool)
+                and str(cs.get("key")).strip()):
+            cs_key = str(cs.get("key"))
+            col_desc = cs.get("dir") != "asc"
+            if cs_key not in _unseen_col_ids(b, user_id, my_role):
+                raw = _col_sort_values(db, b, cs_key, hits, user_id, my_role, today)
+                if raw is not None:
+                    col_keys = _col_sort_keys(raw)
+                    applied_cs = {"key": cs_key, "dir": "desc" if col_desc else "asc"}
+                    want_sort = ""
 
         # ── the board's own order is group by group, sorted or not ───────
         # An item's position is counted inside its group — every group starts
@@ -10555,6 +10965,19 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
                                      t.position or 0, t.id))
             shells.sort(key=lambda t: (gpos.get(t.group_id, (10 ** 9, 0)),
                                        t.position or 0, t.id))
+        if col_keys is not None:
+            # Inside the groups, for the reason given below — and in two
+            # stable passes rather than one compound key, because that is the
+            # only way to be the browser's sort. It runs `colCompare * -1` for
+            # "desc", which reverses the KEY and nothing else: an empty cell
+            # that sorts last ascending sorts first descending, while rows
+            # that tie stay in board order either way. reverse=True on a
+            # stable sort is exactly that; negating a compound key would also
+            # flip the position tie-break. The rows are already in group and
+            # position order from the pass above, so the second, stable sort
+            # by group alone files each group's rows together in key order.
+            hits.sort(key=lambda t: col_keys[t.id], reverse=col_desc)
+            hits.sort(key=lambda t: gpos.get(t.group_id, (10 ** 9, 0)))
         if want_sort in _SORTS:
             # ── inside the groups, never across them ─────────────────────
             # "סדר הקבוצות נשאר לפי מבנה הלוח. המיון חל בתוך קבוצות ... ואינו
@@ -10598,6 +11021,8 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
                # for the rows with no group.
                "group_matched": _group_matched(hits + shells),
                "sort": want_sort if want_sort in _SORTS else "",
+               # the header sort that was actually applied, or null — see above
+               "col_sort": applied_cs,
                "conditions": filter_ast.count(tree),
                # the rules that could not be run, so the caller can say why
                # the answer is wider than the view promised — and which of
@@ -10661,6 +11086,13 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         # only the children that did, and one that answered nothing shows none.
         db.info["_kids_by"] = {t.id: kids_hit.get(t.id, []) for t in page}
         _subs = [s for t in page for s in kids_hit.get(t.id, [])]
+        # Warmed from empty. _prefetch_links APPENDS each two-way link to the
+        # lists already in _links_by, so a second warm-up over rows an earlier
+        # one covered — the search's, when the board has a mirror column —
+        # doubled them: a search that found the item drew its linked record
+        # twice in the connect cell, and the mirror text twice beside it.
+        # Nothing stored was wrong; only this response was.
+        db.info.pop("_links_by", None)
         _prefetch_links(db, list(page) + _subs, (b.settings or {}).get("columns", []), user_id)
         cols = (b.settings or {}).get("columns", [])
         shell_set = {t.id for t in shells}
@@ -10856,7 +11288,10 @@ def _rows_fingerprint(db, b, user_id, far):
         ]
     parts.append(sorted(tuple(r) for r in db.query(User.id, User.name, User.avatar_url,
                                                    User.is_active).all()))
-    return hashlib.sha1(repr(parts).encode("utf-8")).hexdigest()
+    # A fingerprint for a cache, compared for equality and never trusted for
+    # anything else — said out loud so the security gate stops reading it as
+    # a weak hash guarding something.
+    return hashlib.sha1(repr(parts).encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def _rows_cache_get(key, fp):

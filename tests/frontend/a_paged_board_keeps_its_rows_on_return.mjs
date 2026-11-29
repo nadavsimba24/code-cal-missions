@@ -50,7 +50,8 @@ function world(){
   const env={
     st, document:{getElementById:()=>null, querySelectorAll:()=>[]},
     api:async(url,opt)=>{ seen.requests.push({url, body:JSON.parse(opt.body)});
-                          if(fails) throw {detail:'403'}; return answer; },
+                          if(fails) throw {detail:'403'};
+                          return typeof answer==='function'?answer(JSON.parse(opt.body)):answer; },
     advQuery:()=>({}), withMe:o=>JSON.stringify({...(o||{}), user_id:1}),
     renderView:()=>{ seen.renders++; }, refreshToolbar:()=>{}, toast:()=>{},
     filterMode:()=>'server', BOARD_CACHE_MAX:8,
@@ -172,18 +173,27 @@ async function scrolled(w){
      !w._pagedCache.has(7));
 }
 
-// ── held past the largest page: the tail stays where it was ───────────────
+// ── held past the largest page: every held row is checked, a page at a time ─
+/* It used to check the first two hundred and keep the rest as they were. On a
+   sorted board an edit moves rows across that line, and a fresh head glued to
+   a stale tail loses the row that crossed it — so every held row is asked for
+   again, never more than the server's largest page in one request. */
 {
   const w=world();
   w.set({items:rows(250), next_offset:250, has_more:true, matched:973, total:973});
   await w.Paged.load(true);
   w.stashPaged(7); w.Paged.reset(); w.restorePaged(7);
-  w.set({items:rows(200,1,' (עודכן)'), next_offset:200, has_more:true, matched:973, total:973});
+  const before=w.seen.requests.length;
+  w.set(b=>({items:rows(b.limit,b.offset+1,' (עודכן)'), next_offset:b.offset+b.limit,
+             has_more:true, matched:973, total:973}));
   await w.revalidatePaged(7);
-  const q=w.seen.requests.at(-1).body;
-  ck('the check asks for no more than the server\'s largest page', q.limit===200, q.limit);
-  ck('and keeps the rows beyond it, with the next page where it was',
-     w.Paged.rows.length===250 && w.Paged.offset===250 && w.Paged.rows[0].title.endsWith('(עודכן)'));
+  const asked=w.seen.requests.slice(before).map(r=>r.body);
+  ck('the check asks for no more than the server\'s largest page at a time',
+     asked.length===2 && asked.every(q=>q.limit<=200) && asked[1].offset===200,
+     JSON.stringify(asked.map(q=>[q.offset,q.limit])));
+  ck('and refreshes every held row, with the next page where it was',
+     w.Paged.rows.length===250 && w.Paged.offset===250
+     && w.Paged.rows.every(r=>r.title.endsWith('(עודכן)')));
 }
 
 await tick();

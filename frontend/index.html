@@ -4983,35 +4983,44 @@ function restorePaged(id){
    screen came from memory, so the server is asked once the board is up, and
    the screen is redrawn only when the answer differs.
 
-   One request for the rows already held (up to the server's largest page),
-   not a page at a time. Dropped silently if anything moved underneath it —
-   another board opened, a filter typed, a page arriving from a scroll — since
-   each of those is already asking its own, newer question. Held past the
-   largest page, the rows beyond it are kept and the next page still starts
-   where it did. */
+   Every row already held is asked for again, from offset 0, in pages of the
+   server's largest size — one request on nearly every board. It used to be
+   one request and no more, keeping the rows past the two-hundredth as they
+   were; but on a sorted board an edit moves rows across that line, and a head
+   that is fresh glued to a tail that is not loses the row that crossed it (or
+   holds one twice) with the next page's offset none the wiser. Only an answer
+   for every held row keeps the offset honest. Dropped silently if anything
+   moved underneath it — another board opened, a filter typed, a page arriving
+   from a scroll — since each of those is already asking its own, newer
+   question. */
 async function revalidatePaged(id){
   if(typeof Paged==='undefined'||!Paged.on||!st.board||st.board.id!==id)return;
   const seq=Paged.seq, question=Paged.question, held=Paged.rows.length;
-  const limit=Math.min(Math.max(held,50),200);
-  let r;
+  const want=Math.max(held,50);
+  let fresh=[], r, links=[];
   try{
-    r=await api('/api/boards/'+id+'/items/query',
-      {method:'POST',headers:{'Content-Type':'application/json'},
-       body:withMe(Object.assign(Paged.query(),{limit,offset:0}))});
+    do{
+      r=await api('/api/boards/'+id+'/items/query',
+        {method:'POST',headers:{'Content-Type':'application/json'},
+         body:withMe(Object.assign(Paged.query(),
+           {limit:Math.min(200,want-fresh.length),offset:fresh.length}))});
+      if(!st.board||st.board.id!==id||Paged.seq!==seq||Paged.question!==question)return;
+      const seen=new Set(fresh.map(x=>x.id)), before=fresh.length;
+      fresh=fresh.concat((r.items||[]).filter(x=>!seen.has(x.id)));
+      links.push(r.link_display);
+      // a page that brought nothing new ends it: an answer that keeps saying
+      // has_more over rows already in hand must not hold this in a loop
+      if(fresh.length===before)break;
+    }while(r.has_more && fresh.length<want);
   }catch(e){ _pagedCache.delete(id); return; }          // gone, or no longer hers to see
   if(!st.board||st.board.id!==id||Paged.seq!==seq||Paged.question!==question||Paged.loading)return;
-  const fresh=r.items||[];
   const gm=(r.group_matched&&typeof r.group_matched==='object')?r.group_matched:null;
-  const same=JSON.stringify(fresh)===JSON.stringify(Paged.rows.slice(0,fresh.length))
+  const same=JSON.stringify(fresh)===JSON.stringify(Paged.rows)
     && (r.matched||0)===Paged.matched && (r.total||0)===Paged.total
     && JSON.stringify(gm)===JSON.stringify(Paged.group_matched);
   if(same)return;
-  Paged.mergeLinkDisplay(r.link_display);
-  if(held>limit){
-    Paged.rows=fresh.concat(Paged.rows.slice(fresh.length));
-  }else{
-    Paged.rows=fresh; Paged.offset=r.next_offset||fresh.length; Paged.more=!!r.has_more;
-  }
+  links.forEach(m=>Paged.mergeLinkDisplay(m));
+  Paged.rows=fresh; Paged.offset=r.next_offset||fresh.length; Paged.more=!!r.has_more;
   Paged.matched=r.matched||0; Paged.total=r.total||0; Paged.group_matched=gm;
   Paged._autoAsked.clear();
   renderView(); refreshToolbar();
@@ -6000,6 +6009,20 @@ const Paged = {
       // different question from the one on screen
       q:f.q||'', people:(f.people||[]).slice(), status:f.status||'',
       priority:f.priority||'', links:f.links||null,
+      /* …and the ORDER, for the same reason. Neither the toolbar's מיון nor
+         a column header's arrows used to travel, so past the threshold the
+         board sorted the fifty rows it happened to hold — page one was the
+         first fifty by position, ordered against themselves, and page two
+         repeated and skipped. On board 285 that read as "the sort does not
+         give the full answer", which is exactly what it was. The server now
+         orders every matching row before it cuts the page. The held rows are
+         still sorted locally in applyFilters, so a click reorders the screen
+         at once and the server's answer replaces it a moment later; and
+         because this is part of the question, a click re-asks (see
+         refreshToolbar). */
+      sort:f.sort||'',
+      col_sort:(st.colSort&&st.colSort.key)
+        ?{key:st.colSort.key,dir:st.colSort.dir==='asc'?'asc':'desc'}:null,
       /* …and here a page of ROWS is exactly what is wanted, which is why
          advQuery's ids_only is turned back off. Past the threshold the rows
          on screen ARE the server's answer — this browser holds none of them
@@ -6038,7 +6061,11 @@ const Paged = {
          body:withMe(Object.assign(this.query(),{limit:50,offset:this.offset}))});
       if(mine!==this.seq)return;           // the question changed while this was in flight
       this.on=true;
-      this.rows=this.rows.concat(r.items||[]);
+      /* Never a row twice. Offsets are positions in an order an edit can
+         move, so a page can bring back a row already held; drawn twice it is
+         two <tr> with one data-tid, and the second edits nothing. */
+      const held=new Set(this.rows.map(x=>x.id));
+      this.rows=this.rows.concat((r.items||[]).filter(x=>!held.has(x.id)));
       this.mergeLinkDisplay(r.link_display);
       this.offset=r.next_offset||this.rows.length;
       this.more=!!r.has_more;
@@ -6231,7 +6258,8 @@ const Paged = {
           {method:'POST',headers:{'Content-Type':'application/json'},
            body:withMe(Object.assign(this.query(),{limit:200,offset:this.offset}))});
         if(mine!==this.seq || !st.board || st.board.id!==boardId) return false;
-        this.rows=this.rows.concat(r.items||[]);
+        const held=new Set(this.rows.map(x=>x.id));   // see load: never a row twice
+        this.rows=this.rows.concat((r.items||[]).filter(x=>!held.has(x.id)));
         this.mergeLinkDisplay(r.link_display);
         this.offset=r.next_offset||this.rows.length;
         this.more=!!r.has_more && (r.items||[]).length>0;
@@ -9102,6 +9130,29 @@ function advWrote(path,opt){
   if((((opt||{}).method)||'GET').toUpperCase()==='GET')return;
   if(!/^\/api\/tasks(\/|$)/.test(String(path||'').split('?')[0]))return;
   advAnswerStale();
+  pagedSortStale();
+}
+/* A write on a SORTED board the server is paging moves offsets underneath it.
+
+   Pages are cut by offset out of the server's order, and once that order is a
+   column's values, editing a cell in it moves the row: «בהמתנה» → «הושלם»
+   sends row 10 to the end, so offset 50 is now what was row 51 — the old row
+   51 is never shown, and row 10 comes back a second time on the last page.
+   Before the server sorted, its order was position, which an edit does not
+   touch, and this could not happen.
+
+   So the rows held are asked for again in one request (revalidatePaged:
+   offset 0, as many as are held up to the largest page) and the next page
+   starts where that answer ends. Debounced, because a bulk edit is many writes
+   and needs one answer. Unlike re-running a FILTER (advAnswerStale) this does
+   not throw the reader back to the top: the rows held are replaced in place. */
+let _pagedSortT=0;
+function pagedSortStale(){
+  if(typeof Paged==='undefined'||!Paged.on||!st.board)return;
+  if(!(st.colSort&&st.colSort.key)&&!(st.filters&&st.filters.sort))return;
+  const id=st.board.id;
+  clearTimeout(_pagedSortT);
+  _pagedSortT=setTimeout(()=>revalidatePaged(id),400);
 }
 
 /* How many conditions are in it — the number on the toolbar badge, and the
@@ -9121,7 +9172,15 @@ function applyFilters(tasks){
      belongs here, because sorting one page is a question about the page. */
   let out=(Paged.on?Paged.rows:(tasks||[])).slice();
   if(Paged.on){
-    if(st.colSort&&st.colSort.key){
+    /* The server orders the whole board now (col_sort in Paged.query), so
+       once its answer to THIS question is in hand its order is the order —
+       re-sorting it here could only disagree with it, and every disagreement
+       is a row that jumps when the next page lands. The local sort is the
+       bridge between a header click and the answer: the rows held were sorted
+       for the previous question, and reordering them at once is what makes
+       the click feel answered. */
+    if(st.colSort&&st.colSort.key
+       &&(typeof Paged.query!=='function'||Paged.question!==JSON.stringify(Paged.query()))){
       const {key,dir}=st.colSort, s2=dir==='desc'?-1:1;
       out.sort((a,b)=>colCompare(a,b,key)*s2);
     }
@@ -9356,10 +9415,10 @@ function filtersActive(){const f=st.filters;
             ||advCount(f.adv));}
 /* Filtering AND ordering — everything "נקה סינון" undoes, which is what the
    button should appear for and what a view has something to save.
-   Deliberately not folded into filtersActive: that one also decides whether a
-   large board re-asks the SERVER, and a sort is answered in the browser. A
-   board that re-fetched its first page because somebody clicked a column
-   header would throw away the rows they had scrolled to. */
+   Not folded into filtersActive, which counts what narrows. A column sort
+   does re-ask the server on a large board — it travels in Paged.query, since
+   sorting the page in hand is not sorting the board — and that happens by the
+   question changing, not through this. */
 function boardIsCut(){ return filtersActive() || !!(st.colSort&&st.colSort.key); }
 /* …and narrowing ALONE — what actually takes rows off the board.
    Deliberately neither of the two above: filtersActive counts `f.sort` and
