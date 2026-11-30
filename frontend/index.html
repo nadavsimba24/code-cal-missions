@@ -4108,11 +4108,12 @@ async function openDeepLink(boardId, itemId, viewId, opts){
   /* Not found is not yet an answer: the board on screen may have come from the
      cache, and a record created after that cache was filled is exactly the
      record a link like this points at. Ask the server once before giving up. */
-  if(!findAnyTask(itemId)){
-    await refreshBoardItems(itemId);
-    renderView();
-  }
-  if(findAnyTask(itemId)) Chat.open(itemId,{center:true});
+  /* …and on a paged board "once" has to be the item itself: refetching the
+     page is not awaited, so the same empty list was searched again — the
+     notification bug, reached from a link. See taskForJump. */
+  const t=await taskForJump(itemId);
+  if(t && !findAnyTask(itemId) && filterMode()!=='server'){ await refreshBoardItems(); renderView(); }
+  if(t) Chat.open(itemId,{center:true,task:t});
   else toast('הרשומה לא נמצאה בלוח — ייתכן שהיא נמחקה או הועברה');
 }
 window.addEventListener('hashchange',()=>{ try{Router.apply();}catch(e){} });
@@ -9895,13 +9896,20 @@ const Notif={
     if(!sameBoard) await openBoard(boardId);
 
     if(taskId==null) return;
-    // Skipping the reload assumes what we hold is current. If the item is not in
-    // it — created after we loaded, or on a board we last saw a while ago —
-    // fetch the board and try once more before giving up.
-    if(!findAnyTask(taskId) && sameBoard) await openBoard(boardId);
-    // No timer: openBoard is awaited, so the rows exist by now.
-    if(findAnyTask(taskId)) Chat.open(taskId,{center:true});
-    else toast('הפריט לא נמצא בלוח');
+    /* The rows are not necessarily here yet, and the first click is where that
+       showed. On a board past the client threshold openBoard returns with the
+       board drawn and its rows still on their way — the page is asked for by the
+       render, not awaited by it — so the item was looked for in an empty list,
+       "הפריט לא נמצא בלוח" was said, and the SECOND click, landing on a board
+       whose rows had since arrived, worked. The item is asked for by itself
+       instead (taskForJump), which is one small request and is the server's
+       word on whether it exists and may be seen at all. */
+    const t=await taskForJump(taskId);
+    if(!t){ toast('הפריט לא נמצא בלוח'); return; }
+    // A board that holds all its rows but not this one was loaded before the
+    // item was created: fetch it again, so the row is there to be scrolled to.
+    if(!findAnyTask(taskId) && filterMode()!=='server'){ await refreshBoardItems(); renderView(); }
+    Chat.open(taskId,{center:true,task:t});
   },
   async readAll(e){ e&&e.stopPropagation(); try{ await api('/api/notifications/read-all',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe({})}); }catch(e){} this.items.forEach(n=>n.is_read=true); this.unread=0; this.badge(); this.render(); },
   start(){
@@ -21521,6 +21529,18 @@ function findAnyTask(id){
   for(const t of loadedRows()){ if(t.id==id)return t; for(const s of (t.subtasks||[])) if(s.id==id)return s; }
   return null;
 }
+/* The item a jump (a notification, a link) is about, on the board now open —
+   from the rows in hand when it is among them, otherwise from the server,
+   which also answers whether this reader may see it. null when it is gone,
+   archived, on another board or closed to them. */
+async function taskForJump(itemId){
+  const held=findAnyTask(itemId); if(held)return held;
+  if(!st.board)return null;
+  let one=null;
+  try{ one=await api('/api/tasks/'+itemId); }catch(e){ return null; }
+  if(!one || one.board_id!==st.board.id || one.is_archived) return null;
+  return one;
+}
 /* pull the board's items again, keeping the open view — used when the server
    changed item data behind the client's back (e.g. issuing item identifiers) */
 async function refreshBoardItems(itemId){
@@ -29380,7 +29400,9 @@ const Chat = {
     // conversation as it looked minutes ago.
     if(this._pre && this._pre.id!==id) this._pre=null;
     this._reveal=null;          // a jump still pending belongs to the item we are leaving
-    this.taskId=id; this.task=findAnyTask(id); this.tabName='chat';
+    // opts.task: the item as the server sent it, for a jump that arrived before
+    // the board's rows did — see taskForJump
+    this.taskId=id; this.task=findAnyTask(id)||(opts&&opts.task)||null; this.tabName='chat';
     this.replyTo=null; this.atts=[]; this.mentions=[];
     document.getElementById('chat-panel').classList.add('open');
     document.getElementById('chat-overlay').classList.add('open');
@@ -29482,7 +29504,16 @@ const Chat = {
       const sub=(t.subtasks||[]).find(x=>x.id==id);
       if(sub){ target=sub; parent=t; break; }
     }
-    if(!target){ this.markOpenRow(); return; }   // not on the open board
+    /* Not among the rows in hand. On a paged board that need not mean "not on
+       this board": opened by this very jump, its rows are still on their way
+       (the jump got here through taskForJump, which asked the server). There
+       the jump is remembered, like a row not yet painted below, and finished
+       when they arrive. Anywhere else the board holds every row, and an item
+       not among them is not on it. */
+    if(!target){
+      if(center && typeof filterMode==='function' && filterMode()==='server') this._reveal=id;
+      this.markOpenRow(); return;
+    }
     let changed=false;
     const gid=(parent||target).group_id;
     if(gid!=null && typeof groupCollapsed==='function' && groupCollapsed(gid)){
