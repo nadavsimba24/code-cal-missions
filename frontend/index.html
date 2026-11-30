@@ -1984,6 +1984,22 @@ body.coldragging .col-grip{opacity:1}
 .item-title.editable{cursor:pointer;border-radius:4px;padding:1px 3px}
 .item-title.editable:hover{background:var(--row-hover);box-shadow:inset 0 0 0 1px var(--border-strong)}
 .title-edit{border:1px solid var(--primary);border-radius:5px;padding:3px 6px;font-family:inherit;font-size:14px;font-weight:500;min-width:200px;box-shadow:0 0 0 3px var(--primary-soft);outline:none}
+/* The inline rename is a <textarea>, because an item name that the cell wraps
+   over three lines was being edited through a one-line box that showed about a
+   third of it. The textarea is grown to its content by titleEdit (height is set
+   from scrollHeight on every keystroke), so the scrollbar is never wanted and
+   the manual resize grip has nothing to offer. line-height has to be stated:
+   a textarea's default differs from the span's, and the row jumped by a couple
+   of pixels the moment the editor opened.
+   `.title-edit` is also worn by the board-rename <input> (startBoardRename),
+   which sizes itself inline — hence the textarea-only selector here. */
+textarea.title-edit{display:block;resize:none;overflow:hidden;line-height:1.35}
+/* Fill the item cell. Inside .ci-flex the editor used to sit at its 200px
+   min-width with the rest of the cell empty beside it. A zero flex-basis hands
+   it every pixel the checkbox, the menu, the sub-items toggle and the chat
+   button are not using, and min-width:0 is what lets it shrink back down on a
+   narrow (phone) column instead of pushing those buttons out of the cell. */
+.ci-flex>.title-edit{flex:1 1 0;min-width:0}
 .tag-edit{display:flex;flex-wrap:wrap;gap:5px}
 .battery{display:flex;height:8px;width:140px;border-radius:5px;overflow:hidden;border:1px solid var(--border);cursor:default}
 .battery span{height:100%}
@@ -2586,7 +2602,26 @@ tr.chat-open>td{background:var(--primary-soft)!important}
 #chat-panel.dnd-over{outline:2.5px dashed var(--primary);outline-offset:-6px}
 #chat-panel.dnd-over::after{content:"שחרר כאן כדי לצרף לשיחה";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:var(--primary-soft);color:var(--primary);font-weight:700;font-size:15px;pointer-events:none;z-index:5}
 .chat-head{display:flex;align-items:center;gap:10px;padding:12px 14px 12px 24px;background:var(--surface);border-bottom:1px solid var(--border)}
-.chat-title{font-weight:800;font-size:16px;color:var(--text-strong)}
+/* The item's name in the panel header. It is a title, not a paragraph: two
+   lines and then an ellipsis, never a third one pushing the tabs down the
+   panel. The -webkit-box clamp is the same one .chat-sub below already uses,
+   and it places its ellipsis at the logical end of the line, so it lands on
+   the left in Hebrew without anything being said about direction.
+   The full text is not lost — clicking opens it in the editor (chatTitleEdit),
+   which is given the item's own title rather than what the clamp left on
+   screen. */
+.chat-title{font-weight:800;font-size:16px;color:var(--text-strong);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+/* Only when the viewer may rename the item: without the permission the header
+   is plain text and says nothing about being clickable, because it is not.
+   Same affordance as a row's .item-title.editable, so the two read as one
+   gesture. The negative inline margin keeps the text aligned with the
+   description under it despite the padding the hover box needs. */
+.chat-title.editable{cursor:pointer;border-radius:4px;padding:2px 4px;margin-inline-start:-4px}
+.chat-title.editable:hover{background:var(--row-hover);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.chat-title.editable:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+/* Grown to its content by chatTitleEdit, exactly like the row's editor — a
+   long name is edited whole, which is the point of opening it from here. */
+.chat-title-edit{display:block;width:100%;resize:none;overflow:hidden;font-family:inherit;font-weight:800;font-size:16px;line-height:1.35;color:var(--text-strong);background:var(--bg);border:1px solid var(--primary);border-radius:5px;padding:2px 4px;box-shadow:0 0 0 3px var(--primary-soft);outline:none}
 .chat-sub{font-size:14.5px;color:var(--text);line-height:1.5;white-space:normal;display:-webkit-box;-webkit-line-clamp:4;line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;margin-top:2px}
 .chat-tabs{display:flex;background:var(--surface);border-bottom:1px solid var(--border);padding:0 8px}
 .chat-tab{flex:1;text-align:center;padding:11px 6px;font-size:13px;font-weight:600;color:var(--text-muted);border-bottom:3px solid transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px}
@@ -21892,6 +21927,18 @@ async function setField(id,field,value){
     const moved=applyWriteEcho(t,res,extra?Object.keys(extra):[]);
     if(moved && st.colSort && moved.includes(st.colSort.key)) _wholeView=true;
     refreshRow(id, _wholeView || !!(t && t.group_id!==_group0), field);
+    /* The conversation panel shows the same item's name in its own header, and
+       refreshRow only knows about the board behind it. Rename from the row with
+       the panel open and the header kept the old name until the panel was
+       closed and opened again — two names for one item, on screen at once.
+       Chat.taskId is cleared by Chat.close, so this is also the test for "the
+       panel is open on this item". Chat.task is the snapshot taken for an item
+       opened before its row existed (a notification, a deep link); it is a
+       different object from the row's, so it is told too. */
+    if(field==='title' && typeof Chat!=='undefined' && Chat.taskId===id){
+      if(Chat.task) Chat.task.title=value;
+      Chat.renderTitle();
+    }
   }catch(e){ toast('שגיאה בעדכון'); }
 }
 function fieldPicker(e,id,field,map){
@@ -21933,20 +21980,36 @@ function setDue(id,val){ setField(id,'due_date',val?new Date(val+'T12:00:00').to
    meant to add the next item was spent closing it. Clicking it again worked,
    which is exactly what a swallowed click looks like.
    Saving a real change is safe and keeps the full-render path: setField awaits
-   the server, so the DOM is replaced long after the click has landed. */
+   the server, so the DOM is replaced long after the click has landed.
+
+   The editor is a <textarea> that is grown to its content, not an <input>. An
+   item name is allowed to be long, the cell wraps it over two or three lines,
+   and editing it through a 200px single-line box meant scrolling sideways
+   through a name that was fully legible a moment earlier — the complaint that
+   started this. The textarea fills the cell (.ci-flex>.title-edit) and gains a
+   line whenever the text needs one.
+   A title is still ONE line of text, though: Enter commits instead of breaking
+   the line, and a newline that arrives by paste is folded back into a space on
+   the way to the server rather than being stored and then drawn as a space
+   anyway by every view that renders the name. */
 function titleEdit(e,id){
   if(!canEditItem(findAnyTask(id)))return; e.stopPropagation();
   const span=e.currentTarget, old=findAnyTask(id).title;
-  const inp=document.createElement('input'); inp.className='title-edit'; inp.value=old;
+  const inp=document.createElement('textarea'); inp.className='title-edit'; inp.rows=1; inp.dir='auto'; inp.value=old;
+  // height follows the content; 'auto' first, or scrollHeight only ever grows
+  const grow=()=>{ inp.style.height='auto'; inp.style.height=inp.scrollHeight+'px'; };
   let done=false;                                  // blur can fire again as the input leaves the DOM
   const commit=()=>{
     if(done)return; done=true;
-    const v=inp.value.trim();
+    const v=inp.value.replace(/\s*[\r\n]+\s*/g,' ').trim();
     if(v&&v!==old) setField(id,'title',v);
     else inp.replaceWith(span);                    // the very node that was taken out, handlers and all
   };
-  inp.onblur=commit; inp.onkeydown=(ev)=>{ if(ev.key==='Enter'){ev.preventDefault();inp.blur();} if(ev.key==='Escape'){inp.value=old;inp.blur();} };
-  span.replaceWith(inp); inp.focus(); inp.select();
+  inp.onblur=commit; inp.oninput=grow;
+  inp.onkeydown=(ev)=>{ if(ev.key==='Enter'){ev.preventDefault();inp.blur();} if(ev.key==='Escape'){inp.value=old;inp.blur();} };
+  // select() on a textarea selects all of it, the same as it did on the input:
+  // focusNewItemTitle leans on that, so the first keystroke replaces "פריט חדש"
+  span.replaceWith(inp); grow(); inp.focus(); inp.select();
 }
 /* rating */
 function ratingStars(taskId,colId,val){
@@ -29417,6 +29480,52 @@ const fdatetime = d=>d?new Date(_utc(d)).toLocaleString('he-IL',{day:'2-digit',m
    and "14.09, 12:34" on a message from two years ago reads as today. */
 const fdatetimeY = d=>d?new Date(_utc(d)).toLocaleString('he-IL',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Jerusalem'}).replace(/\./g,'/'):'';
 const EMOJIS=['👍','🙏','✅','🔥','🎉','⚠️','❗','👀','💡','😀','🙌','📌'];
+/* Rename the item from the conversation header. The name was readable there and
+   nowhere near editable, so renaming an item you had open in front of you meant
+   finding its row again on the board behind the panel.
+   Global, and reached from Chat.renderTitle, which is also what decides whether
+   the header carries the click at all — the permission is answered once, where
+   the affordance is drawn, instead of being discovered after the click.
+   The header clamps the name to two lines; the editor is handed the item's own
+   title, so what opens is the whole name and not the part the ellipsis left.
+   #chat-title is NOT replaced the way a row's span is: other code (Chat.open,
+   renderTitle) finds the header by that id, and taking it out of the document
+   for the length of the edit would leave them writing into nothing. It is
+   hidden instead, and the editor sits beside it. */
+function chatTitleEdit(e){
+  const t=findAnyTask(Chat.taskId)||Chat.task;
+  if(!t||!canEditItem(t))return;
+  if(e&&e.stopPropagation)e.stopPropagation();
+  const el=document.getElementById('chat-title');
+  if(!el||el.dataset.editing==='1')return;        // a second click while it is already open
+  const old=t.title||'';
+  const ta=document.createElement('textarea');
+  ta.className='chat-title-edit'; ta.rows=1; ta.dir='auto'; ta.value=old;
+  const grow=()=>{ ta.style.height='auto'; ta.style.height=ta.scrollHeight+'px'; };
+  el.dataset.editing='1'; el.style.display='none';
+  el.insertAdjacentElement('afterend',ta); grow(); ta.focus(); ta.select();
+  let done=false;                                 // blur fires again as the editor leaves the DOM
+  const close=()=>{ if(done)return; done=true; delete el.dataset.editing; ta.remove(); el.style.display=''; };
+  const commit=()=>{
+    if(done)return;
+    // one line of text, whatever was pasted in — same rule as the row's editor
+    const v=ta.value.replace(/\s*[\r\n]+\s*/g,' ').trim();
+    const id=Chat.taskId;
+    close();
+    // setField writes it, repaints the row behind the panel and calls
+    // renderTitle to put the new name back in this header
+    if(v&&v!==old) setField(id,'title',v);
+  };
+  ta.onblur=commit; ta.oninput=grow;
+  /* Escape belongs to the editor, not to the panel: without stopping it the
+     key that was meant to abandon the rename slid the whole conversation shut
+     behind it. */
+  ta.onkeydown=(ev)=>{
+    ev.stopPropagation();
+    if(ev.key==='Enter'){ ev.preventDefault(); ta.blur(); }
+    else if(ev.key==='Escape'){ ev.preventDefault(); ta.value=old; ta.blur(); }
+  };
+}
 const Chat = {
   taskId:null, task:null, tabName:'chat', comments:[], replyTo:null, replyToName:'', atts:[], mentions:[], logUser:'', logDate:'', editing:null,
   _reveal:null,     // an item to scroll to as soon as its row is painted — see finishReveal
@@ -29435,7 +29544,7 @@ const Chat = {
     this.replyTo=null; this.atts=[]; this.mentions=[];
     document.getElementById('chat-panel').classList.add('open');
     document.getElementById('chat-overlay').classList.add('open');
-    document.getElementById('chat-title').textContent=this.task?this.task.title:'שיחה';
+    this.renderTitle();
     // show the item's description (enlarged) in the sub-header when it exists;
     // items may have none, so leave it empty/hidden rather than showing a placeholder
     const sub=document.getElementById('chat-sub');
@@ -29447,6 +29556,30 @@ const Chat = {
     this.setTabUI(); this.render();
     this.revealOpenRow(!!(opts && opts.center));
     Router.set(st.board&&st.board.id, id);   // reflect the open item in the URL
+  },
+  /* The item's name in the panel header, plus whether it can be edited from
+     here. The row's object is preferred over this.task because the row is what
+     setField updates; this.task is only the snapshot an item opened ahead of
+     its row was given.
+     Called again after a rename from the row, so the two places never disagree
+     about what the item is called. */
+  renderTitle(){
+    const el=document.getElementById('chat-title'); if(!el)return;
+    if(el.dataset.editing==='1')return;      // somebody is typing in it right now
+    const t=findAnyTask(this.taskId)||this.task;
+    el.textContent=t?t.title:'שיחה';
+    const may=!!(t&&canEditItem(t));
+    el.classList.toggle('editable',may);
+    el.onclick=may?chatTitleEdit:null;
+    /* Reachable by keyboard when it is a control, and not in the tab order at
+       all when it is only a name — a stop that does nothing is worse than no
+       stop. Space as well as Enter, which is what a role="button" promises. */
+    if(may){
+      el.setAttribute('tabindex','0'); el.setAttribute('role','button');
+      el.onkeydown=ev=>{ if(ev.key==='Enter'||ev.key===' '){ ev.preventDefault(); chatTitleEdit(ev); } };
+    }else{
+      el.removeAttribute('tabindex'); el.removeAttribute('role'); el.onkeydown=null;
+    }
   },
   /* Drag & drop anywhere on the conversation panel (bound once).
      Without preventDefault on dragover the browser refuses the drop outright —
