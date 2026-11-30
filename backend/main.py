@@ -33389,6 +33389,51 @@ def _tagged_twice(db, content):
     return order
 
 
+# ── tagging a whole circle at once ─────────────────────────────────────────
+# "@כל מי שבלוח הזה" and its two siblings, as monday offers them under
+# "Teams". Each is a phrase in the text, like a person's "@Name" — so an edit
+# that keeps it does not re-notify anybody, and one that adds it does — and it
+# is expanded here into the people it means NOW. What comes out is held to
+# exactly the gates a single tag is (_can_be_assigned, _item_visible_to), by
+# the callers, so a circle can never reach somebody a name could not: an
+# assigned_only member blind to this item stays untold however wide the tag.
+TEAM_TAGS = (
+    ("board", "@כל מי שבלוח הזה"),
+    ("item", "@כל מי שמשויך לפריט הזה"),
+    ("guests", "@כל האורחים בלוח הזה"),
+)
+
+
+def _team_tagged(db, task, content):
+    """The people the circle tags in `content` stand for, as a set of ids.
+
+    board  — everybody invited to the board (its BoardMember rows)
+    item   — the item's אחראים and everybody in any of its people columns
+    guests — the board's members whose role is אורח
+    """
+    if not content or task is None:
+        return set()
+    keys = {k for k, phrase in TEAM_TAGS if phrase in content}
+    if not keys:
+        return set()
+    out = set()
+    if keys & {"board", "guests"}:
+        rows = (db.query(User.id, User.role)
+                  .join(BoardMember, BoardMember.user_id == User.id)
+                  .filter(BoardMember.board_id == task.board_id).all())
+        if "board" in keys:
+            out |= {uid for uid, _ in rows}
+        if "guests" in keys:
+            out |= {uid for uid, role in rows if (role or "") == "guest"}
+    if "item" in keys:
+        out |= {u.id for u in list(task.assignees or [])}
+        board = db.query(Board).filter(Board.id == task.board_id).first()
+        for col in ((board.settings or {}).get("columns") or []) if board else []:
+            if col.get("type") == "people":
+                out |= set(_people_cell(task, col))
+    return out
+
+
 def _refuse_tagged_twice(db, content):
     twice = _tagged_twice(db, content)
     if twice:
@@ -33429,6 +33474,9 @@ def add_comment(task_id: int, data: dict, request: Request = None,
             for u in sorted(db.query(User).all(), key=lambda x: -len(x.name or "")):
                 if u.name and ("@" + u.name) in content:
                     mentioned.add(u.id)
+            # a circle — "@כל מי שבלוח הזה" — is its people, through the same
+            # two gates below as anybody tagged by name
+            mentioned |= _team_tagged(db, task, content)
         # Only people invited to this board may be tagged. Tagging an outsider
         # sent them a notification for a board they cannot open, and put their
         # name on an item whose owner had no way to reach them. Filtering here
@@ -33572,6 +33620,7 @@ def update_comment(cid: int, data: dict, request: Request = None,
                 for u in db.query(User).all():
                     if u.name and ("@" + u.name) in content:
                         s.add(u.id)
+                s |= _team_tagged(db, _t, content)
             if members_only and _c_board_id is not None:
                 # members of the board who can also see this item — the same two
                 # gates add_comment holds a new message to

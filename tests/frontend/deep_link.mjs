@@ -33,17 +33,27 @@ const ck=(n,c,x='')=>{ c?(pass++,console.log('  OK   '+n)):(fail++,console.log('
 /* The world openDeepLink acts on. `boards` is what this person may see, and
    `rows` is what the board hands back — the two are deliberately separate,
    because every failure here is one of them disagreeing with the link. */
-function world({boards=[1], rows=[], afterRefresh=null, boardOpens=true}={}){
+/* `paged` is a board past the client threshold, whose rows are still on their
+   way when the link is followed — the board the notification bug was on.
+   taskForJump stands in for the server: it knows every record in `rows` and in
+   `afterRefresh`, and counts that it was asked. */
+function world({boards=[1], rows=[], afterRefresh=null, boardOpens=true, paged=false}={}){
   const w = {
-    view:'', toasts:[], opened:null, closed:0, refreshed:0, rendered:0, env:null,
-    autos:0, lit:undefined,
+    view:'', toasts:[], opened:null, openedWith:null, closed:0, refreshed:0, rendered:0, env:null,
+    autos:0, lit:undefined, asked:0,
     st:{boards:boards.map(id=>({id, environment_id:1})), board:null},
   };
   const findAnyTask = id => (w.st.board ? (w.st.board.tasks||[]).find(t=>t.id===id) ||
     (w.st.board.tasks||[]).flatMap(t=>t.subtasks||[]).find(t=>t.id===id) : null) || null;
+  const taskForJump = async id => {
+    const held = findAnyTask(id); if(held) return held;
+    w.asked++;
+    const all = [...rows, ...(afterRefresh||[])];
+    return all.find(t=>t.id===id) || all.flatMap(t=>t.subtasks||[]).find(t=>t.id===id) || null;
+  };
   const fn = new Function(
     'st','document','accessDeniedHTML','followBoardEnv','openBoard','findAnyTask',
-    'refreshBoardItems','renderView','Chat','toast','Automations',
+    'refreshBoardItems','renderView','Chat','toast','Automations','taskForJump','filterMode',
     grab('openDeepLink') + '\nreturn openDeepLink;')(
       w.st,
       {getElementById: () => ({set innerHTML(v){ w.view = v; }, get innerHTML(){ return w.view; }})},
@@ -53,9 +63,10 @@ function world({boards=[1], rows=[], afterRefresh=null, boardOpens=true}={}){
       findAnyTask,
       async () => { w.refreshed++; if(afterRefresh) w.st.board.tasks = afterRefresh; },
       () => { w.rendered++; },
-      {taskId:null, open(id){ w.opened = id; this.taskId = id; }, close(){ w.closed++; this.taskId = null; }},
+      {taskId:null, open(id, o){ w.opened = id; w.openedWith = o; this.taskId = id; }, close(){ w.closed++; this.taskId = null; }},
       m => w.toasts.push(m),
-      {async open(){ w.autos++; }, highlight(id){ w.lit = id; }});
+      {async open(){ w.autos++; }, highlight(id){ w.lit = id; }},
+      taskForJump, () => paged ? 'server' : 'client');
   return [fn, w];
 }
 
@@ -105,7 +116,20 @@ const item = (id, subs) => ({id, title:'רשומה '+id, subtasks: subs||[]});
   ck('a record that is really gone is said to be gone', w.toasts.length===1 &&
      /נמחקה|לא נמצאה/.test(w.toasts[0]), w.toasts);
   ck('...on the board, not on an error page', w.st.board.id===1 && !w.view);
-  ck('...having asked the server before saying it', w.refreshed===1);
+  // the record alone, not the whole board again (see taskForJump)
+  ck('...having asked the server before saying it', w.asked===1 && w.refreshed===0, `${w.asked}/${w.refreshed}`);
+}
+
+// ── a big board, whose rows have not arrived yet ───────────────────────────
+// The notification bug: the first click looked in an empty list and said the
+// record was not there; the second click, after the rows had come, worked.
+{
+  const [go, w] = world({rows:[], afterRefresh:[item(42)], paged:true});
+  await go(1, 42);
+  ck('a big board opens the conversation on the first follow', w.opened===42 && !w.toasts.length, w.toasts);
+  ck('...handed the record the server sent, as its rows are still coming',
+     w.openedWith && w.openedWith.task && w.openedWith.task.id===42, JSON.stringify(w.openedWith));
+  ck('...without fetching the whole board again for it', w.refreshed===0);
 }
 
 // ── not doing it twice ─────────────────────────────────────────────────────

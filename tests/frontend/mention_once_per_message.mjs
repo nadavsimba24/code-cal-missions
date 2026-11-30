@@ -53,8 +53,10 @@ const ck=(n,c,x='')=>{ c?(pass++,console.log('  OK   '+n)):(fail++,console.log('
 {
   const c = chat('');
   c._openMention({query:'', start:0, pos:1});
+  // the people on offer — the circles ("צוותים") after them are pinned in
+  // mention_a_whole_circle.mjs
   ck('nothing typed yet — the whole board is on offer',
-     c._mention.matches.map(u=>u.id).sort().join()==='8,9',
+     c._mention.matches.filter(u=>!u.team).map(u=>u.id).sort().join()==='8,9',
      c._mention.matches.map(u=>u.name));
 }
 
@@ -63,7 +65,7 @@ const ck=(n,c,x='')=>{ c?(pass++,console.log('  OK   '+n)):(fail++,console.log('
   const c = chat('@דנה לוי שלום, ');
   c._openMention({query:'', start:15, pos:16});
   ck('a person already tagged is gone from the menu',
-     c._mention.matches.map(u=>u.id).join()==='9',
+     c._mention.matches.filter(u=>!u.team).map(u=>u.id).join()==='9',
      c._mention.matches.map(u=>u.name));
   ck('...and everybody else is still there',
      c._floated.includes('יוסי מזרחי') && !c._floated.includes('דנה לוי'), c._floated);

@@ -60,7 +60,7 @@ const ck=(n,c,x='')=>{ c?(pass++,console.log('  OK   '+n)):(fail++,console.log('
   const c = chat();
   c._openMention({query:'', start:0, pos:1});
   ck('an empty @ offers the board without you',
-     c._mention.matches.every(u=>u.id!==ME) && c._mention.matches.length===2,
+     c._mention.matches.every(u=>u.id!==ME) && c._mention.matches.filter(u=>!u.team).length===2,
      c._mention.matches.map(u=>u.name));
   ck('...and your name is nowhere in what is drawn',
      !c._floated.includes('רינה כהן') && c._floated.includes('דנה לוי'), c._floated);

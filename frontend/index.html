@@ -2924,6 +2924,9 @@ tr.chat-open>td{background:var(--primary-soft)!important}
 .chat-float button:hover{background:var(--row-hover)}
 .chat-float button.active{background:var(--primary-soft);box-shadow:inset 0 0 0 1px var(--primary)}
 .chat-float .av{width:24px;height:24px;font-size:10px}
+/* the tag menu's two headings ("אנשים", "צוותים") and a circle's own badge */
+.chat-float .mention-head{font-size:11.5px;font-weight:700;color:var(--text-light);padding:7px 8px 3px}
+.chat-float .mention-team-av{background:var(--text-strong);color:#fff;display:inline-flex;align-items:center;justify-content:center}
 .emoji-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:2px}
 .emoji-grid button{font-size:18px;padding:5px;width:auto}
 /* files tab */
@@ -3415,6 +3418,14 @@ body.sb-collapsed .sb-toggle i{transform:rotate(180deg)}   /* flip arrow when th
     border-radius:14px 14px 0 0;max-height:80vh;overflow:auto;padding:14px}
   .av-chip{min-height:44px}
   .ch-table{font-size:11px}
+  /* Mobile Safari zooms the viewport the moment a control under 16px takes
+     focus, and it does not zoom back out when the control goes away: rename
+     one item on a phone and the board stays magnified until you pinch it back
+     yourself. The row's editor is 14px to match the name it replaces, which is
+     right on a desktop and is exactly what trips the zoom here, so the floor is
+     raised only where the browser enforces one. The header's editor is already
+     16px and needs nothing. */
+  textarea.title-edit{font-size:16px}
 }
 @media (max-width:820px) and (display-mode:standalone){ body{padding-top:env(safe-area-inset-top)} }
 
@@ -29491,9 +29502,18 @@ const EMOJIS=['👍','🙏','✅','🔥','🎉','⚠️','❗','👀','💡','�
    #chat-title is NOT replaced the way a row's span is: other code (Chat.open,
    renderTitle) finds the header by that id, and taking it out of the document
    for the length of the edit would leave them writing into nothing. It is
-   hidden instead, and the editor sits beside it. */
+   hidden instead, and the editor sits beside it.
+   Which is exactly why the editor cannot be owned by this closure alone: a
+   hidden header and a raised editing flag outlive any one edit if nobody takes
+   them down. The close is handed to Chat (_titleClose/_titleId) so the panel's
+   own lifecycle can reclaim it — see Chat.closeTitleEdit for what went wrong
+   without that. */
 function chatTitleEdit(e){
-  const t=findAnyTask(Chat.taskId)||Chat.task;
+  // The item this editor belongs to, decided now. Reading Chat.taskId again at
+  // commit time meant an editor left open while the panel moved on would save
+  // item one's text onto item two — or, with the panel closed, onto a null id.
+  const id=Chat.taskId;
+  const t=findAnyTask(id)||Chat.task;
   if(!t||!canEditItem(t))return;
   if(e&&e.stopPropagation)e.stopPropagation();
   const el=document.getElementById('chat-title');
@@ -29505,25 +29525,42 @@ function chatTitleEdit(e){
   el.dataset.editing='1'; el.style.display='none';
   el.insertAdjacentElement('afterend',ta); grow(); ta.focus(); ta.select();
   let done=false;                                 // blur fires again as the editor leaves the DOM
-  const close=()=>{ if(done)return; done=true; delete el.dataset.editing; ta.remove(); el.style.display=''; };
+  let byKey=false;                                // Enter or Escape ended it, not a click elsewhere
+  const close=()=>{
+    if(done)return; done=true;
+    if(Chat._titleClose===close){ Chat._titleClose=null; Chat._titleId=null; }
+    delete el.dataset.editing; ta.remove(); el.style.display='';
+    /* A key ending the edit leaves the caret nowhere: the textarea is gone and
+       focus falls back to <body>, so the next Tab restarts at the top of a
+       19,600-line document. Someone who tabbed to the header, pressed Enter and
+       then changed their mind was thrown out of the panel for it. Give the
+       focus back to the header, which renderTitle has made a real control.
+       Only for a key: a blur caused by clicking elsewhere is somebody choosing
+       where the focus should go, and taking it back would be a fight. */
+    if(byKey && el.getAttribute('tabindex')==='0' && typeof el.focus==='function') el.focus();
+  };
+  Chat._titleClose=close; Chat._titleId=id;
   const commit=()=>{
     if(done)return;
     // one line of text, whatever was pasted in — same rule as the row's editor
     const v=ta.value.replace(/\s*[\r\n]+\s*/g,' ').trim();
-    const id=Chat.taskId;
     close();
     // setField writes it, repaints the row behind the panel and calls
     // renderTitle to put the new name back in this header
     if(v&&v!==old) setField(id,'title',v);
   };
   ta.onblur=commit; ta.oninput=grow;
-  /* Escape belongs to the editor, not to the panel: without stopping it the
-     key that was meant to abandon the rename slid the whole conversation shut
-     behind it. */
+  /* Escape and Enter are answered here and go no further. Defensive rather than
+     a fix for something seen: the one document-level keydown listener bails out
+     on a textarea before it looks at anything else, so today nothing behind
+     this editor would act on either key. What it defends against is that
+     changing — a shortcut added to the panel, or that early return narrowed —
+     turning the key that abandons a rename into the key that also closes the
+     conversation it was being typed in. */
   ta.onkeydown=(ev)=>{
     ev.stopPropagation();
-    if(ev.key==='Enter'){ ev.preventDefault(); ta.blur(); }
-    else if(ev.key==='Escape'){ ev.preventDefault(); ta.value=old; ta.blur(); }
+    if(ev.key==='Enter'){ ev.preventDefault(); byKey=true; ta.blur(); }
+    else if(ev.key==='Escape'){ ev.preventDefault(); byKey=true; ta.value=old; ta.blur(); }
   };
 }
 const Chat = {
@@ -29533,6 +29570,9 @@ const Chat = {
      always centres the row, even if it happens to be on screen already. Clicking
      the bubble on a row you are looking at still does not move the board. */
   open(id, opts){
+    // The header's rename editor belongs to the item we are leaving, never to
+    // the one arriving — see closeTitleEdit.
+    this.closeTitleEdit();
     // A prefetch is only ever meant for the item that immediately follows it.
     // Leaving one behind would let a later open of that same item serve the
     // conversation as it looked minutes ago.
@@ -29565,7 +29605,16 @@ const Chat = {
      about what the item is called. */
   renderTitle(){
     const el=document.getElementById('chat-title'); if(!el)return;
-    if(el.dataset.editing==='1')return;      // somebody is typing in it right now
+    /* Somebody is typing in it — unless what is open is a leftover: an editor
+       belonging to an item the panel has moved off, or one whose owner went
+       away when the panel was closed by code rather than by hand. Reclaiming
+       it here is the backstop for the property that matters: this method must
+       never be able to no-op for the rest of the page's life, because a header
+       that stops being repainted is a header stuck on somebody else's name. */
+    if(el.dataset.editing==='1'){
+      if(this._titleClose && this._titleId===this.taskId) return;
+      this.closeTitleEdit();
+    }
     const t=findAnyTask(this.taskId)||this.task;
     el.textContent=t?t.title:'שיחה';
     const may=!!(t&&canEditItem(t));
@@ -29580,6 +29629,34 @@ const Chat = {
     }else{
       el.removeAttribute('tabindex'); el.removeAttribute('role'); el.onkeydown=null;
     }
+  },
+  /* Take down an open header editor, without saving what was in it.
+
+     The editor's own close runs on the textarea's blur, which is enough while
+     the panel is dismissed by hand: a mousedown anywhere blurs the textarea
+     first and the rename commits on the way out. It is not enough when the
+     panel is closed by code and nothing is clicked — Router.apply on back or
+     forward, closeItemPanel on a board or environment switch, Forms.open. The
+     panel slid off screen with the editor still inside it: #chat-title stayed
+     display:none, the editing flag stayed up, renderTitle returned early for
+     every item opened afterwards, and the stranded editor could still commit —
+     onto whatever item the panel had moved on to, or onto a null id once the
+     panel was merely closed, which is PATCH /api/tasks/null and an error toast
+     nobody could explain.
+     An edit abandoned by navigation is dropped rather than saved: nobody left
+     the field on purpose, and a PATCH fired off mid-board-switch would land
+     from a board that is no longer the one it was typed on. */
+  closeTitleEdit(){
+    const f=this._titleClose; this._titleClose=null; this._titleId=null;
+    if(f){ f(); return; }
+    /* No closure left and the header still hidden — an editor whose owner is
+       gone. Clear it at the source, since the one thing that must not survive
+       is a flag nobody is left to lower. */
+    const el=document.getElementById('chat-title');
+    if(!el || el.dataset.editing!=='1')return;
+    delete el.dataset.editing; el.style.display='';
+    const p=el.parentNode, ta=(p&&p.querySelector)?p.querySelector('.chat-title-edit'):null;
+    if(ta&&ta.remove)ta.remove();
   },
   /* Drag & drop anywhere on the conversation panel (bound once).
      Without preventDefault on dragover the browser refuses the drop outright —
@@ -29631,6 +29708,9 @@ const Chat = {
     });
   },
   close(){
+    // the header's rename editor is part of the panel and goes with it, or it
+    // is left hidden behind a closed panel for the life of the page
+    this.closeTitleEdit();
     this.saveDraft();          // keep whatever was typed — before taskId is cleared
     document.getElementById('chat-panel').classList.remove('open');
     document.getElementById('chat-overlay').classList.remove('open');
@@ -29957,7 +30037,9 @@ const Chat = {
      lookbehind, which Safari only learned recently. */
   markMentions(s){
     if(!s)return '';
-    const names=(boardPeople().map(u=>u.name).filter(Boolean))
+    // the circles ("@כל מי שבלוח הזה") are coloured as the names are; through
+    // a guard, since harnesses build Chat from a few of its methods
+    const names=(boardPeople().map(u=>u.name).concat((this.TEAM_TAGS||[]).map(t=>t.name)).filter(Boolean))
       .sort((a,b)=>b.length-a.length)
       .map(n=>esc(n).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
     const alt=names.length?'(?:'+names.join('|')+'|[^\\s@,.]{1,30})':'[^\\s@,.]{1,30}';
@@ -30178,8 +30260,23 @@ const Chat = {
     // for THIS item: somebody who may not see it is not offered (boardPeople)
     return boardPeople(this.mentions,this.task?{item:this.task}:undefined).filter(u=>u.id!==me);
   },
+  /* "צוותים" — a whole circle tagged at once, as monday offers it. Each is
+     the phrase that goes into the text, and the server reads the phrase the
+     way it reads "@Name" (TEAM_TAGS in main.py): it stands for the circle's
+     people as they are when the message is sent, held to the same gates as
+     anybody tagged by name. The two lists must spell them identically.
+     Shaped like a person ({id,name}) so the menu, the arrows and Enter treat
+     both alike; the id is a string, so it can never be mistaken for an
+     account. "האורחים" is offered only on a board that has a guest. */
+  TEAM_TAGS:[{id:'team:board',name:'כל מי שבלוח הזה',team:true},
+             {id:'team:item',name:'כל מי שמשויך לפריט הזה',team:true},
+             {id:'team:guests',name:'כל האורחים בלוח הזה',team:true}],
+  mentionTeams(){
+    const guests=this.mentionPeople().some(u=>u.role==='guest');
+    return this.TEAM_TAGS.filter(t=>t.id!=='team:guests'||guests);
+  },
   mentionSettled(q){
-    const low=q.toLowerCase(), people=this.mentionPeople();
+    const low=q.toLowerCase(), people=[...this.mentionPeople(),...(typeof this.mentionTeams==='function'?this.mentionTeams():[])];
     // still the beginning of somebody's name? keep offering the rest of it
     if(people.some(u=>{const n=u.name||''; return n.length>q.length && n.toLowerCase().startsWith(low);}))return false;
     return people.some(u=>{
@@ -30221,7 +30318,7 @@ const Chat = {
        of them they mean — and reading the half-written token as a finished tag
        of the shorter name answered that question for them. */
     if(ctx&&ctx.pos>=ctx.start) txt=txt.slice(0,ctx.start)+txt.slice(ctx.pos);
-    return new Set(this.mentionPeople()
+    return new Set([...this.mentionPeople(),...(typeof this.mentionTeams==='function'?this.mentionTeams():[])]
       .filter(u=>u.name && txt.indexOf('@'+u.name)>=0).map(u=>u.id));
   },
   _openMention(ctx){
@@ -30235,6 +30332,12 @@ const Chat = {
        so the only thing it adds is a repeated name in the text, and every one
        of them is a tag the writer meant to be read as new. */
     const taken=this.taggedAlready(ctx);
+    /* The circles after the people, under their own heading — and only while
+       somebody on the board is still untagged. With everyone named already, a
+       circle would tell nobody anything new; offering it would be offering a
+       tag that does nothing. */
+    if(this.mentionPeople().some(u=>!taken.has(u.id)))
+      named.push(...(typeof this.mentionTeams==='function'?this.mentionTeams():[]).filter(t=>!q||t.name.toLowerCase().includes(q)));
     const matches=named.filter(u=>!taken.has(u.id));
     /* A query that has run past a space and matches nobody is a message being
        written, not a name — the note helps only while the word is still one
@@ -30257,8 +30360,16 @@ const Chat = {
     const q=((this._mention.ctx&&this._mention.ctx.query)||'').trim().toLowerCase();
     const me=(st.users||[]).find(u=>u.id===meId());
     const isSelf=!!(q && me && (me.name||'').toLowerCase().includes(q));
+    /* People first, then the circles, each under a heading once there are
+       both — the order `matches` is in, so the arrows walk what is drawn. */
+    const opt=(u,i)=>`<button class="mention-opt${i===idx?' active':''}" onmousedown="event.preventDefault();Chat.pickMention(${JSON.stringify(u.id).replace(/"/g,'&quot;')})">${
+        u.team?'<span class="av mention-team-av" style="margin:0"><i class="fa-solid fa-users"></i></span>'
+              :`<span class="av" style="background:var(--primary);margin:0">${avatarInner(u)}</span>`} ${esc(u.name)}</button>`;
+    const hasTeam=matches.some(u=>u.team), hasPerson=matches.some(u=>!u.team);
+    const head=t=>`<div class="mention-head">${t}</div>`;
     const html=matches.length
-      ? matches.map((u,i)=>`<button class="mention-opt${i===idx?' active':''}" onmousedown="event.preventDefault();Chat.pickMention(${u.id})"><span class="av" style="background:var(--primary);margin:0">${avatarInner(u)}</span> ${esc(u.name)}</button>`).join('')
+      ? (hasTeam&&hasPerson?head('אנשים'):'')
+        + matches.map((u,i)=>(u.team&&(i===0||!matches[i-1].team)?head('צוותים'):'')+opt(u,i)).join('')
       : `<div style="padding:9px;color:var(--text-light);font-size:12.5px">${
           this._mention.allTaken ? (this._mention.takenCount>1
               ? 'כולם כבר מתויגים בהודעה הזאת' : 'כבר מתויג/ת בהודעה הזאת')
@@ -30269,8 +30380,9 @@ const Chat = {
   },
   _closeMention(){ if(this._mention){ this._mention=null; closeCellPops(); } },
   pickMention(id){
-    const u=this.mentionPeople().find(x=>x.id===id); if(!u)return;
-    if(!this.mentions.includes(id))this.mentions.push(id);
+    const u=[...this.mentionPeople(),...(typeof this.mentionTeams==='function'?this.mentionTeams():[])].find(x=>x.id===id); if(!u)return;
+    // a circle is carried by its phrase in the text alone — `mentions` is accounts
+    if(!u.team&&!this.mentions.includes(id))this.mentions.push(id);
     const ta=document.getElementById('comp-text'), ctx=this._mention&&this._mention.ctx;
     if(ta&&ctx){ const ins='@'+u.name+' '; ta.value=ta.value.slice(0,ctx.start)+ins+ta.value.slice(ctx.pos); const np=ctx.start+ins.length; ta.focus(); ta.setSelectionRange(np,np); this.syncHL(); }
     else this.insert('@'+u.name+' ');
