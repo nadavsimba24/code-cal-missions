@@ -22846,13 +22846,28 @@ def _copy_mapped_fields(db, src, dst, mapping, actor_id, board_id=None):
     nothing to carry and nothing went wrong.
     """
     moved = 0
+    src_board = None
     for pair in mapping or []:
         a, b = pair.get("from"), pair.get("to")
         val = _map_read(db, src, a)
         if val in (None, "", []):
             continue                   # nothing to carry is not a failure
+        # A status is carried as the WORD it shows. Each board keeps its own
+        # vocabulary, so what the source holds — a key such as "done" or
+        # "x_3f…", an option id such as "o_6eb02711", or the whole option — is
+        # meaningless on the other side. Read raw, a status column mapped onto
+        # the target's built-in סטטוס or עדיפות matched no key there and was
+        # dropped without a word: the item was created, its text columns
+        # filled, and every status came across empty (B3 מחשוב - מעקב
+        # התקשרויות, 2026-11-30). The label is what the two boards share.
+        label = None
+        if MAP_BUILTINS.get(a) == "status" or (a not in MAP_BUILTINS):
+            if src_board is None:
+                src_board = db.query(Board).filter(Board.id == src.board_id).first()
+            label = _map_status_label(db, src_board, a, val)
         ok, err = _map_write(db, dst, b, val, actor_id,
-                             board_id if board_id is not None else dst.board_id)
+                             board_id if board_id is not None else dst.board_id,
+                             label=label)
         if err:
             raise _Refused(f"השדה '{b}' בלוח היעד אינו יכול לקבל את הערך — {err}")
         if ok:
@@ -22919,7 +22934,24 @@ def _map_read(db, task, name):
     return (task.custom_fields or {}).get(str(name))
 
 
-def _map_write(db, task, name, value, actor_id, board_id=None):
+def _map_status_label(db, board, name, value):
+    """The word a mapped status value shows on its own board, or None when
+    `name` is not a status field there."""
+    if board is None:
+        return None
+    if name == "status":
+        return _status_label(board, None, value)
+    if name == "priority":
+        return _status_label(board, PRIORITY_AS_STATUS, value)
+    col = _find_col(db, board.id, str(name))
+    if not col or col.get("type") != "status":
+        return None
+    if isinstance(value, dict) and value.get("label"):
+        return str(value["label"])
+    return _status_label(board, str(name), _status_cell_key(col, value))
+
+
+def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
     """(wrote anything, error) for one mapped value.
 
     The error is the half this did not have. A custom column used to be written
@@ -22932,9 +22964,27 @@ def _map_write(db, task, name, value, actor_id, board_id=None):
     if name == "title":
         task.title = str(value)[:500]
     elif name == "status":
-        return bool(_apply_status_key(db, task, value)), ""
+        # the same key first — a built-in status carried between two boards
+        # that share the default vocabulary — then the same word (see
+        # _copy_mapped_fields)
+        if _apply_status_key(db, task, value):
+            return True, ""
+        if label:
+            board = db.query(Board).filter(Board.id == task.board_id).first()
+            e = next((e for e in _board_statuses(board) if e["label"] == label), None) if board else None
+            if e:
+                return bool(_apply_status_key(db, task, e["key"])), ""
+        return False, ""
     elif name == "priority":
-        return bool(_apply_priority_key(db, task, value)), ""
+        if _apply_priority_key(db, task, value):
+            return True, ""
+        if label:
+            board = db.query(Board).filter(Board.id == task.board_id).first()
+            opts, _ = _status_vocab(board, PRIORITY_AS_STATUS) if board else ([], None)
+            e = next((o for o in opts if o["label"] == label), None)
+            if e:
+                return bool(_apply_priority_key(db, task, e["key"])), ""
+        return False, ""
     elif name == "due":
         task.due_date = value
     elif name == "description":
@@ -22969,7 +23019,11 @@ def _map_write(db, task, name, value, actor_id, board_id=None):
             if not stored:
                 return False, ""
         else:
-            stored, err = _coerce_cell(db, bid, col, value)
+            # a status column is written by the word, for the reason in
+            # _copy_mapped_fields: an option id or a key from the other board
+            # is not in this column's vocabulary even when the word is
+            stored, err = _coerce_cell(db, bid, col,
+                                       label if (label and col.get("type") == "status") else value)
             if err:
                 return False, err
         cf = dict(task.custom_fields or {})
