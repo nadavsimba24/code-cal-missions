@@ -30,6 +30,25 @@ import {fileURLToPath} from 'url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const src = fs.readFileSync(path.join(ROOT,'frontend','index.html'),'utf8');
 
+/* The stylesheet, and the same thing with every @media block taken out of it:
+   a declaration that only holds on a phone must not be mistaken for the rule
+   everybody gets, and the other way round. */
+const css=[...src.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m=>m[1]).join('\n');
+function mediaBlocks(sheet){
+  const out=[]; let i=0;
+  while((i=sheet.indexOf('@media',i))>=0){
+    const open=sheet.indexOf('{',i); if(open<0)break;
+    let d=0,j=open;
+    for(;j<sheet.length;j++){ if(sheet[j]==='{')d++; else if(sheet[j]==='}'&&!--d) break; }
+    out.push({cond:sheet.slice(i+6,open).trim(), body:sheet.slice(open+1,j), from:i, to:j});
+    i=j+1;
+  }
+  return out;
+}
+const cssBase=(()=>{ let out='', at=0;
+  for(const b of mediaBlocks(css)){ out+=css.slice(at,b.from); at=b.to+1; }
+  return out+css.slice(at); })();
+
 let pass=0, fail=0;
 const ck=(n,c,x='')=>{ c?(pass++,console.log('  OK   '+n))
                         :(fail++,console.log('  FAIL '+n+(x?'  → '+String(x).slice(0,300):''))); };
@@ -192,8 +211,10 @@ function scene({title=TITLE, editable=true, id=77}={}){
 {
   /* every rule that dresses the rename box, whichever selector it was written
      under — "fills the row" is a question about the element, not about one
-     line of the stylesheet. .chat-title-edit is a different box, below. */
-  const rules=[...src.matchAll(/([^{}@\/]*\.title-edit[^{}]*)\{([^}]*)\}/g)]
+     line of the stylesheet. .chat-title-edit is a different box, below.
+     Read off the sheet with the @media blocks taken out: what a phone is told
+     is a separate question, asked at the foot of this section. */
+  const rules=[...cssBase.matchAll(/([^{}@\/]*\.title-edit[^{}]*)\{([^}]*)\}/g)]
                 .filter(m=>!/chat-title-edit/.test(m[1]));
   const rule=rules.map(m=>m[1]+'{'+m[2]+'}').join('\n');
   ck('there is a .title-edit rule', rules.length>0);
@@ -205,6 +226,18 @@ function scene({title=TITLE, editable=true, id=77}={}){
      own here: the sheet sets border-box on everything at the top. */
   ck('…and the fixed narrow floor it used to have cannot hold it open',
      !/min-width:\s*200px/.test(rule) || /min-width:\s*0/.test(rule), rule);
+
+  /* iOS zooms the whole page in when a text control smaller than 16px takes
+     the focus, and never zooms back out: renaming one item left the board at
+     a magnification the person then had to pinch their way out of. 16px is
+     the threshold, and it belongs to the phone alone — a 16px editor on a
+     desktop row would be bigger than every name around it. */
+  const phone=mediaBlocks(css).filter(b=>/max-width/.test(b.cond));
+  const zoomSafe=phone.filter(b=>/\.title-edit[^{}]*\{[^}]*font-size:\s*16px/.test(b.body));
+  ck('on a phone the rename box is 16px, so opening it does not zoom the board in',
+     zoomSafe.length>0, 'no phone media block raises .title-edit to 16px');
+  ck('…and 16px is the phone\'s alone — the row elsewhere keeps the size of the text around it',
+     /font-size:\s*14px/.test(rule) && !/font-size:\s*16px/.test(rule), rule);
 
   const cssGrows=/field-sizing:\s*content/.test(rule);
   const boxH=el=>parseInt(el.style.height||'',10) || (el.rows?el.rows*LINE:0);

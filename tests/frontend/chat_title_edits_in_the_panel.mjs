@@ -285,6 +285,10 @@ else{
     const task={id, title, description:''};
     const saved=[];
     const h=head({title,id});
+    /* renderTitle leaves an editable header as a control; the scene starts
+       where it would have, so the focus the editor gives back has somewhere
+       to go */
+    if(editable){ h.titleEl.setAttribute('tabindex','0'); h.titleEl.setAttribute('role','button'); }
     const nodes={'chat-title':h.titleEl, 'chat-sub':h.sub};
     const env={
       document:docFor(nodes),
@@ -393,6 +397,11 @@ else{
        shown(s.titleEl) && s.titleEl.textContent===TITLE,
        s.titleEl.textContent+' | display='+(s.titleEl.style.display||''));
     ck('…and the item itself was not touched', s.task.title===TITLE, s.task.title);
+    /* The editor had the focus; abandoning the rename must hand it back to the
+       header rather than drop it on the document, where the next Tab starts
+       from the top of the panel and a screen reader is left nowhere. */
+    ck('…and the focus goes back to the header it came from',
+       s.titleEl.focused===true, 'focus was left on nothing');
   }
   // nothing typed
   {
@@ -421,6 +430,180 @@ else{
     ck('…the name stays as text', shown(s.titleEl)
        && s.titleEl.textContent===TITLE, s.titleEl.textContent);
     ck('…and nothing is saved', s.saved.length===0, JSON.stringify(s.saved));
+  }
+}
+
+/* ── the panel closed while the name was still open for editing ───────────
+   The editor hides #chat-title, marks it with dataset.editing and puts itself
+   beside it; only the editor's own blur used to put any of that back. Every
+   way the panel closes WITHOUT a pointer — Router.apply on back/forward,
+   closeItemPanel when the board or the environment changes, Forms.open — left
+   all three behind, and nothing ever came for them:
+
+     · #chat-title stayed display:none for the life of the page, because
+       renderTitle returns early while the marker is set, so the panel never
+       showed a name again;
+     · the stale editor stayed in the document holding the PREVIOUS item's
+       text;
+     · and committing it wrote that text onto whatever item is open now —
+       commit() reads Chat.taskId at commit time, not at open time. With the
+       panel merely closed that id is null, and the rename went out as
+       PATCH /api/tasks/null.
+
+   What is pinned is the observable end of it and not the mechanism: after any
+   of these, opening the panel again shows a visible header with the right
+   name, and nothing the editor was holding can land on another item. Whether
+   the panel reclaims the editor or renderTitle does is the frontend's choice.
+
+   The one case deliberately NOT asserted here is a marker set with no editor
+   ever having existed: a panel that owns the editor's close can have nothing
+   to call, and testing it would be testing one of the two mechanisms. Every
+   route below is one a person can actually take. */
+const CLOSE=grabMethod('Chat','close');
+if(!EDIT||!OPEN||!CLOSE) ck('chatTitleEdit, Chat.open and Chat.close can all be read out of index.html',
+                            false, 'edit:'+!!EDIT+' open:'+!!OPEN+' close:'+!!CLOSE);
+else{
+  /* The real open(), close() and renderTitle(), plus every Chat method with
+     "title" in its name — whatever the fix called its own — so this holds
+     whichever way the editor is reclaimed. */
+  const chatSlice=(()=>{ const i=src.indexOf('\nconst Chat = {');
+                         const j=src.indexOf('\n};',i);
+                         return i<0?'':src.slice(i, j<0?src.length:j); })();
+  const titled=[...new Set([...chatSlice.matchAll(/\n  (_?[A-Za-z][\w$]*[Tt]itle[\w$]*)\(/g)]
+                             .map(m=>m[1]))];
+  const parts=[...new Set(['open','close','renderTitle',...titled])]
+                .map(n=>grabMethod('Chat',n)).filter(Boolean);
+
+  function panel({items, editable=true}={}){
+    const saved=[];
+    const wrap=makeEl('div');
+    const titleEl=makeEl('div','chat-title');
+    titleEl.className='chat-title'; titleEl.classList._s=new Set(['chat-title']);
+    const sub=makeEl('div','chat-sub');
+    wrap.appendChild(titleEl); wrap.appendChild(sub);
+    const nodes={'chat-title':titleEl, 'chat-sub':sub};
+    const env={
+      document:docFor(nodes),
+      findAnyTask:i=>items.find(t=>t.id===i)||null,
+      canEditItem:t=>editable&&!!t,
+      itemPerm:()=>editable?'edit':'view',
+      setField:(i,f,v)=>{ saved.push({id:i,field:f,value:v});
+                          const t=items.find(x=>x.id===i); if(t&&f==='title')t.title=v;
+                          return Promise.resolve(); },
+      st:{board:{id:1,my_role:'admin'}, colSort:null},
+      Router:{set(){}},
+      esc:s=>String(s),
+      toast:()=>{},
+      renderView:()=>{},
+      requestAnimationFrame:f=>f(),
+      setTimeout:f=>{ f(); return 0; },
+      clearTimeout:()=>{},
+      Chat:null, chatTitleEdit:null,
+    };
+    // the real global editor, sharing this scope with the panel that owns it
+    env.chatTitleEdit=build(EDIT,'chatTitleEdit',env);
+    const chat=build('','({taskId:null,task:null,tabName:"chat",comments:[],replyTo:null,'
+      +'atts:[],mentions:[],_pre:null,_reveal:null,'
+      +'render(){},setTabUI(){},revealOpenRow(){},bindDnd(){},markOpenRow(){},'
+      +'saveDraft(){},restoreDraft(){},prefetch(){},'
+      +parts.join(',')+'})',env);
+    env.Chat=chat;
+    const editors=()=>{ const out=[];
+      (function walk(n){ (n.children||[]).forEach(c=>{
+        if(c.tagName==='TEXTAREA'||/\bchat-title-edit\b/.test(c.className)) out.push(c);
+        walk(c); }); })(wrap);
+      return out; };
+    return {chat, saved, wrap, titleEl, items, editors, env,
+            click(){ fire(titleEl,'click'); },          // how a person opens it
+            type(v){ const e=editors()[0]; e.value=v; fire(e,'input'); }};
+  }
+
+  const A='שם הפריט שהיה פתוח', B='שם הפריט שנפתח אחריו', TYPED='מה שהספיקו להקליד';
+  const twoItems=()=>[{id:1,title:A,description:''},{id:2,title:B,description:''}];
+
+  /* Each of these leaves the editor open and then takes the panel somewhere
+     else without a pointer ever touching the textarea — the three shapes the
+     programmatic closes have. */
+  const routes={
+    'the panel closed while the name was open, then opened on another item':
+      p=>{ p.chat.close(); p.chat.open(2,{}); },
+    'another item opened straight over it, the way a deep link does':
+      p=>{ p.chat.open(2,{}); },
+    'the editor taken out of the document under it, then another item opened':
+      p=>{ p.editors().forEach(e=>e.remove()); p.chat.open(2,{}); },
+  };
+
+  for(const [what,go] of Object.entries(routes)){
+    const p=panel({items:twoItems()});
+    p.chat.open(1,{});
+    p.click();
+    const opened=p.editors().length===1 && p.editors()[0].value===A;
+    ck('('+what+') the editor opened on the first item', opened,
+       p.editors().map(e=>e.tagName+':'+e.value).join(','));
+    p.type(TYPED);
+    go(p);
+
+    ck('…the header is on screen again', p.titleEl.style.display!=='none',
+       'display:'+(p.titleEl.style.display||'(none set)'));
+    ck('…showing the name of the item the panel is now open on',
+       p.titleEl.textContent===B, p.titleEl.textContent);
+    ck('…with no editor left behind from the item before',
+       p.editors().length===0, p.editors().map(e=>e.value).join(' | '));
+    ck('…and nothing still marking the header as being typed in',
+       p.titleEl.dataset.editing!=='1', String(p.titleEl.dataset.editing));
+
+    /* the sharp one: whatever survived must not be able to write the first
+       item's text onto the second. Anything still there is blurred, which is
+       what would happen the moment the focus moved. */
+    p.editors().forEach(e=>fire(e,'blur'));
+    await flush();
+    ck('…what was typed on the first item is never written onto the second',
+       !p.saved.some(x=>x.id===2) && p.items[1].title===B,
+       JSON.stringify(p.saved)+' | item 2 = '+p.items[1].title);
+    ck('…and any save that did happen belongs to the item it was typed on',
+       p.saved.every(x=>x.id===1), JSON.stringify(p.saved));
+    ck('…and none of it went out with no item to rename',
+       !p.saved.some(x=>x.id==null), JSON.stringify(p.saved));
+  }
+
+  /* …and the panel simply left closed. Chat.taskId is null there, so a commit
+     that still believes it has an item sends PATCH /api/tasks/null and comes
+     back as an error toast nobody can explain. */
+  {
+    const p=panel({items:twoItems()});
+    p.chat.open(1,{});
+    p.click();
+    p.type(TYPED);
+    p.chat.close();
+    ck('closing the panel really does leave it with no item', p.chat.taskId==null,
+       String(p.chat.taskId));
+    p.editors().forEach(e=>fire(e,'blur'));   // the focus moving on, later
+    await flush();
+    ck('a rename is never sent for a null item', !p.saved.some(x=>x.id==null),
+       JSON.stringify(p.saved));
+    ck('…and no editor is left in the closed panel to send one',
+       p.editors().length===0, p.editors().map(e=>e.value).join(' | '));
+    ck('…and the header is not left hidden for the life of the page',
+       p.titleEl.style.display!=='none', 'display:'+(p.titleEl.style.display||'(none set)'));
+  }
+
+  /* The property all of that adds up to: renderTitle cannot be left no-opping
+     for good. Opening the panel on an item always leaves a visible header
+     with that item's name — three items in a row, the first two left with
+     the editor open. */
+  {
+    const p=panel({items:[{id:1,title:A,description:''},{id:2,title:B,description:''},
+                          {id:3,title:'השלישי',description:''}]});
+    p.chat.open(1,{}); p.click(); p.type('א');
+    p.chat.open(2,{}); p.click(); p.type('ב');
+    p.chat.close();
+    p.chat.open(3,{});
+    ck('however often the editor is abandoned, the next item still gets a header',
+       p.titleEl.style.display!=='none' && p.titleEl.textContent==='השלישי',
+       p.titleEl.textContent+' | display:'+(p.titleEl.style.display||'(none set)'));
+    ck('…and none of the abandoned text follows it there',
+       !p.saved.some(x=>x.id===3) && p.items[2].title==='השלישי',
+       JSON.stringify(p.saved));
   }
 }
 
