@@ -17466,6 +17466,18 @@ def list_folders(user_id: int = Depends(current_user_id)):
         if user_id is not None and _ws_role(db, user_id) != "admin":
             env_ids = _user_env_ids(db, user_id)
             folders = [f for f in folders if f.environment_id in env_ids]
+            # A folder is a way of finding boards, so to somebody who may open
+            # none of the boards in it, it is an empty heading — and its name
+            # alone ("גיוס 2027", "חקירות") can say more than they were invited
+            # to know. It is shown only when it holds a board they can see, by
+            # the same rule the board list uses. The environment's managers are
+            # the exception: arranging boards into folders is their job, and an
+            # empty folder they just made has to be there to drop a board into.
+            visible = _visible_board_ids(db, user_id)
+            holding = {fid for (fid,) in db.query(Board.folder_id).filter(
+                Board.id.in_(visible), Board.folder_id != None).distinct()} if visible else set()
+            folders = [f for f in folders
+                       if f.id in holding or _can_manage_env(db, f.environment_id, user_id)]
         return {"folders": [_folder_out(db, f, user_id) for f in folders]}
 
 @app.post("/api/folders")
