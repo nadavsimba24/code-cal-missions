@@ -6779,6 +6779,16 @@ const Views = {
     if(v.can_edit) out.push(['delete','מחיקה','fa-trash']);
     return out;
   },
+  /* Whether this saved view is the one on screen — the rule tabsHTML lights
+     a tab by, for the phone's picker (openViewPicker), where the strip is
+     hidden. tabsHTML keeps its own copy: harnesses run it on its own. */
+  isOn(v){
+    if(v.kind==='form') return typeof FormEditor!=='undefined'&&FormEditor.viewId===v.id;
+    if(v.kind==='dash') return typeof Dash!=='undefined'&&!!Dash.d&&Dash.d.view_id===v.id;
+    return this.active===v.id;
+  },
+  // the icon a saved view goes by where it is a row rather than a tab
+  icon(v){ return v.kind==='form'?'fa-file-lines':v.kind==='dash'?'fa-chart-simple':'fa-filter'; },
   tabsHTML(){
     if(!this.items.length)return '';
     return this.items.map(v=>{
@@ -6864,9 +6874,12 @@ function renderTabs(){
      the window switches between them with no re-render, and the two can never
      disagree about which view is current. */
   const cv=VIEW_META[st.view]||VIEW_META.table;
+  // the field names what is on screen — a saved view when one is open
+  const sv=(typeof Views!=='undefined'&&typeof Views.isOn==='function'
+            &&(Views.items||[]).find(v=>Views.isOn(v)))||null;
   const dd=`<button class="tab-dd" onclick="openViewPicker(event)" aria-haspopup="menu" aria-label="בחירת תצוגה">
-      <i class="fa-solid ${cv.ic} tab-dd-ic"></i>
-      <span class="tab-dd-lbl">${esc(cv.he)}</span>
+      <i class="fa-solid ${sv?Views.icon(sv):cv.ic} tab-dd-ic"></i>
+      <span class="tab-dd-lbl">${esc(sv?sv.name:cv.he)}</span>
       <i class="fa-solid fa-chevron-down tab-dd-caret"></i>
     </button>`;
   /* The saved cuts sit after the board's own views and before the + : they
@@ -6913,16 +6926,32 @@ function renderTabs(){
    are tabs on the strip rather than rows in this list: both are things
    somebody made and named, and this picker answers "how am I looking at this
    board", which they do not change. */
+/* …but on a phone this picker is the ONLY way onto any of them. The strip is
+   hidden below the breakpoint (`.tabs .tab`), and the saved views, forms and
+   dashboards are tabs on it — so a phone showed «טבלה ראשית» and nothing
+   else, and every view somebody had made for the board was unreachable
+   (prod board 204). They are listed here after the board's own, under a rule,
+   lit the same way the strip lights them. */
 function openViewPicker(e){
   e.stopPropagation();
+  const saved=(typeof Views!=='undefined'&&typeof Views.isOn==='function'&&Views.items)||[];
+  const onSaved=saved.some(v=>Views.isOn(v));
   const rows=boardViews().map(id=>{
-    const v=VIEW_META[id], on=id===st.view;
+    const v=VIEW_META[id], on=!onSaved&&id===st.view;
     return `<button class="rm-item${on?' on':''}" onclick="closeCellPops();setView('${id}')">
       <i class="fa-solid ${v.ic}"></i><span class="rm-grow">${esc(v.he)}</span>
       ${on?'<i class="fa-solid fa-check rm-check"></i>':''}</button>`;
   }).join('');
-  openCellPop(e.currentTarget,`<div class="row-menu">${rows}</div>`,'row-menu-pop view-pick-pop');
+  const more=saved.map(v=>{
+    const on=Views.isOn(v);
+    return `<button class="rm-item${on?' on':''}${v.blocked?' tab-view-off':''}" onclick="closeCellPops();Views.apply(${+v.id})">
+      <i class="fa-solid ${Views.icon(v)}"></i><span class="rm-grow">${esc(v.name)}</span>
+      ${on?'<i class="fa-solid fa-check rm-check"></i>':''}</button>`;
+  }).join('');
+  openCellPop(e.currentTarget,`<div class="row-menu">${rows}${more?'<div class="rm-sep">תצוגות שמורות</div>'+more:''}</div>`,
+              'row-menu-pop view-pick-pop');
 }
+
 /* Clicking one of the board's own view tabs.
 
    It used to set st.view and re-render, which did nothing at all while a

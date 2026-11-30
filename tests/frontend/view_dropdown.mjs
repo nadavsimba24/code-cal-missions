@@ -103,5 +103,40 @@ ck('...and the board it was turned on for keeps it',
    st2.board.views.join(',')==='table,kanban,calendar,map', st2.board.views.join(','));
 ck('...and somebody left on a hidden view lands on the table', st2.view==='table', st2.view);
 
+// ── the board's saved views, forms and dashboards on a phone ──
+// Below the breakpoint the strip is hidden, and those are tabs on it — so the
+// picker is the only way onto them. A phone on prod board 204 showed
+// «טבלה ראשית» and nothing else. They follow the board's own views, under a
+// heading, and the one that is open names the field and carries the check.
+{
+  const items=[{id:7,kind:'table',name:'שלי בלבד'},{id:8,kind:'form',name:'טופס פניות',form_id:3},
+               {id:9,kind:'dash',name:'סיכום'}];
+  const SV={items, active:null, tabsHTML:()=>'', openView:()=>null, dirty:()=>false,
+            isOn(v){ return v.kind==='table'&&this.active===v.id; },
+            icon(v){ return v.kind==='form'?'fa-file-lines':v.kind==='dash'?'fa-chart-simple':'fa-filter'; }};
+  const st3={view:'table',board:{views:['table','kanban']}};
+  const mk=()=>new Function('document','st','esc','renderView','openCellPop','closeCellPops','VIEWS_WIP','Views','filtersActive','FormEditor', `
+    ${VIEWS}
+    const VIEW_META=Object.fromEntries(VIEWS.map(v=>[v.id,v]));
+    ${grab('boardViewsRaw')}
+    ${grab('boardViews')}
+    ${grab('renderTabs')}
+    ${grab('openViewPicker')}
+    return {renderTabs,openViewPicker};
+  `)(global.document, st3, x=>String(x), ()=>{}, (a,h)=>{popHTML=h;}, ()=>{}, new Set(), SV, ()=>false, {isOpen:()=>false});
+  const c=mk();
+  c.renderTabs(); c.openViewPicker(ev);
+  ck('the saved views are offered after the board\'s own',
+     rowLabels()[0]==='טבלה ראשית' && rowLabels().length===5
+     && rowLabels().slice(-3).join(',')==='שלי בלבד,טופס פניות,סיכום', rowLabels().join(','));
+  ck('...under a heading of their own', /<div class="rm-sep">תצוגות שמורות<\/div>/.test(popHTML));
+  ck('...and each opens through Views.apply', onClicks().some(x=>/Views\.apply\(8\)/.test(x)));
+  SV.active=7;
+  c.renderTabs(); c.openViewPicker(ev);
+  ck('an open saved view names the field', /<span class="tab-dd-lbl">שלי בלבד<\/span>/.test(tabsHTML));
+  const checked=[...popHTML.matchAll(/<button class="rm-item on[^>]*>[\s\S]*?<span class="rm-grow">([^<]*)</g)].map(m=>m[1]);
+  ck('...and it alone carries the check — not the table under it', checked.join(',')==='שלי בלבד', checked.join(','));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);
