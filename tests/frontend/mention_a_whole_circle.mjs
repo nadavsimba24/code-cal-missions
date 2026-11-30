@@ -52,6 +52,14 @@ const names = c => c._mention.matches.map(u=>u.name);
      c._floated);
   ck('...and no guests circle on a board without a guest',
      !names(c).includes('כל האורחים בלוח הזה'));
+  // pinned at the foot of the menu, so a board of thirty people does not push
+  // them below the fold — where on QA they looked as if they did not exist
+  const pinned = c._floated.split('class="mention-teams"')[1] || '';
+  ck('the circles are held in a section pinned to the foot of the list',
+     pinned.includes('כל מי שבלוח הזה') && pinned.includes('כל מי שמשויך לפריט הזה')
+     && !pinned.includes('דנה לוי'), c._floated);
+  ck('...and the row Enter takes is still a person, never a circle',
+     /mention-opt active[^>]*>[\s\S]*?דנה לוי/.test(c._floated.split('mention-teams')[0]), c._floated);
 }
 
 {

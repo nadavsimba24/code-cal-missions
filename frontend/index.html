@@ -2926,6 +2926,7 @@ tr.chat-open>td{background:var(--primary-soft)!important}
 .chat-float .av{width:24px;height:24px;font-size:10px}
 /* the tag menu's two headings ("אנשים", "צוותים") and a circle's own badge */
 .chat-float .mention-head{font-size:11.5px;font-weight:700;color:var(--text-light);padding:7px 8px 3px}
+.chat-float .mention-teams{position:sticky;bottom:-7px;background:var(--surface);border-top:1px solid var(--border);margin:0 -7px -7px;padding:0 7px 7px;display:flex;flex-direction:column;gap:5px}
 .chat-float .mention-team-av{background:var(--text-strong);color:#fff;display:inline-flex;align-items:center;justify-content:center}
 .emoji-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:2px}
 .emoji-grid button{font-size:18px;padding:5px;width:auto}
@@ -30369,7 +30370,15 @@ const Chat = {
     const head=t=>`<div class="mention-head">${t}</div>`;
     const html=matches.length
       ? (hasTeam&&hasPerson?head('אנשים'):'')
-        + matches.map((u,i)=>(u.team&&(i===0||!matches[i-1].team)?head('צוותים'):'')+opt(u,i)).join('')
+        + matches.map((u,i)=>u.team?'':opt(u,i)).join('')
+        /* The circles are held in view at the foot of the list. The menu
+           shows six rows or so, and on a board of thirty people they were
+           drawn past the bottom of it: on QA the option looked as if it did
+           not exist. Pinned, not moved to the top — the first row is the one
+           Enter takes, and a stray Enter after "@" must tag one person, not
+           tell the whole board. */
+        + (hasTeam?`<div class="mention-teams">${head('צוותים')}${
+            matches.map((u,i)=>u.team?opt(u,i):'').join('')}</div>`:'')
       : `<div style="padding:9px;color:var(--text-light);font-size:12.5px">${
           this._mention.allTaken ? (this._mention.takenCount>1
               ? 'כולם כבר מתויגים בהודעה הזאת' : 'כבר מתויג/ת בהודעה הזאת')
