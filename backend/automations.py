@@ -2062,6 +2062,13 @@ RECIPES = [
      "fields": [_f("a_person", "recipient", "נמען")]},
     {"id": "due_set_status", "trigger": "due_date_arrives", "action": "set_status",
      "fields": [_f("a_status", "status", "סטטוס")]},
+    # "כאשר מגיע תאריך X העבר את הפריט לקבוצה Y" — a board that sorts its work
+    # by stage in groups ("לטיפול השבוע", "באיחור") moves an item on the day,
+    # and the date-arrives trigger offered nothing that does that. The date
+    # column is the trigger's own blank (t_date_col, DATE_COL_TEXT), so X may
+    # be any date column on the board, not only תאריך היעד.
+    {"id": "due_move_group", "trigger": "due_date_arrives", "action": "move_to_group",
+     "fields": [_f("a_group", "group", "קבוצה")]},
 
     # ── links between boards ──
     # linking on creation, and creating-then-linking, which is the same recipe
