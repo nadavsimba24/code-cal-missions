@@ -25,9 +25,11 @@ SRC = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
 
 
 def test_one_function_closes_it_so_the_two_callers_cannot_drift():
-    assert "function closeItemPanel()" in SRC
-    m = re.search(r"function closeItemPanel\(\)\{(.*?)\n\}", SRC, re.S)
-    assert m and "Chat.close()" in m.group(1)
+    """`leaving` says another screen is about to be pushed, so the close must
+    not write the address (Back would otherwise find the same board twice)."""
+    assert "function closeItemPanel(leaving)" in SRC
+    m = re.search(r"function closeItemPanel\(leaving\)\{(.*?)\n\}", SRC, re.S)
+    assert m and "Chat.close(leaving?{keepAddress:true}:undefined)" in m.group(1)
     assert "Chat.taskId!=null" in m.group(1), \
         "it closes a panel that is not open, rewriting the URL for nothing"
 
@@ -36,9 +38,11 @@ def test_changing_board_closes_it_and_reopening_the_same_one_does_not():
     body = re.search(r"async function openBoard\(id\)\{(.*?)\n\}", SRC, re.S)
     assert body, "openBoard moved"
     body = body.group(1)
-    assert "st.board.id!==id){ closeItemPanel()" in body, \
+    assert "st.board.id!==id){ closeItemPanel(true)" in body, \
         "the panel closes on every openBoard, draft and all, even for the board already open"
-    assert body.index("closeItemPanel()") < body.index("paintBoard(id)"), \
+    assert body.count("closeItemPanel(") == 1, \
+        "a second call in openBoard closes the panel even when the board did not change"
+    assert body.index("closeItemPanel(true)") < body.index("paintBoard(id)"), \
         "the old item's panel is still up while the new board is painted"
 
 
@@ -46,6 +50,9 @@ def test_changing_workspace_closes_it_too():
     sel = re.search(r"  select\(id\)\{(.*?)\},", SRC, re.S)
     assert sel, "Env.select moved"
     assert "closeItemPanel()" in sel.group(1)
+    # the board stays on screen after a workspace switch, so this close must
+    # take the item out of the address — not the leaving kind that keeps it
+    assert "closeItemPanel(true)" not in sel.group(1)
 
 
 def test_the_panel_really_closes_on_both():

@@ -138,7 +138,8 @@ ck('an unchanged board keeps the copy she is looking at, not the one just fetche
 ck('a board that is gone, or no longer hers, is forgotten rather than shown',
    /catch\(e\)\{ dropCachedBoard\(id\); return; \}/.test(src));
 ck('a switch that happens mid-check does not redraw the board she moved to',
-   /if\(st\.board&&st\.board\.id!==id\)return;/.test(src));
+   // …and a move to a standalone dashboard (st.board null) counts as moving on
+   /if\(!st\.board\|\|st\.board\.id!==id\)return;/.test(src));
 ck('both paths put the board on screen through the same function',
    (src.match(/paintBoard\(id\);/g) || []).length >= 2);
 

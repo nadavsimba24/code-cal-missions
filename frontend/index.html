@@ -462,6 +462,10 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
    the air — the title is a line rather than a banner, and every row is padded
    for a header bar instead of a page heading. */
 #boardhead{background:var(--surface);padding:9px 22px 0;border-bottom:1px solid var(--border)}
+/* A standalone dashboard is not on a board: the board's name, members, tabs and
+   toolbar above it belonged to whatever board was open before, and read as if
+   the dashboard were that board's. Its own header is inside #view. */
+body.dash-standalone #boardhead,body.dash-standalone #toolbar{display:none}
 #boardhead .bh-top{display:flex;align-items:center;gap:10px;margin-bottom:3px;min-height:30px}
 #boardhead h1{font-size:17px;font-weight:800;display:flex;align-items:center;gap:8px;min-width:0}
 #boardhead .bh-desc{color:var(--text-muted);font-size:13px;font-weight:400}
@@ -3897,7 +3901,7 @@ span.dash-w-f{cursor:default}
 <div class="chat-overlay" id="chat-overlay"></div>
 <div id="chat-panel">
   <div class="chat-head">
-    <button class="icon-btn" onclick="Chat.close()" title="סגור"><i class="fa-solid fa-xmark"></i></button>
+    <button class="icon-btn" onclick="Chat.close({byHand:true})" title="סגור"><i class="fa-solid fa-xmark"></i></button>
     <div style="flex:1;min-width:0">
       <div class="chat-title" id="chat-title">שיחה</div>
       <div class="chat-sub" id="chat-sub"></div>
@@ -4167,18 +4171,89 @@ const st = {boards:[], board:null, view:'table', users:[], filters:{q:'',people:
    #/board/{id}/view/{id}          — …read through a saved view
    #/board/{id}/item/{id}          — …with an item (chat) open
    #/board/{id}/view/{id}/item/{id} — both; they are independent of each other
+   #/dash/{id}                     — a standalone dashboard, no board under it
 
    The view is in the address because a filtered board is a thing people send
    each other: "look at this" is a link, and without the view in it the link
    opens the board unfiltered and the sentence beside it stops making sense.
 
-   Uses replaceState so the address bar reflects state & links are shareable,
-   without polluting history; a hashchange listener handles manual/back nav. */
+   Every change of screen is an entry in the browser's history, because Back
+   is the one way out of a screen that everybody already knows. This used to
+   be replaceState throughout — "the address reflects the state without
+   polluting history" — and the history it did not pollute was the only one
+   there was: the app wrote a single entry in its whole life, so Back from the
+   third board of the morning did not go to the second one, it left the app,
+   to the sign-in page or to whatever the tab had shown before. A standalone
+   dashboard did not write the address at all, so the bar went on naming the
+   board that had been open before it, and a refresh threw the dashboard away.
+
+   So `set` pushes, with three exceptions — each one an entry that Back would
+   land on and find nothing different:
+     * the address already says this (a revalidate, a repaint of the same
+       screen): nothing is written at all;
+     * the address is not a route yet ('', '#', '#/'): the first screen after
+       entry replaces the bare one, or Back from it would land on an empty
+       address and the entry would reopen the very same board;
+     * the caller asks for {replace:true} — a close done by code rather than
+       by hand — or the router is itself putting a screen back (`_applying`).
+   The popstate listener at the bottom answers Back, Forward and an address
+   edited by hand, through `apply` (why popstate and not hashchange is there). */
 const Router={
+  /* Raised while the router itself is putting a screen back — answering
+     Back/Forward in `apply`, or the link in the address at entry. Every write
+     in that time is a replace: the address is already where the screen is
+     going, and the steps on the way (paintBoard writing the bare board before
+     the view is applied over it, then the view, then the item) must not each
+     become an entry that Back walks through. It spans awaits, so a click in
+     that moment replaces too — the lesser evil of the two. */
+  _applying:0,
+  /* Which page load marked an item's entry. history.state outlives a
+     reload: after one, the entry Chat.open pushed is still {ccItem:9}, and ×
+     trusting that marker called history.back() onto an entry the PREVIOUS
+     document created — which can reload the whole app, or land on a screen
+     this page never drew. The marker is only believed when it carries this
+     load's token; one from an earlier load is an unmarked entry. */
+  boot:Math.random().toString(36).slice(2)+Date.now().toString(36),
+  /* The state of the entry Back/Forward landed on, held for as long as the
+     router is putting that screen back. Reopening it writes over it more
+     than once — paintBoard writes the bare board, then the item is written
+     again — and the bare board does not name the item, so its write drops
+     the marker; without this copy the item's write had nothing left to
+     keep, the entry lost its marker for good, and × after Back pushed a new
+     entry instead of stepping back. See _write. */
+  _held:undefined,
+  /* Which apply is the current one. Two quick Backs start two applies, and
+     the first is still awaiting — the board, its views, the item — when the
+     second begins. Nothing used to tell the first it had been overtaken: it
+     woke up and finished painting the screen Back had already left, under
+     the second one's _applying, so its writes were replaces onto the SECOND
+     entry. Back twice from #/board/5 over #/board/3/item/9 over #/board/3
+     opened item 9 after all, wrote #/board/3/item/9 onto the bare board's
+     entry and copied the item's marker with it — and × then stepped back out
+     of the app. A view was put on the wrong board the same way, and a board
+     fetched for the overtaken apply was painted over the one that won.
+     Each apply takes a number; the one holding the newest is the only one
+     allowed to go on after an await (`stale()` in apply, handed down to
+     openDeepLink). openBoard and Dash.open read the number themselves, at
+     their start and again once their fetch is back, because they are also
+     opened by a click — and a Back pressed while a clicked board is still
+     on its way overtakes that board just the same. */
+  _gen:0,
+  /* _held is taken on EVERY entry, not only on the first: the newest apply
+     is the one whose entry the writes land on, and an overtaken one stops
+     before writing anything (see _gen). Taking it only when _applying went
+     0→1 left the first apply's marker in force for the second one's entry. */
+  async quietly(fn){
+    this._applying++; this._held=history.state;
+    try{ return await fn(); }
+    finally{ if(!--this._applying) this._held=undefined; }
+  },
+  isRoute(h){ return /^#\/(board|dash)\/\d+/.test(h||''); },
   parse(){
     const h=location.hash||'';
+    const d=h.match(/^#\/dash\/(\d+)/);
     const m=h.match(/board\/(\d+)/);
-    if(!m)return {boardId:null,viewId:null,itemId:null,autos:false,autoId:null};
+    if(!m)return {boardId:null,viewId:null,itemId:null,autos:false,autoId:null,dashId:d?+d[1]:null};
     const v=h.match(/\/view\/(\d+)/), i=h.match(/\/item\/(\d+)/);
     /* #/board/{b}/automations/{a} — where the mail about a new rule lands.
        The rule's id is optional: the mail is written before anybody has
@@ -4188,30 +4263,97 @@ const Router={
        would be the app deciding for you what you are looking at. */
     const a=h.match(/\/automations(?:\/(\d+))?/);
     return {boardId:+m[1], viewId:v?+v[1]:null, itemId:i?+i[1]:null,
-            autos:!!a, autoId:(a&&a[1])?+a[1]:null};
+            autos:!!a, autoId:(a&&a[1])?+a[1]:null, dashId:null};
   },
-  /* `viewId` defaults to the view actually open. Every existing caller passes
-     two arguments — paintBoard, Chat.open, Chat.close — and none of them is
-     about the view; without the default, opening an item would drop the view
-     out of the address and the link would stop being the one that was
-     shared. */
-  set(boardId,itemId,viewId){
+  /* `viewId` defaults to the view actually open. paintBoard, Chat.open and
+     Chat.close are not about the view — they pass nothing, or `undefined`
+     when they need `opts` — and without the default, opening an item would
+     drop the view out of the address and the link would stop being the one
+     that was shared.
+     opts.replace — write over the current entry instead of adding one.
+     opts.state   — the history state of the entry (Chat.open marks its own). */
+  set(boardId,itemId,viewId,opts){
     if(viewId===undefined) viewId=(typeof Views!=='undefined')?Views.active:null;
     const h=boardId
       ? '#/board/'+boardId+(viewId?('/view/'+viewId):'')+(itemId?('/item/'+itemId):'')
       : '#/';
-    if(location.hash!==h){ try{history.replaceState(null,'',h);}catch(e){location.hash=h;} }
+    this._write(h,opts);
+  },
+  setDash(id,opts){ this._write(id?'#/dash/'+id:'#/',opts); },
+  _write(h,opts){
+    opts=opts||{};
+    if(location.hash===h) return;
+    const replace=!!opts.replace || this._applying>0 || !this.isRoute(location.hash);
+    /* Which state the entry carries. The only state there is, is Chat.open's
+       marker {ccItem, load}: "this entry is the item, pushed over the screen
+       before it". One rule keeps it true — an entry is marked for an item
+       exactly while its address names that item.
+         * a push carries what the caller gave, or nothing;
+         * a replace the caller asked for AND gave a state for (Chat.open
+           moving the marker from one item to the next) carries that state;
+         * any other replace — a correction of the address, the router
+           putting a screen back, a write over the bare first address — never
+           mints a marker (the entry is not the caller's to mark, and a
+           marker in the wrong place is a × that steps Back out of the app),
+           but KEEPS the one already there if the new address still names
+           its item, and drops it if it does not.
+       Every replace used to write null, and that wiped a good marker: Back
+       onto an item's entry reopened its board, paintBoard's replace erased
+       the marker, and × then pushed the bare board — killing Forward — so the
+       next Back reopened the item she had just closed. Keeping it blindly
+       would be as wrong the other way: Chat.close and a workspace switch
+       replace the item OUT of the address, and a {ccItem} left on an entry
+       that no longer names it makes a later × on that entry step back. */
+    const state=!replace ? (opts.state||null)
+      : (opts.replace && opts.state!==undefined) ? opts.state
+      : this._kept(h);
+    try{ if(replace) history.replaceState(state,'',h); else history.pushState(state,'',h); }
+    catch(e){ location.hash=h; }
+  },
+  /* The marker a replace to `h` may keep — see _write. While the router is
+     putting a screen back it is the one the landed-on entry had (_held), not
+     whatever the intermediate writes have left in history.state. */
+  _kept(h){
+    const s=(this._applying>0 && this._held!==undefined) ? this._held : history.state;
+    const m=/\/item\/(\d+)$/.exec(h);
+    return (s && s.ccItem!=null && m && +m[1]===s.ccItem) ? s : null;
+  },
+  /* The view the screen is showing, as the address would name it. A form
+     sets Views.active to null and opens over the board, so asking Views
+     alone said "no view" while the form editor filled the screen. */
+  _shownView(){
+    if(typeof FormEditor!=='undefined' && FormEditor.isOpen()) return FormEditor.viewId;
+    return (typeof Views!=='undefined') ? Views.active : null;
   },
   async apply(){   // react to manual URL edits / back-forward
+    /* Taken first, before any early return below: an apply that finds its
+       screen already up still overtakes one that is on its way somewhere
+       else, or the overtaken one would carry on and draw over it. */
+    const gen=++this._gen, stale=()=>gen!==this._gen;
     const r=this.parse();
+    /* Back onto a standalone dashboard. The item panel goes first: it belongs
+       to the board it was opened on, and there is no board under a dashboard. */
+    if(r.dashId){
+      if(st.view==='dash' && st.dashId===r.dashId && !st.board) return;
+      await this.quietly(async()=>{ closeItemPanel(true); await Dash.open(r.dashId); });
+      return;
+    }
     if(!r.boardId) return;
+    /* Coming back from a standalone dashboard to the board before it falls
+       through to openDeepLink too: Dash.open let go of st.board, so there is
+       no board on screen for this test to find, and openDeepLink opens it. */
+    /* "The same screen" counts the form editor as a view. It sets
+       Views.active to null, so Back from a form (#/board/3/view/F) to the
+       bare board matched here — null against null, same board — and
+       returned with the editor still open over it. Asked last so a board
+       change never needs to know about forms. */
     if(!r.autos && r.itemId===null
-       && r.viewId===(typeof Views!=='undefined'?Views.active:null)
-       && st.board && st.board.id===r.boardId){
+       && st.board && st.board.id===r.boardId
+       && r.viewId===this._shownView()){
       if(Chat.taskId) Chat.close();
       return;
     }
-    await openDeepLink(r.boardId, r.itemId, r.viewId, r);
+    await this.quietly(()=>openDeepLink(r.boardId, r.itemId, r.viewId, Object.assign({stale}, r)));
   }
 };
 
@@ -4230,7 +4372,13 @@ const Router={
      * the item is gone. Silence reads exactly like the first two.
 
    So: say it is not yours, or go and look again, or say it is not there. */
+/* opts.stale — Router.apply's "has a newer Back overtaken me?" (see
+   Router._gen). Asked after every await below, and a yes stops here without
+   painting or writing anything more: the screen and the address now belong
+   to the newer apply. The entry at boot passes the parsed address alone,
+   and with no `stale` nothing is ever overtaken. */
 async function openDeepLink(boardId, itemId, viewId, opts){
+  const stale=(opts&&opts.stale)||(()=>false);
   if(!(st.boards||[]).some(b=>b.id===boardId)){
     document.getElementById('view').innerHTML=accessDeniedHTML(
       'הקישור מוביל ללוח שאינו פתוח לך. ייתכן שלא הוזמנת אליו, או שההרשאה שונתה מאז שנשלחה ההודעה. אם לדעתך זו טעות — פנה למנהל הלוח.');
@@ -4239,6 +4387,7 @@ async function openDeepLink(boardId, itemId, viewId, opts){
   if(!st.board || st.board.id!==boardId){
     followBoardEnv(boardId);
     await openBoard(boardId);
+    if(stale()) return;
   }
   if(!st.board || st.board.id!==boardId) return;    // the board itself refused
   /* A link to a saved view: the board has to be read through it before
@@ -4247,8 +4396,22 @@ async function openDeepLink(boardId, itemId, viewId, opts){
      that is not in the answer is somebody's private one, or one since
      deleted; the board opens unfiltered and says so, rather than opening
      unfiltered in silence and looking like the link worked. */
-  if(viewId!=null && Views.active!==viewId){
+  /* …and an address that names NO view, while one is on screen, is the board
+     without it. Only the case above used to be handled, so Back from a
+     saved view (#/board/3/view/7 → #/board/3) changed the address and
+     nothing else: the view's filters stayed, Views.active stayed 7, and the
+     next write anywhere put /view/7 straight back into the address. The
+     same for a form, which Back left open over the board. Views.leave
+     closes either; it runs inside Router.quietly here, so its own address
+     write is a replace — and a no-op, the address already being the board. */
+  const formOpen=(typeof FormEditor!=='undefined' && FormEditor.isOpen());
+  if(viewId==null && (formOpen || (typeof Views!=='undefined' && Views.active!=null)))
+    Views.leave();
+  /* A form already open on that very view is the screen asked for — opening
+     it again would throw away its unsaved edits and reload it. */
+  if(viewId!=null && Views.active!==viewId && !(formOpen && FormEditor.viewId===viewId)){
     await Views.load(boardId);
+    if(stale()) return;
     const v=(Views.items||[]).find(x=>x.id===viewId);
     if(v) Views.apply(v);
     else toast('התצוגה אינה זמינה לך — ייתכן שהיא אישית או שנמחקה. הלוח נפתח ללא סינון.');
@@ -4259,6 +4422,7 @@ async function openDeepLink(boardId, itemId, viewId, opts){
   if(opts&&opts.autos){
     if(Chat.taskId) Chat.close();
     await Automations.open();
+    if(stale()) return;
     Automations.highlight(opts.autoId);
     return;
   }
@@ -4271,11 +4435,27 @@ async function openDeepLink(boardId, itemId, viewId, opts){
      page is not awaited, so the same empty list was searched again — the
      notification bug, reached from a link. See taskForJump. */
   const t=await taskForJump(itemId);
-  if(t && !findAnyTask(itemId) && filterMode()!=='server'){ await refreshBoardItems(); renderView(); }
+  if(stale()) return;
+  if(t && !findAnyTask(itemId) && filterMode()!=='server'){
+    await refreshBoardItems();
+    if(stale()) return;
+    renderView();
+  }
   if(t) Chat.open(itemId,{center:true,task:t});
   else toast('הרשומה לא נמצאה בלוח — ייתכן שהיא נמחקה או הועברה');
 }
-window.addEventListener('hashchange',()=>{ try{Router.apply();}catch(e){} });
+/* popstate, not hashchange. Every step through history fires popstate; a
+   step between two entries with the SAME address fires no hashchange at all.
+   That happens here: while Back to an item is being answered, paintBoard
+   corrects the entry to the bare board, and the entry before it is the bare
+   board too. A second quick Back between those two was silent, so the first
+   answer was never marked overtaken (Router._gen), went on to open the item,
+   and wrote it with its history marker over the bare board's entry — after
+   which × stepped back out of the app. popstate also fires when the address
+   bar's hash is edited by hand, so nothing hashchange answered is lost; the
+   two are not both listened to, because one navigation would then be
+   answered twice and the second answer would overtake the first. */
+window.addEventListener('popstate',()=>{ try{Router.apply();}catch(e){} });
 
 /* ===== drag diagnostics =====
    One line per drag, as early as a drag can be seen: on the window, before any
@@ -4495,9 +4675,19 @@ function followBoardEnv(boardId){
    One function because two places need it and they must not drift: changing
    board, and changing workspace. Chat.close saves the draft first and clears
    the item from the URL, so nothing typed is lost and the address matches
-   what is on screen. A no-op when nothing is open. */
-function closeItemPanel(){
-  try{ if(typeof Chat!=='undefined' && Chat.taskId!=null) Chat.close(); }catch(e){}
+   what is on screen. A no-op when nothing is open.
+
+   `leaving` — the panel is closing because another screen (a board, a
+   dashboard) is about to be pushed in its place. The address is then left
+   alone: the item's own history entry stays what it was, and the next screen
+   is pushed after it. Rewriting it to the bare board first left two entries
+   for that board in a row, so Back from the new board landed on the old one
+   and the next Back seemed to do nothing. Left alone, Back lands where the
+   person actually was — on the board, with the item open. A workspace switch
+   does not pass it: the board stays on screen there, so the address must stop
+   naming the item now. */
+function closeItemPanel(leaving){
+  try{ if(typeof Chat!=='undefined' && Chat.taskId!=null) Chat.close(leaving?{keepAddress:true}:undefined); }catch(e){}
 }
 function rememberEnv(){
   try{
@@ -4578,10 +4768,38 @@ async function enterApp(){
      when the link leads where we already are, which on an ordinary refresh —
      the URL and the remembered workspace agreeing — is every time. */
   const r=Router.parse();
+  /* A refresh on a standalone dashboard stays on it — it used to land on the
+     board the address still named from before, because a dashboard never
+     wrote the address. Checked against the dashboards this person was given,
+     the way a board link is checked against st.boards, and its workspace is
+     followed for the same reason followBoardEnv follows a board's: the
+     sidebar has to be the one the dashboard lives in. Settled before the one
+     paint of the sidebar below, like the board's. */
+  const dash=r.dashId?(st.dashboards||[]).find(x=>x.id===r.dashId):null;
+  const dashEnv=dash&&(Env.items||[]).find(e=>e.id===dash.environment_id);
+  if(dashEnv && (!st.env || st.env.id!==dashEnv.id)){ st.env=dashEnv; Env.render(); rememberEnv(); }
   if(r.boardId && (st.boards||[]).some(b=>b.id===r.boardId)) followBoardEnv(r.boardId);
   renderSidebar();
+  if(r.dashId){
+    if(dash){
+      Router._applying++;          // see the deep link below for why not quietly()
+      try{ await Dash.open(r.dashId); } finally{ Router._applying--; }
+    }
+    else document.getElementById('view').innerHTML=accessDeniedHTML(
+      'הקישור מוביל לדשבורד שאינו פתוח לך. ייתכן שלא הוזמנת אליו, שההרשאה שונתה או שהוא נמחק. אם לדעתך זו טעות — פנה למנהל הדשבורד.');
+    Notif.start();
+    setTimeout(showAgentHint,3500);
+    return;
+  }
   if(r.boardId){
-    await openDeepLink(r.boardId, r.itemId, r.viewId, r);
+    /* Quietly: the board, its view and its item are one place, not three
+       entries that Back would walk through on the way out. The flag is raised
+       by hand rather than through Router.quietly because this function is
+       also run against a Router that only knows parse and set (the entry
+       harnesses), and an increment is all quietly() does. */
+    Router._applying++;
+    try{ await openDeepLink(r.boardId, r.itemId, r.viewId, r); }
+    finally{ Router._applying--; }
     Notif.start();
     setTimeout(showAgentHint,3500);
     return;
@@ -5269,7 +5487,7 @@ async function openBoard(id){
      Closed where the board changes and nowhere else: reopening the same board
      — a revalidate, a deep link that lands on the board already open — must
      leave an open conversation exactly as it is. */
-  if(st.board && st.board.id!==id){ closeItemPanel(); stashPaged(st.board.id); Paged.reset(); }
+  if(st.board && st.board.id!==id){ closeItemPanel(true); stashPaged(st.board.id); Paged.reset(); }
   if(typeof Dash!=='undefined' && Dash.onBoard()) Dash.reset();
   if(!st.board || st.board.id!==id){ st.view='table'; st.openSubs.clear(); st.selected.clear(); st.collapsedGroups.clear(); st.colSort=null; st.subSort=null; }
   st.filters={q:'',people:[],status:'',priority:'',sort:'',links:{col:'',mode:'',item:0},adv:null,advIds:null};
@@ -5303,12 +5521,37 @@ async function openBoard(id){
     whenIdle(()=>revalidateBoard(id,_t0));     // the board is up; now go and check it
     return;
   }
+  /* Overtaken while the board was on its way — Back or Forward pressed
+     (Router._gen moved on) — this board is no longer the screen asked for
+     and must not be painted: it used to land over the board the newer Back
+     had already put up, and wrote its own address onto that Back's entry.
+     The fetched board is still cached, so it costs nothing next time. */
+  const gen=Router._gen, overtaken=()=>Router._gen!==gen;
+  const leaveIt=()=>{
+    /* The spinner above has already replaced the board that WAS on screen.
+       When the newer Back kept that board — it was already the one its
+       address names, so it drew nothing — the spinner is still all there is
+       and the board has to be drawn again. Anything else on screen is the
+       newer screen's own paint and is left alone. */
+    const v=document.getElementById('view');
+    if(st.board && Router.parse().boardId===st.board.id && v && v.querySelector(':scope > .spin'))
+      paintBoard(st.board.id);
+  };
   _boardFetches++;
-  try{ st.board = await api('/api/boards/'+id+(meId()?'?user_id='+meId():'')); _tFetch=performance.now()-_t0; }
-  catch(e){ document.getElementById('view').innerHTML=accessDeniedHTML('אין לך גישה ללוח הזה. ייתכן שלא הוזמנת אליו, או שההרשאה שונתה. אם לדעתך זו טעות — פנה למנהל המערכת.'); return; }
+  let fetched;
+  try{ fetched = await api('/api/boards/'+id+(meId()?'?user_id='+meId():'')); _tFetch=performance.now()-_t0; }
+  catch(e){
+    if(overtaken()){ leaveIt(); return; }
+    document.getElementById('view').innerHTML=accessDeniedHTML('אין לך גישה ללוח הזה. ייתכן שלא הוזמנת אליו, או שההרשאה שונתה. אם לדעתך זו טעות — פנה למנהל המערכת.'); return; }
   finally{ _boardFetches--; }
-  cacheBoard(st.board);
+  if(overtaken()){ cacheBoard(fetched); leaveIt(); return; }
+  cacheBoard(fetched);
   await usersReady;
+  /* st.board is taken only now, once nothing is left to wait for: taken
+     before the wait, an overtaken fetch had already swapped the board under
+     a newer screen that never asked for it. */
+  if(overtaken()){ leaveIt(); return; }
+  st.board=fetched;
   const _r0=performance.now();
   paintBoard(id);
   _tRender=performance.now()-_r0;
@@ -5330,6 +5573,7 @@ function whenIdle(fn,ms){
    the fetched path must not be able to drift apart. */
 function paintBoard(id){
   try{ localStorage.setItem('cc_board', id); }catch(e){}   // remember the open board across refreshes
+  document.body.classList.remove('dash-standalone');      // the board's own chrome is back (Dash.open)
   /* A paged board's rows come back with it from memory, before the render
      that would otherwise ask for them (ensurePagedRows) — and are checked
      against the server once the board is up. See _pagedCache. */
@@ -5345,7 +5589,18 @@ function paintBoard(id){
   // moment later is better than a board that waits for one
   Views.load(id);
   Paged.bind();          // infinite scroll, bound once to #view
-  Router.set(id,null);   // reflect the open board in the URL
+  /* Reflect the open board in the URL. A repaint of the board the address
+     already names — the same board clicked again, an item's address being
+     shortened under it — is the same screen and replaces; another board is
+     a new one and pushes. */
+  /* The open item stays in the address when it is the same board: clicking
+     the board already open, with an item open over it, used to replace the
+     item's entry with the bare board while the panel stayed open — two
+     identical entries in a row, an address that no longer said what was on
+     screen, and a marker on an entry that did not name its item. A
+     different board never has one open here: openBoard closed it first. */
+  const same=Router.parse().boardId===id;
+  Router.set(id,(same&&typeof Chat!=='undefined')?Chat.taskId:null,undefined,{replace:same});
   /* "נצפה לאחרונה" counts a person opening the board, not the app refetching
      it — so it is recorded here and nowhere else. A receipt: nobody is waiting
      for it, it must never be why a board does not open, and (see whenIdle) it
@@ -5362,7 +5617,11 @@ async function revalidateBoard(id,_t0){
   try{ fresh=await api('/api/boards/'+id+(meId()?'?user_id='+meId():'')); }
   catch(e){ dropCachedBoard(id); return; }      // gone, or no longer hers to see
   const wait=performance.now()-t;
-  if(st.board&&st.board.id!==id)return;         // she has moved on; the cache is updated below
+  /* She has moved on — to another board, or to a standalone dashboard, where
+     st.board is null. The old test let that answer put the board back in
+     st.board under the dashboard, and Back onto the dashboard then reopened
+     it because Router.apply saw a board where there should be none. */
+  if(!st.board||st.board.id!==id)return;
   const changed=boardStamp(fresh)!==boardStamp(st.board);
   /* What is remembered is what is ON SCREEN. Where the two agree it is the
      copy on screen that is kept, because that is the one carrying whatever has
@@ -6614,9 +6873,17 @@ const Views = {
   async load(boardId){
     this.items=[]; this.active=null;
     if(!boardId)return;
+    let got=[];
     try{ const d=await api('/api/boards/'+boardId+'/views'+(meId()?'?user_id='+meId():''));
-         this.items=d.views||[]; }
-    catch(e){ this.items=[]; }
+         got=d.views||[]; }
+    catch(e){ got=[]; }
+    /* The board may have changed while its views were on their way — a Back
+       pressed twice, the second landing on another board. The answer is the
+       old board's strip and is dropped; the board now open asked for its
+       own, and an older answer arriving last used to put board 3's tabs on
+       board 2. */
+    if(st.board && st.board.id!==boardId) return;
+    this.items=got;
     renderTabs();
   },
   /* The cut, as it is right now. The base view travels with the filters
@@ -6662,7 +6929,11 @@ const Views = {
       return;
     }
     if(typeof Dash!=='undefined' && Dash.onBoard()) Dash.leave();
-    if(FormEditor.isOpen()) FormEditor.close();
+    /* handover: this view writes the address itself a few lines down, so the
+       editor must not write the bare board on its way out — that was an
+       entry of its own between the form and the view (see FormEditor.leave). */
+    const handedOver=FormEditor.isOpen();
+    if(handedOver) FormEditor.close(null,{handover:true});
     const c=v.filters||{};
     /* A view outlives the columns it was built on. Rules whose column is
        gone come out of the tree before anything is filtered — see advPrune
@@ -6674,6 +6945,10 @@ const Views = {
       // the stricter policy: no inference at all, not even from what the
       // view is called
       toast('התצוגה מסננת לפי עמודה שאינך מורשה לראות');
+      /* The view is refused after the form was told to leave without
+         writing; the bare board it is leaving to is written here instead,
+         which is what the editor would have written itself. */
+      if(handedOver) Router.set(st.board&&st.board.id, Chat.taskId, null);
       return;
     }
     if(pruned.removed.length)
@@ -21894,9 +22169,17 @@ async function refreshBoardItems(itemId){
      the server's answer to a query, and asking that query again from the top
      is how they are pulled down fresh. */
   if(filterMode()==='server'){ Paged.load(true); return; }
+  /* The rows go onto the board they were fetched for. A Back pressed during
+     the fetch can put another board in st.board, and writing the answer onto
+     whatever st.board is by then gave that board the first one's items. */
+  const b=st.board;
   try{
-    const fresh=await api('/api/boards/'+st.board.id+(meId()?'?user_id='+meId():''));
-    st.board.tasks=fresh.tasks;
+    const fresh=await api('/api/boards/'+b.id+(meId()?'?user_id='+meId():''));
+    /* …but by id, not by object: revalidateBoard can swap st.board for a
+       fresher copy of the SAME board while this was in flight, and the rows
+       written onto the discarded object never reached the screen. */
+    const target=(st.board && st.board.id===b.id) ? st.board : b;
+    target.tasks=fresh.tasks;
   }catch(e){}
 }
 // remove a task from local board state (top-level item or subtask) without a
@@ -25793,11 +26076,34 @@ const Dash = {
 
   /* ---- opening ---- */
   async open(id){
+    /* The item panel belongs to the board it was opened on, and there is no
+       board under a standalone dashboard. Closed without touching the
+       address — the dashboard is pushed right after it, and Back should land
+       on the item that was open, not on its board twice (closeItemPanel). */
+    closeItemPanel(true);
     this.reset(); this.clearReturn();
     st.view='dash'; st.dashId=id;
     st.board=null;
-    try{ this.d=await api('/api/dashboards/'+id); }
-    catch(e){ this.d=null; this.err=e; }
+    /* The screen says where it is before the dashboard arrives. Without this
+       the sidebar kept the previous board lit and the dashboard unlit, and the
+       board's header — its name, its members, its tabs and toolbar — stayed
+       above the dashboard as if it belonged to that board. paintBoard takes
+       the class off again. */
+    document.body.classList.add('dash-standalone');
+    renderSidebar();
+    if(typeof closeSidebarMobile==='function') closeSidebarMobile();
+    /* Written before the fetch: a dashboard that fails to load is still the
+       place she went to, and a refresh there should try it again. */
+    Router.setDash(id);
+    /* A Back or Forward pressed while the dashboard is on its way has asked
+       for another screen (see Router._gen), and that one is drawing itself:
+       this answer must not be painted over it. */
+    const gen=Router._gen;
+    let d=null, err=null;
+    try{ d=await api('/api/dashboards/'+id); }
+    catch(e){ err=e; }
+    if(Router._gen!==gen) return;
+    this.d=d; this.err=err;
     renderView();
     if(this.d) this.computeAll();
   },
@@ -26566,6 +26872,10 @@ const Dash = {
      people to look for it ("כפתור החזרה בראש הלוח") is now literally true. */
   showReturn(){
     if(document.getElementById('dash-back'))return;
+    /* The way back sits in the board's header, which a standalone dashboard
+       hides. A board that refused to open never runs paintBoard to show it
+       again, and the button would be put somewhere nobody can see. */
+    if(document.body&&document.body.classList) document.body.classList.remove('dash-standalone');
     const host=document.querySelector('#boardhead .bh-top');
     if(!host)return;
     const b=document.createElement('button');
@@ -28717,7 +29027,12 @@ const FormEditor={
 
   async open(formId, viewId){
     if(!st.board) return;
-    if(typeof Chat!=='undefined' && Chat.taskId) Chat.close();
+    /* The panel closes without touching the address, as openBoard and
+       Dash.open close it: the form is pushed right after. A plain close
+       replaced the item's entry with the bare board and the form was then
+       pushed on top — two identical entries for the board in a row, and Back
+       from the form landed on the board instead of on the item. */
+    if(typeof Chat!=='undefined' && Chat.taskId) Chat.close({keepAddress:true});
     this.id=formId; this.viewId=viewId||null;
     this.form=null; this.error=null; this.loading=true;
     this.sel=null; this.preview=false; this.pub=null;
@@ -28758,25 +29073,58 @@ const FormEditor={
      לשמור" then left you on the form's tab rather than on the one you
      pressed. The callback travels to leave(), which is the one place that
      knows the editor is closed. */
-  async close(onLeft){
+  /* opts.handover — the caller is taking the screen and writes the address
+     itself (Views.apply); see leave(). */
+  async close(onLeft, opts){
     if(!this.isOpen()) return;
+    /* Asked by the router — Back or Forward has already moved the address
+       off the form, and this close is the screen catching up. Read now,
+       before the flush below lets the apply that asked finish. */
+    const routed=(Router._applying>0), gen=Router._gen;
     if(this.save.state==='pending'||this.save.state==='saving'){
       clearTimeout(this.save.timer);
       await this.flush();
     }
     if(this.save.state==='error'){
-      askConfirm('יש שינויים שלא נשמרו. לצאת מהעורך בכל זאת?', ()=>this.leave(onLeft),
+      /* "Stay" after Back: the address already says the board, and the form
+         is still the screen. Nothing put the form's address back, so the bar
+         and the screen disagreed and a refresh threw the form away. It is
+         written back over the same entry — Back has already happened, and a
+         push would make the next Back land on the form a second time. Not
+         if another Back has come since (gen): that one owns the address. */
+      const stay=()=>{
+        if(!routed || !this.isOpen() || Router._gen!==gen || !st.board) return;
+        Router.set(st.board.id, null, this.viewId, {replace:true});
+      };
+      askConfirm('יש שינויים שלא נשמרו. לצאת מהעורך בכל זאת?', ()=>this.leave(onLeft, opts),
         {title:'יציאה מהעורך', confirmText:'צאו בלי לשמור',
-         note:'השינויים שלא נשמרו יאבדו. אפשר להישאר ולנסות לשמור שוב.'});
+         note:'השינויים שלא נשמרו יאבדו. אפשר להישאר ולנסות לשמור שוב.',
+         onCancel:stay});
       return;
     }
-    this.leave(onLeft);
+    this.leave(onLeft, opts);
   },
-  leave(onLeft){
+  /* The address is the form's to write back to the board only while it
+     still names the form. Whoever moved it off — Back or Forward (the
+     router), a view applied while a save was being flushed, any screen that
+     has written since — is the one taking the screen, and has already
+     written where it is going. Writing the bare board anyway was the bug:
+     Back from a form to a saved view with an autosave pending flushed, then
+     wrote #/board/3 as a PUSH once the router had finished — view 7 on
+     screen, the bar naming the bare board, an extra entry, and Forward gone.
+     opts.handover says the same thing ahead of time, for Views.apply, which
+     writes its view a moment AFTER asking the editor to close.
+     Against a Router that cannot parse (the form harness) the address is
+     written as it always was. */
+  leave(onLeft, opts){
+    const viewId=this.viewId;
     this.resetSave();
     this.id=null; this.viewId=null; this.form=null;
     this.error=null; this.loading=false; this.sel=null; this.preview=false;
-    Router.set(st.board&&st.board.id, null, null);
+    const r=(typeof Router.parse==='function') ? Router.parse() : null;
+    const ours=!r || (r.boardId===(st.board?st.board.id:null) && r.viewId===viewId
+                      && !r.dashId && !r.autos);
+    if(!(opts&&opts.handover) && ours) Router.set(st.board&&st.board.id, null, null);
     renderTabs(); renderView();
     /* Last, and guarded: whoever asked to leave usually asked in order to go
        somewhere, and that somewhere paints over what was just painted here.
@@ -30266,6 +30614,7 @@ const Chat = {
      always centres the row, even if it happens to be on screen already. Clicking
      the bubble on a row you are looking at still does not move the board. */
   open(id, opts){
+    const was=this.taskId;      // an item already in the panel — see the Router.set below
     // The header's rename editor belongs to the item we are leaving, never to
     // the one arriving — see closeTitleEdit.
     this.closeTitleEdit();
@@ -30291,7 +30640,23 @@ const Chat = {
     this.bindDnd();
     this.setTabUI(); this.render();
     this.revealOpenRow(!!(opts && opts.center));
-    Router.set(st.board&&st.board.id, id);   // reflect the open item in the URL
+    /* Reflect the open item in the URL, as an entry of its own, so Back closes
+       the panel instead of leaving the board. The entry is marked with the
+       item, which is how close() knows the screen under it is the board
+       without the panel.
+       Moving from one item to another inside an open panel replaces instead:
+       the board under the panel is still the screen Back and × lead to, and a
+       pushed entry per item would make × step back onto the previous item. The
+       marker moves along only if the entry had one.
+       The marker carries this page load's token (Router.boot): after a
+       reload the old entry still says {ccItem}, and stepping back from it
+       would leave this document — see close(). */
+    const swap=was!=null && was!==id;
+    const hs=history.state;
+    const marked=!!(hs && hs.ccItem===was && hs.load===Router.boot);
+    const mark={ccItem:id, load:Router.boot};
+    Router.set(st.board&&st.board.id, id, undefined,
+      swap ? {replace:true, state:marked?mark:null} : {state:mark});
   },
   /* The item's name in the panel header, plus whether it can be edited from
      here. The row's object is preferred over this.task because the row is what
@@ -30403,7 +30768,21 @@ const Chat = {
       this.onPaste(e);
     });
   },
-  close(){
+  /* opts.byHand — the person closed it (the × in the header). Everything else
+     is code closing the panel on the way somewhere — a board switch, a form
+     opening, the router answering Back — and only REPLACES the address: the
+     caller is about to write the next screen, or the address already says it.
+
+     Closed by hand on the entry Chat.open pushed for this item, the way out is
+     history.back(), not a new entry: writing the board's address on top would
+     leave the item's entry under it, and Back would reopen the panel she had
+     just closed. The popstate that follows finds the panel already shut and
+     does nothing. A programmatic close must never step back — during a board
+     switch it would race the new board's push and land somewhere else.
+     Closed by hand on an entry that is not its own (an item reached from a
+     link), it pushes: the item was a screen, and Back may return to it. */
+  close(opts){
+    const id=this.taskId, byHand=!!(opts&&opts.byHand);
     // the header's rename editor is part of the panel and goes with it, or it
     // is left hidden behind a closed panel for the life of the page
     this.closeTitleEdit();
@@ -30411,7 +30790,15 @@ const Chat = {
     document.getElementById('chat-panel').classList.remove('open');
     document.getElementById('chat-overlay').classList.remove('open');
     this.taskId=null; this._reveal=null; this.markOpenRow();
-    Router.set(st.board&&st.board.id, null);
+    /* Only a marker from THIS page load is ours to step back from. After a
+       refresh the entry still reads {ccItem:id} — history.state survives a
+       reload — but the entry under it belongs to the previous document, and
+       history.back() onto it could reload the whole app. Such an entry is
+       treated as unmarked: the bare board is pushed instead. */
+    const hs=history.state;
+    if(byHand && id!=null && hs && hs.ccItem===id && hs.load===Router.boot){ history.back(); return; }
+    if(opts&&opts.keepAddress) return;      // see closeItemPanel(leaving)
+    Router.set(st.board&&st.board.id, null, undefined, {replace:!byHand});
   },
   /* The row an item is drawn as, in whichever view is on screen — or null when
      it is not in the document at all. */
