@@ -20488,7 +20488,7 @@ function buildDropdownPop(pop,taskId,colId){
     pop.innerHTML=`<div class="dd-ehead" onclick="event.stopPropagation()"><i class="fa-solid fa-pen"></i> עריכת אפשרויות</div>
       ${search}<div class="dd-elist" onclick="event.stopPropagation()">${dropdownEditHTML(pop,colId)}</div>
       <div class="dd-foot" onclick="event.stopPropagation()">${add}
-        <button type="button" class="dd-done" onclick="ddExitEdit(event)">סיום</button></div>`;
+        <button type="button" class="dd-done" onclick="ddExitEdit(event)">סיום עריכה</button></div>`;
   }else{
     const foot=isBoardAdmin()?`<div class="dd-foot" onclick="event.stopPropagation()">${add}
         <button type="button" class="dd-edit-btn" onclick="ddEnterEdit(event)"><i class="fa-solid fa-pen"></i> עריכת אפשרויות</button></div>`:'';
