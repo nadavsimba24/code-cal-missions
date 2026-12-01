@@ -3542,6 +3542,8 @@ body, body *{ font-weight:400!important; }
 /* Drawn INTO the chart, so the units are the viewBox's and the size is the
    one the box scales to — not a CSS px. */
 .ch-tick{font-size:9px;fill:var(--text-light)}
+.ch-grid{stroke:var(--border);stroke-dasharray:2 3}
+.ch-seg{font-size:8.5px;font-weight:700;fill:#fff;pointer-events:none}
 .ch-cat{font-size:9.5px;fill:var(--text-muted)}
 .ch-val{font-size:9.5px;font-weight:700;fill:var(--text)}
 .ch-el{cursor:pointer}
@@ -3553,6 +3555,14 @@ body, body *{ font-weight:400!important; }
   font-size:12px;color:var(--text-muted)}
 .ch-legend li{display:flex;align-items:center;gap:6px}
 .ch-dot{width:10px;height:10px;border-radius:3px;flex-shrink:0}
+/* A pie or a donut sits beside its legend, and the legend carries each
+   slice's share — the number a pie is drawn to tell. */
+.ch-pie-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.ch-pie-row .ch-wrap{flex:1 1 150px;max-width:230px;margin:0}
+.ch-pie-row .ch-legend{flex:1 1 150px;flex-direction:column;flex-wrap:nowrap;gap:7px;margin:0;
+  max-height:220px;overflow:auto}
+.ch-legend .ch-pct{margin-inline-start:auto;font-variant-numeric:tabular-nums;font-weight:600;
+  color:var(--text);padding-inline-start:10px}
 /* The widget is a flex column inside a minmax(0,1fr) grid cell, so a child
    that is allowed to grow to its min-content width drags the table out past
    the card's own border — which is exactly what the data table of a chart did
@@ -3605,15 +3615,26 @@ body, body *{ font-weight:400!important; }
 .dash-acts{margin-inline-start:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 /* The grid. Widgets keep their reading order; `--span` is the only thing the
    desktop layout adds on top of it. */
-.dash-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:start}
+/* Cards in one row are one height — a row of ragged bottoms reads as a
+   layout that has not finished loading. */
+.dash-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:stretch}
 .dash-w{grid-column:span var(--span,1);background:var(--surface);border:1px solid var(--border);
-  border-radius:12px;padding:14px 16px;min-height:132px;display:flex;flex-direction:column;gap:8px;
-  box-shadow:var(--shadow-sm);position:relative}
+  border-radius:10px;min-height:132px;display:flex;flex-direction:column;
+  box-shadow:var(--shadow-sm);position:relative;transition:box-shadow .15s,border-color .15s}
+.dash-w:hover{box-shadow:var(--shadow)}
 .dash-w:focus-within{border-color:var(--primary)}
-.dash-w-head{display:flex;align-items:flex-start;gap:8px}
-.dash-w-t{font-weight:700;font-size:14.5px;line-height:1.3;min-width:0;overflow-wrap:anywhere}
+/* The title is a header of its own, ruled off from the chart under it: the
+   name, a filter mark when the widget filters, and one menu at the far end. */
+.dash-w-head{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--border)}
+.dash-w-body{flex:1;display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px;min-width:0}
+.dash-w-t{font-weight:600;font-size:15px;line-height:1.3;min-width:0;overflow-wrap:anywhere}
+.dash-w-f{flex-shrink:0;width:28px;height:28px;border-radius:7px;display:grid;place-items:center;
+  background:var(--primary-soft);color:var(--primary);border:none;font-size:12px;cursor:pointer}
+span.dash-w-f{cursor:default}
+.dash-w-f:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
 .dash-w-d{font-size:12px;color:var(--text-muted);margin-top:2px;overflow-wrap:anywhere}
 .dash-w-menu{margin-inline-start:auto;display:flex;gap:4px;flex-shrink:0}
+.dash-w-menu button.dash-dots{font-size:16px;letter-spacing:1px}
 .dash-w-menu button{background:none;border:1px solid transparent;border-radius:8px;cursor:pointer;
   color:var(--text-light);width:30px;height:30px;display:grid;place-items:center;font-size:13px}
 .dash-w-menu button:hover{background:var(--bg);color:var(--text)}
@@ -25605,32 +25626,51 @@ const Dash = {
   card(w){
     const r=this.res[w.id], loading=this.busy[w.id];
     const isChart=w.type==='chart', isList=w.type==='list';
-    const local=(w.filters&&w.filters.adv)?`<span class="dash-chip" title="לווידג׳ט יש מסנן מקומי">
-        <i class="fa-solid fa-filter"></i> מסנן מקומי</span>`:'';
+    /* A widget that filters says so beside its name, where a reader looks
+       for what the number is about — not in the footer under it. For an
+       editor it is also the way into that filter. */
+    const nf=(w.filters&&w.filters.adv&&(w.filters.adv.rules||[]).length)||0;
+    const ftip=nf?`לווידג׳ט יש מסנן משלו — ${nf===1?'תנאי אחד':nf+' תנאים'}`:'';
+    const local=!nf?'':(this.isEditor()&&this.isWide()
+      ? `<button class="dash-w-f" onclick="Dash.Editor.edit(${w.id})" title="${esc(ftip)}"
+           aria-label="${esc(ftip+' — עריכה')}"><i class="fa-solid fa-filter"></i></button>`
+      : `<span class="dash-w-f" title="${esc(ftip)}" role="img" aria-label="${esc(ftip)}">
+           <i class="fa-solid fa-filter"></i></span>`);
+    /* One menu, not three icons in a row on every card: the edit, copy and
+       delete were the loudest thing on a dashboard that is mostly read. */
     const menu=this.isEditor()&&this.isWide()?`<div class="dash-w-menu dash-edit-only">
-        <button onclick="Dash.Editor.edit(${w.id})" title="עריכה" aria-label="עריכת ${esc(w.title||'')}"><i class="fa-solid fa-pen"></i></button>
-        <button onclick="Dash.Editor.duplicate(${w.id})" title="שכפול" aria-label="שכפול ${esc(w.title||'')}"><i class="fa-regular fa-copy"></i></button>
-        <button onclick="Dash.Editor.remove(${w.id})" title="מחיקה" aria-label="מחיקת ${esc(w.title||'')}"><i class="fa-regular fa-trash-can"></i></button>
+        <button class="dash-dots" onclick="Dash.cardMenu(event,${w.id})" title="פעולות"
+          aria-label="פעולות על ${esc(w.title||'')}" aria-haspopup="menu">⋯</button>
       </div>`:'';
     return `<div class="dash-w${this.layout?' editing':''}" style="--span:${this.span(w)}" data-w="${w.id}">
       <div class="dash-w-head">
         <div style="min-width:0">
           <div class="dash-w-t">${esc(w.title||'')}</div>
           ${w.description?`<div class="dash-w-d">${esc(w.description)}</div>`:''}
-        </div>${menu}
+        </div>${local}${menu}
       </div>
+      <div class="dash-w-body">
       ${loading&&!r?'<div class="dash-skel"></div>'
         :(isChart?this.chartBody(w,r)
          :isList?this.listBody(w,r)
          :this.body(w,r))}
-      <div class="dash-foot">${local}${this.stale(w,r)}</div>
+      <div class="dash-foot">${this.stale(w,r)}</div>
       ${this.layout?`<div class="dash-move dash-edit-only">
         <button onclick="Dash.move(${w.id},-1)" aria-label="הזז את ${esc(w.title||'')} קדימה"><i class="fa-solid fa-arrow-right"></i> קדימה</button>
         <button onclick="Dash.move(${w.id},1)" aria-label="הזז את ${esc(w.title||'')} אחורה">אחורה <i class="fa-solid fa-arrow-left"></i></button>
         <button onclick="Dash.resize(${w.id},1)" aria-label="הרחב את ${esc(w.title||'')}"><i class="fa-solid fa-left-right"></i> רחב</button>
         <button onclick="Dash.resize(${w.id},-1)" aria-label="צמצם את ${esc(w.title||'')}">צר</button>
       </div>`:''}
+      </div>
     </div>`;
+  },
+  cardMenu(e,wid){
+    e.stopPropagation();
+    openCellPop(e.currentTarget,`<div class="row-menu" role="menu" onclick="event.stopPropagation()">
+      <button class="rm-item" role="menuitem" onclick="closeCellPops();Dash.Editor.edit(${wid})"><i class="fa-solid fa-pen"></i> עריכה</button>
+      <button class="rm-item" role="menuitem" onclick="closeCellPops();Dash.Editor.duplicate(${wid})"><i class="fa-regular fa-copy"></i> שכפול</button>
+      <button class="rm-item" role="menuitem" onclick="closeCellPops();Dash.Editor.remove(${wid})" style="color:var(--red)"><i class="fa-regular fa-trash-can"></i> מחיקה</button>
+    </div>`,'row-menu-pop');
   },
 
   /* A list card: the records themselves.
@@ -25696,8 +25736,10 @@ const Dash = {
         ${out.can_fix?`<button class="dash-retry" onclick="Dash.Editor.edit(${w.id})">תקן</button>`:''}</div></div>`;
     if(out.state==='no_data'||!out.categories.length) return `<div class="dash-state s-none">
       <i class="fa-regular fa-circle"></i><div>אין נתונים להצגה</div></div>`;
-    return `<div class="ch-wrap">${Charts.draw(out)}</div>
-      ${out.legend!==false?Charts.legend(out):''}
+    const round=out.type==='pie'||out.type==='donut';
+    return `${round&&out.legend!==false
+        ? `<div class="ch-pie-row"><div class="ch-wrap">${Charts.draw(out)}</div>${Charts.legend(out,{pct:true})}</div>`
+        : `<div class="ch-wrap">${Charts.draw(out)}</div>${out.legend!==false?Charts.legend(out):''}`}
       ${out.overlap?`<div class="dash-calc"><i class="fa-solid fa-circle-info"></i>
          רשומה עשויה להופיע ביותר מקטגוריה אחת${
            out.type==='pie'||out.type==='donut'?' — האחוזים מחושבים מתוך השיוכים':''}</div>`:''}
@@ -25870,20 +25912,11 @@ const Dash = {
   setTemp(tree){ this.temp=tree; renderView(); this.computeAll(); if(this.drill)this.reopenDrill(); },
   resetTemp(){ this.setTemp(null); toast('הסינון הזמני אופס'); },
 
-  filterPanel(){
-    const n=this.conditions();
-    showModal(`<h2><i class="fa-solid fa-filter" style="color:var(--primary)"></i> מסננים</h2>
-      <div class="mbody">
-        <p style="margin-bottom:10px">${n?`${n} תנאים פעילים על הדשבורד הזה.`:'אין תנאים פעילים.'}</p>
-        <p style="font-size:12.5px;color:var(--text-muted);line-height:1.7">
-          סינון שתבצע כאן הוא <b>זמני</b> — הוא חל על הביקור הנוכחי בלבד, אינו משפיע על
-          משתמשים אחרים ואינו נשמר. איפוס מחזיר למסננים השמורים.</p>
-      </div>
-      <div class="mfoot">
-        ${this.temp?'<button class="btn btn-ghost" onclick="Dash.resetTemp();closeModals()">איפוס סינון זמני</button>':''}
-        <button class="btn btn-ghost" onclick="closeModals()">סגור</button>
-      </div>`);
-  },
+  /* The panel used to SAY that filtering here is temporary and offer no way
+     to filter at all: setTemp existed and nothing called it, so "מסננים" on a
+     dashboard opened a sentence and a close button. The conditions are now
+     built here, with the widget editor's own rows — see Dash.TempFilter. */
+  filterPanel(){ Dash.TempFilter.open(); },
 
   /* ---- layout (DASH-19) ---- */
   toggleLayout(){
@@ -26148,12 +26181,18 @@ const Charts = {
   W:320, H:180,
   PAD:{start:40, end:10, top:14, bottom:30},
 
-  plot(start){
-    const s=start==null?this.PAD.start:start;
+  plot(start,bottom){
+    const s=start==null?this.PAD.start:start, b=bottom==null?this.PAD.bottom:bottom;
     return {x0:s, y0:this.PAD.top,
             w:this.W-s-this.PAD.end,
-            h:this.H-this.PAD.top-this.PAD.bottom};
+            h:this.H-this.PAD.top-b};
   },
+  /* Names that do not fit under their bar are tilted rather than cut to a
+     letter or two — "פרויקטים בתכנון" as "פרו…" names nothing. Tilted, a name
+     has ~3× the room; past that it is still cut, and the whole of it stays in
+     the <title>, the aria-label and the data table. */
+  TILT:40, TILT_ROOM:62,
+  tilted(out,cw){ return out.categories.some(c=>this.textW(c.label,9.5)>cw); },
 
   /* An approximation of the advance width at the label sizes. There is no
      measuring API on the server side of this file and none worth a reflow on
@@ -26316,47 +26355,74 @@ const Charts = {
         stroke="var(--border)" stroke-width="1"/>`
       + ticks.map(v=>`
       <line x1="${p.x0}" y1="${this.y(v,sc,p.h,p.y0)}" x2="${p.x0+p.w}"
-        y2="${this.y(v,sc,p.h,p.y0)}" stroke="var(--border)" stroke-width="${v===0?1:.5}"/>
+        y2="${this.y(v,sc,p.h,p.y0)}" ${v===0?'stroke="var(--border)" stroke-width="1"':'class="ch-grid" stroke-width=".5"'}/>
       <text x="${p.x0-8}" y="${this.y(v,sc,p.h,p.y0)+3.3}" class="ch-tick"
         text-anchor="end">${esc(this.tickText(sc,v))}</text>`).join('');
   },
 
   /* ---- DASH-23 · עמודות אנכיות ---- */
   vbar(out,{stacked=false}={}){
-    const sc=this.scale(this.domain(out,{stacked})), p=this.plot(this.tickGutter(sc));
+    const sc=this.scale(this.domain(out,{stacked}));
+    const n0=out.categories.length;
+    const gut=this.tickGutter(sc), slot=(this.W-gut-this.PAD.end)/Math.max(1,n0);
+    const tilt=this.tilted(out,slot*0.88);
+    // a tilted name needs depth below the axis: its run times sin(angle)
+    const p=this.plot(gut, tilt?Math.round(this.TILT_ROOM*Math.sin(this.TILT*Math.PI/180))+16:null);
     const n=out.categories.length, k=out.series.length;
     const step=p.w/Math.max(1,n), zero=this.y(0,sc,p.h,p.y0);
     // 88% of the slot, so two neighbouring names have a gap between them and
     // the outermost one stops short of the gutter instead of leaning on it
     const cw=step*0.88;
+    // a bar's top softened by a unit — a rect still, one per value
+    const top=(x,y,w,h,fill)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1.5" fill="${fill}"/>`;
     let body='', labels='';
     out.categories.forEach((c,i)=>{
       const x0=p.x0+i*step;
-      labels+=`<text x="${x0+step/2}" y="${p.y0+p.h+14}" class="ch-cat"
-        text-anchor="middle">${esc(this.fitW(c.label,cw))}
-        <title>${esc(c.label)}</title></text>`;
+      if(tilt){
+        const cx=x0+step/2, cy=p.y0+p.h+10;
+        labels+=`<text x="${cx}" y="${cy}" class="ch-cat" text-anchor="end"
+          transform="rotate(-${this.TILT} ${cx} ${cy})">${esc(this.fitW(c.label,this.TILT_ROOM))}
+          <title>${esc(c.label)}</title></text>`;
+      }else{
+        labels+=`<text x="${x0+step/2}" y="${p.y0+p.h+14}" class="ch-cat"
+          text-anchor="middle">${esc(this.fitW(c.label,cw))}
+          <title>${esc(c.label)}</title></text>`;
+      }
       if(stacked){
         let up=0,down=0;
-        out.series.forEach(s=>{
-          const v=s.points[i]; if(v==null||v===0)return;
+        const bx=x0+step*0.15, bw=step*0.7;
+        const segs=out.series.map(s=>({s,v:s.points[i]})).filter(x=>x.v!=null&&x.v!==0);
+        const lastUp=segs.map(x=>x.v>0).lastIndexOf(true);
+        segs.forEach(({s,v},j)=>{
           const from=v>=0?up:down, to=from+v;
           if(v>=0)up=to; else down=to;
           const yTop=Math.min(this.y(from,sc,p.h,p.y0),this.y(to,sc,p.h,p.y0));
-          const hgt=Math.abs(this.y(to,sc,p.h,p.y0)-this.y(from,sc,p.h,p.y0));
+          const hgt=Math.max(Math.abs(this.y(to,sc,p.h,p.y0)-this.y(from,sc,p.h,p.y0)),1);
+          // the segment's own number, inside it, when the segment is tall
+          // enough to hold one — monday's stacked bars read this way
+          const inner=(out.value_labels&&hgt>=11&&bw>=10)
+            ?`<text x="${bx+bw/2}" y="${yTop+hgt/2+3}" class="ch-seg" text-anchor="middle">${esc(this.num(s,v))}</text>`:'';
           body+=this.cell(out,s,c,v,
-            `<rect x="${x0+step*0.15}" y="${yTop}" width="${step*0.7}" height="${Math.max(hgt,1)}"
-               fill="${esc(s.color)}"/>`);
+            (j===lastUp?top(bx,yTop,bw,hgt,esc(s.color))
+              :`<rect x="${bx}" y="${yTop}" width="${bw}" height="${hgt}" fill="${esc(s.color)}"/>`)+inner);
         });
+        // and the bar's total above it
+        if(out.value_labels&&segs.length){
+          const tot=segs.reduce((a,x)=>a+x.v,0);
+          labels+=`<text x="${bx+bw/2}" y="${this.y(Math.max(up,0),sc,p.h,p.y0)-3}" class="ch-val"
+            text-anchor="middle">${esc(this.num(segs[0].s,tot))}</text>`;
+        }
       }else{
         const bw=step*0.7/Math.max(1,k);
         out.series.forEach((s,j)=>{
           const v=s.points[i]; if(v==null)return;
           const yv=this.y(v,sc,p.h,p.y0);
           const yTop=Math.min(yv,zero), hgt=Math.max(Math.abs(zero-yv),1);
+          const fill=esc(k>1?s.color:c.color), x=x0+step*0.15+j*bw, w=bw*0.9;
           body+=this.cell(out,s,c,v,
-            `<rect x="${x0+step*0.15+j*bw}" y="${yTop}" width="${bw*0.9}" height="${hgt}"
-               fill="${esc(k>1?s.color:c.color)}"/>`
-            + (out.value_labels?`<text x="${x0+step*0.15+j*bw+bw*0.45}" y="${yTop-3}"
+            (v>=0&&hgt>=3?top(x,yTop,w,hgt,fill)
+              :`<rect x="${x}" y="${yTop}" width="${w}" height="${hgt}" fill="${fill}"/>`)
+            + (out.value_labels?`<text x="${x+w/2}" y="${v>=0?yTop-3:yTop+hgt+9}"
                  class="ch-val" text-anchor="middle">${esc(this.num(s,v))}</text>`:''));
         });
       }
@@ -26507,10 +26573,18 @@ const Charts = {
 
   /* Never colour alone (R08): the legend carries a name beside every swatch,
      and the table above repeats the whole thing in text. */
-  legend(out){
+  legend(out,{pct=false}={}){
     const items=(out.series.length>1?out.series:out.categories);
-    return `<ul class="ch-legend">${items.map(x=>`<li>
-      <span class="ch-dot" style="background:${esc(x.color)}"></span>${esc(x.label)}</li>`).join('')}</ul>`;
+    // a slice's share, beside its name — computed the way pie() draws it
+    let share=null;
+    if(pct&&out.series[0]){
+      const vals=out.categories.map((c,i)=>out.series[0].points[i]||0);
+      const tot=vals.reduce((a,v)=>a+v,0);
+      if(tot>0) share=vals.map(v=>(v/tot*100).toFixed(1)+'%');
+    }
+    return `<ul class="ch-legend">${items.map((x,i)=>`<li>
+      <span class="ch-dot" style="background:${esc(x.color)}"></span>${esc(x.label)}${
+        share?`<span class="ch-pct">${share[i]}</span>`:''}</li>`).join('')}</ul>`;
   },
 };
 
@@ -26520,6 +26594,10 @@ const Charts = {
    lives here, in the browser, and reaches the server only to be computed;
    the configuration on the server is untouched until שמור. */
 Dash.Editor = {
+  /* The object the condition rows call back into. The same rows serve the
+     visitor's temporary filter (Dash.TempFilter), which inherits all of this
+     and answers to its own name. */
+  ns:'Dash.Editor',
   draft:null, wid:null, preview:null, busy:false,
 
   CHART_HE:{vbar:'עמודות אנכיות',hbar:'עמודות אופקיות',pie:'עוגה',
@@ -26909,9 +26987,22 @@ Dash.Editor = {
     const adv=(this.draft.filters||{}).adv;
     return (adv&&adv.rules)?adv.rules:[];
   },
+  /* How the conditions combine — every one of them, or any one. One choice
+     for the whole list: the rows are a flat list, and filter_ast reads the
+     group's operator as it is. It was always 'and', with a line under the
+     rows saying so and no way to say otherwise. */
+  joiner(){
+    const adv=(this.draft.filters||{}).adv;
+    return (adv&&adv.operator==='or')?'or':'and';
+  },
+  setJoiner(op){
+    const adv=(this.draft.filters||{}).adv; if(!adv)return;
+    adv.operator=op==='or'?'or':'and';
+    this.paint();
+  },
   setRules(rules){
     this.draft.filters=rules.length
-      ? {adv:{type:'group', operator:'and', rules}}
+      ? {adv:{type:'group', operator:this.joiner(), rules}}
       : {};
     // A condition over a board column needs that column named per board —
     // filled in here from the field table, so the save never has to guess.
@@ -26952,29 +27043,33 @@ Dash.Editor = {
       const ops=this.OPS[f.kind]||[];
       const needsValue=!this.NO_VALUE.includes(r.operator);
       return `<div class="dcond">
-        <select class="inp dcond-f" onchange="Dash.Editor.ruleSet(${i},'field',this.value)">
+        <select class="inp dcond-f" onchange="${this.ns}.ruleSet(${i},'field',this.value)">
           ${fields.map(x=>`<option value="${esc(x.key)}" ${x.key===r.field?'selected':''}>${esc(x.label)}</option>`).join('')}
         </select>
-        <select class="inp dcond-o" onchange="Dash.Editor.ruleSet(${i},'operator',this.value)">
+        <select class="inp dcond-o" onchange="${this.ns}.ruleSet(${i},'operator',this.value)">
           ${ops.map(([v,l])=>`<option value="${v}" ${v===r.operator?'selected':''}>${l}</option>`).join('')}
         </select>
         ${needsValue?this.valueHTML(f,r,i):'<span class="dcond-v"></span>'}
-        <button class="dcond-x" onclick="Dash.Editor.dropRule(${i})"
+        <button class="dcond-x" onclick="${this.ns}.dropRule(${i})"
           aria-label="הסרת התנאי">&times;</button>
       </div>`;
     };
     return `<div class="dconds">${rules.map(rowHTML).join('')}</div>
-      <button class="dash-retry" onclick="Dash.Editor.addRule()">
+      <button class="dash-retry" onclick="${this.ns}.addRule()">
         <i class="fa-solid fa-plus"></i> הוספת תנאי</button>
-      ${rules.length>1?`<div style="font-size:12px;color:var(--text-muted);margin-top:6px">
-         כל התנאים חייבים להתקיים יחד.</div>`:''}`;
+      ${rules.length>1?`<div class="dcond-join" style="font-size:12px;color:var(--text-muted);margin-top:8px;display:flex;align-items:center;gap:6px">
+         <label for="dcond-join">התנאים מתקיימים:</label>
+         <select id="dcond-join" class="inp" style="width:auto" onchange="${this.ns}.setJoiner(this.value)">
+           <option value="and" ${this.joiner()==='and'?'selected':''}>כולם (וגם)</option>
+           <option value="or" ${this.joiner()==='or'?'selected':''}>לפחות אחד (או)</option>
+         </select></div>`:''}`;
   },
 
   /* The value, picked from the board's own vocabulary wherever there is
      one — a status typed by hand is a status that matches nothing. */
   valueHTML(f,r,i){
     const b=this.boards[this.srcIds()[0]]||{};
-    const set=`onchange="Dash.Editor.ruleSet(${i},'value',this.value)"`;
+    const set=`onchange="${this.ns}.ruleSet(${i},'value',this.value)"`;
     if(f.kind==='status'){
       const opts=f.builtin?(b.statuses||[]).map(x=>[x.key,x.label])
         :(((b.filt||[]).find(c=>String(c.id)===f.key)||{}).options||[]).map(o=>[o.label,o.label]);
@@ -26997,16 +27092,16 @@ Dash.Editor = {
           ${this.DATE_TOKENS.map(([v,l])=>`<option value="${v}" ${r.value===v?'selected':''}>${l}</option>`).join('')}
         </select>
         ${tok?'':`<input type="date" class="inp" value="${esc(r.value||'')}"
-          onchange="Dash.Editor.ruleSet(${i},'value',this.value)">`}
+          onchange="${this.ns}.ruleSet(${i},'value',this.value)">`}
         ${r.operator==='between'?`<input type="date" class="inp" value="${esc(r.value2||'')}"
-          onchange="Dash.Editor.ruleSet(${i},'value2',this.value)">`:''}
+          onchange="${this.ns}.ruleSet(${i},'value2',this.value)">`:''}
       </span>`;
     }
     if(f.kind==='number'){
       return `<span class="dcond-v" style="display:flex;gap:5px">
         <input type="number" class="inp" value="${esc(r.value===0?0:(r.value||''))}" ${set}>
         ${r.operator==='between'?`<input type="number" class="inp" value="${esc(r.value2||'')}"
-          onchange="Dash.Editor.ruleSet(${i},'value2',this.value)">`:''}
+          onchange="${this.ns}.ruleSet(${i},'value2',this.value)">`:''}
       </span>`;
     }
     return `<input type="text" class="inp dcond-v" value="${esc(r.value||'')}" ${set}>`;
@@ -27241,6 +27336,71 @@ Dash.Editor = {
     }catch(e){ Dash.conflict(e,'הווידג׳ט לא נמחק'); }
   },
 };
+
+/* ===== the visitor's temporary filter (R05) =====
+   The widget editor's condition rows, over the dashboard's own sources, held
+   for this visit only and sent with every computation as temp_filter. A
+   condition over a board column names that column per board — the mapping
+   the rows fill in (setRules) — and travels with the filter, because the
+   widgets' own mappings know only the columns THEY were built over. */
+Dash.TempFilter = Object.assign(Object.create(Dash.Editor), {
+  ns:'Dash.TempFilter',
+  async open(){
+    showModal(`<h2><i class="fa-solid fa-filter" style="color:var(--primary)"></i> מסננים</h2>
+      <div class="mbody" id="dtf-body"><div class="spin"></div></div>
+      <div class="mfoot" id="dtf-foot"></div>`);
+    /* What is on screen now: this visit's filter if there is one, otherwise
+       the one saved on the dashboard — so "שמירה בדשבורד" edits the saved
+       conditions rather than starting a second set beside them. */
+    const t=Dash.temp||((Dash.d&&Dash.d.filters&&Dash.d.filters.adv)?Dash.d.filters:{});
+    this.draft={sources:[], filters:t.adv?{adv:JSON.parse(JSON.stringify(t.adv))}:{},
+                mapping:JSON.parse(JSON.stringify(t.mapping||{}))};
+    this.boards=await this.cols();
+    this.paint();
+  },
+  paint(){
+    const body=document.getElementById('dtf-body'), foot=document.getElementById('dtf-foot');
+    if(!body||!foot)return;
+    setHTML(body, `<p style="font-size:12.5px;color:var(--text-muted);line-height:1.7;margin:0 0 12px">
+        הסינון כאן הוא <b>זמני</b> — הוא חל על הביקור הנוכחי בלבד, על כל הווידג׳טים,
+        אינו משפיע על משתמשים אחרים ואינו נשמר.</p>
+      ${this.conditionsHTML()}`);
+    setHTML(foot, `<button class="btn btn-primary" onclick="Dash.TempFilter.apply()">
+        <i class="fa-solid fa-check"></i> החל</button>
+      ${Dash.isEditor()?`<button class="btn btn-ghost" onclick="Dash.TempFilter.save()"
+          title="שמירת התנאים בדשבורד הזה — לכל מי שצופה בו">
+        <i class="fa-solid fa-floppy-disk"></i> שמירה בדשבורד</button>`:''}
+      ${Dash.temp?'<button class="btn btn-ghost" onclick="Dash.resetTemp();closeModals()">איפוס סינון זמני</button>':''}
+      <button class="btn btn-ghost" onclick="closeModals()">סגור</button>`);
+  },
+  /* A row still waiting for its value is not a condition yet — applying it
+     would ask the server about an empty status and match nothing. */
+  built(){
+    const rules=this.rules().filter(r=>this.NO_VALUE.includes(r.operator)
+      || (r.value!==''&&r.value!=null));
+    return rules.length
+      ? {adv:{type:'group', operator:this.joiner(), rules}, mapping:this.draft.mapping||{}}
+      : null;
+  },
+  apply(){ Dash.setTemp(this.built()); closeModals(); },
+  /* Into the dashboard that is open — the view on screen, not a new one.
+     The only save the screen offered was "שמור כתצוגה חדשה" on the tab
+     strip, which makes a TABLE view from the board's filter and leaves the
+     dashboard exactly as it was. Saved conditions apply to everybody who
+     opens it, so this visit's temporary filter is let go: it is now the
+     dashboard's own. Removing every row and saving clears the saved filter. */
+  async save(){
+    const d=Dash.d; if(!d)return;
+    try{
+      const out=await api('/api/dashboards/'+d.id,{method:'PATCH',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({config_version:d.config_version, filters:this.built()||{}})});
+      Dash.d=out; Dash.temp=null;
+      closeModals(); renderView(); Dash.computeAll();
+      toast('המסננים נשמרו בדשבורד');
+    }catch(e){ Dash.conflict(e,'המסננים לא נשמרו'); }
+  },
+});
 
 /* ============ CEO City Dashboard ============ */
 async function vCeo(el){

@@ -7592,11 +7592,15 @@ def _dash_filter_unmapped(sources, mapping, filters):
     run is a configuration its author can fix, and discovering it later means
     discovering it in front of a reader who cannot.
     """
+    # A filter built on the dashboard's sources brings its own mapping (see
+    # _dash_validate_filters); the widget's is read under it, as at run time.
+    own = (filters or {}).get("mapping") or {} if isinstance(filters, dict) else {}
     for key in sorted(_filter_field_keys(filters)):
         if key in _DASH_BUILTIN_FIELDS:
             continue
         for s in sources:
-            if not (mapping.get(str(s["board_id"])) or {}).get(key):
+            bid = str(s["board_id"])
+            if not ((own.get(bid) or {}).get(key) or (mapping.get(bid) or {}).get(key)):
                 return key
     return None
 
@@ -7923,9 +7927,15 @@ def _dash_matching(db, d, w, user_id, temp=None):
     # R05, "צופה מסנן זמנית לאורך הביקור בלבד, ללא השפעה על אחרים" — and it
     # is applied here rather than anywhere else precisely so that it cannot
     # take a different path from the saved two and see a different set.
-    trees = [t for t in ((d.filters or {}).get("adv"),
-                         ((w.filters or {}) if w is not None else {}).get("adv"),
-                         (temp or {}).get("adv")) if t]
+    # Each layer is read through its own mapping. The saved two were built
+    # with the widget and share its mapping; the visitor's filter is built on
+    # the dashboard's sources, not on any one widget, so it brings its own —
+    # read through the widget's, a condition on a column the widget does not
+    # measure was "unmapped" and every widget went blank.
+    # The dashboard's saved filter is made in the same panel as the visitor's
+    # (Dash.TempFilter, "שמירה בדשבורד") and carries a mapping the same way.
+    layers = ((d.filters or {}), ((w.filters or {}) if w is not None else {}), (temp or {}))
+    trees = [(f.get("adv"), f.get("mapping")) for f in layers if f.get("adv")]
     out = []
     boards = {}
     for t in _dash_population(db, d, w, user_id):
@@ -7938,9 +7948,15 @@ def _dash_matching(db, d, w, user_id, temp=None):
         bmap = mapping.get(str(t.board_id)) or {}
         item = _dash_filter_item(db, board, t)
         keep = True
-        for raw in trees:
+        for raw, own_map in trees:
             try:
-                tree = _dash_tree_for_board(raw, bmap)
+                # the widget's mapping, with the filter's own laid over it —
+                # a temporary filter written against the widget's fields (as
+                # the API has always allowed) still reads through it
+                tree = _dash_tree_for_board(
+                    raw, bmap if own_map is None
+                    else {**bmap, **{str(k): str(v) for k, v in
+                                     (own_map.get(str(t.board_id)) or {}).items()}})
             except _DashUnmapped as e:
                 return ([], e.field)
             try:
@@ -8231,6 +8247,16 @@ def _dash_validate_filters(raw):
         filter_ast.parse(raw.get("adv"))
     except filter_ast.BadFilter as e:
         raise HTTPException(400, str(e))
+    # A visitor's temporary filter carries its own column mapping — which
+    # column of each board a condition's field means. It is checked for shape
+    # here and nothing else: a column it names that the board does not have is
+    # refused where every unmapped field is (_dash_matching), by name.
+    m = raw.get("mapping")
+    if m is not None:
+        if not isinstance(m, dict) or not all(
+                isinstance(v, dict) and all(isinstance(c, (str, int)) for c in v.values())
+                for v in m.values()):
+            raise HTTPException(400, "מיפוי המסנן אינו תקין")
     return raw
 
 
@@ -9274,7 +9300,10 @@ def _chart_cfg(w):
         "direction": c.get("direction") if c.get("direction") in ("asc", "desc") else "asc",
         "sort_metric": c.get("sort_metric") or None,
         "legend": c.get("legend", True) is not False,
-        "value_labels": bool(c.get("value_labels")),
+        # On unless a widget says otherwise. A bar without its number is a
+        # shape to estimate against gridlines; monday prints it, and the
+        # editor never offered the switch, so every chart here had none.
+        "value_labels": c.get("value_labels", True) is not False,
         "show_no_value": c.get("show_no_value", True) is not False,
         # Colours are kept BY ID — "הצבעים יישמרו לפי מזהים" (R06/DASH-22.2)
         # — so renaming a status or a group keeps its colour, and two
@@ -9380,9 +9409,10 @@ def _dash_column_dim_values(db, task, col, period, names):
     if ctype == "created_by":
         if not task.created_by:
             return [(NO_VALUE_KEY, NO_VALUE_LABEL)]
-        nm = names.get(task.created_by) or (
-            db.query(User.name).filter(User.id == task.created_by).scalar() or "")
-        return [(str(task.created_by), nm)]
+        if task.created_by not in names:
+            names[task.created_by] = (db.query(User.name)
+                                        .filter(User.id == task.created_by).scalar() or "")
+        return [(str(task.created_by), names[task.created_by])]
     if v in (None, "", [], {}):
         return [(NO_VALUE_KEY, NO_VALUE_LABEL)]
     if ctype == "checkbox":
@@ -9399,8 +9429,16 @@ def _dash_column_dim_values(db, task, col, period, names):
         ids = [i for i in ids if isinstance(i, int)]
         if not ids:
             return [(NO_VALUE_KEY, NO_VALUE_LABEL)]
-        have = {i: n for i, n in db.query(User.id, User.name).filter(User.id.in_(ids)).all()}
-        return [(str(i), have.get(i) or str(i)) for i in ids]
+        # `names` is the chart's own cache, shared by every record in it. The
+        # lookup used to be a query PER RECORD — 3,000 of them for a chart of
+        # a 3,000-item board grouped by a people column, which was most of
+        # the time a dashboard took to open. Now each person is asked once.
+        missing = [i for i in ids if i not in names]
+        if missing:
+            got = dict(db.query(User.id, User.name).filter(User.id.in_(missing)).all())
+            for i in missing:
+                names[i] = got.get(i)
+        return [(str(i), names.get(i) or str(i)) for i in ids]
     # status and dropdown — one option, or the several ticked in it
     if isinstance(v, list):
         out = [(x.get("label") if isinstance(x, dict) else x) for x in v]
