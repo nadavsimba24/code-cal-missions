@@ -1075,6 +1075,37 @@ def _blob(cv):
     return None
 
 
+# ── a moment monday writes in UTC ──────────────────────────────────────────
+# "Last Updated" and "Creation Log" arrive as monday's text for them, which is
+# the moment in UTC with the zone spelled after it: "2024-12-04 14:49:37 UTC".
+# monday's own screen shows that moment on the reader's clock — 4:49 PM in
+# Israel — and copying the text across showed it two hours early, with the
+# "UTC" thrown to the front of the cell by the right-to-left layout. So it is
+# read as the moment it is and written on the clock the app's dates default to
+# (main._board_tz ends at the same zone), in the app's own day-first spelling.
+# A zone this host cannot load leaves the text exactly as monday wrote it: a
+# right moment labelled UTC is better than a wrong one labelled nothing.
+UTC_STAMP_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*UTC")
+LOCAL_ZONE = "Asia/Jerusalem"
+
+
+def local_stamp(text):
+    """monday's "YYYY-MM-DD HH:MM[:SS] UTC" as "DD/MM/YYYY HH:MM" on the local
+    clock, or None when the text is not exactly such a moment."""
+    m = UTC_STAMP_RE.fullmatch(str(text or "").strip())
+    if not m:
+        return None
+    from datetime import datetime, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        zone = ZoneInfo(LOCAL_ZONE)
+        y, mo, d, h, mi, sec = (int(g or 0) for g in m.groups())
+        at = datetime(y, mo, d, h, mi, sec, tzinfo=timezone.utc).astimezone(zone)
+    except Exception:                               # noqa: BLE001
+        return None
+    return at.strftime("%d/%m/%Y %H:%M")
+
+
 def _iso(d):
     return d[:10] if isinstance(d, str) and len(d) >= 10 and d[4] == "-" and d[7] == "-" else None
 
@@ -1234,7 +1265,7 @@ def _cell_value(cv, ctype, assets_by_name, assets_by_id=None, people_by_id=None)
             return f"{label} — {val['url']}" if label else val["url"]
         if val.get("email"):
             return val["email"]
-    return text or None
+    return local_stamp(text) or text or None
 
 
 # An item's conversation ("updates" in monday). Capped per item so one very
