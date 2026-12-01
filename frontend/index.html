@@ -1415,6 +1415,12 @@ tr:hover .row-grip{opacity:.55}
 .th-menu{opacity:0;color:var(--text-light);width:18px;height:18px;border-radius:4px;font-size:11px;transition:.12s;flex-shrink:0}
 .tbl th:hover .th-menu{opacity:1}
 .th-menu:hover{background:var(--row-hover);color:var(--text)}
+/* The column whose menu is open, marked for as long as it is — "על איזו
+   עמודה אנחנו עובדים". The menu is a popover on <body>, far from the column
+   it acts on once it opens, and without this nothing on the board said which
+   one a rename or a delete was about to land on. */
+.tbl th.th-open,.tbl td.th-open{background:var(--primary-soft);box-shadow:inset 0 -2px 0 var(--primary)}
+.th-menu.on{opacity:1;background:var(--primary-soft);color:var(--primary)}
 /* drag grip for reordering columns (board admin) — appears on header hover */
 /* dragging a column: its name follows the pointer and a line shows where it lands */
 .coldrag-ghost{position:fixed;z-index:400;pointer-events:none;transform:translate(-50%,-140%);white-space:nowrap;
@@ -22545,6 +22551,8 @@ function togglePopSub(e){
    Escape — so a button that announced its list as open (the role picker's
    aria-expanded) is told here that it no longer is. */
 function closeCellPops(){document.querySelectorAll('.cell-pop').forEach(p=>p.remove());
+  document.querySelectorAll('.th-open').forEach(x=>x.classList.remove('th-open'));
+  document.querySelectorAll('.th-menu.on').forEach(x=>x.classList.remove('on'));
   document.querySelectorAll('.brole-btn[aria-expanded="true"]').forEach(b=>b.setAttribute('aria-expanded','false'));}
 /* Fixed-positioned cell popover appended to <body> so it never gets clipped by
    the table's overflow:hidden. Returns the pop element (pop._anchor = cell). */
@@ -22597,9 +22605,34 @@ function openCellPop(anchor,html,extraClass,above){
     }
   }
   pop.style.left=left+'px'; pop.style.top=top+'px';
+  // where it sits relative to its anchor, so a scroll can carry it along
+  pop._dx=left-r.left; pop._dy=top-r.top;
+  // a column's menu marks the column it belongs to (see .th-open)
+  if(anchor&&anchor.classList&&anchor.classList.contains('th-menu')){
+    anchor.classList.add('on');
+    const head=anchor.closest('th,td'); if(head) head.classList.add('th-open');
+  }
   setTimeout(()=>document.addEventListener('click',closeCellPops,{once:true}),0);
   return pop;
 }
+/* A popover is position:fixed, so the board scrolled out from under it and it
+   stayed where it was — a column's menu hanging over the middle of the screen
+   beside cells it has nothing to do with. It follows its anchor instead, and
+   once the anchor has left the part of the screen it scrolls in, it closes:
+   a menu for a column you cannot see is a menu for nothing. A scroll INSIDE
+   the popover (a long list) is its own business and moves nothing. */
+function followCellPop(e){
+  const pop=document.querySelector('.cell-pop.cell-pop-fixed');
+  if(!pop||!pop._anchor||pop._dx==null) return;
+  if(e&&e.target&&e.target.nodeType===1&&pop.contains(e.target)) return;
+  const a=pop._anchor;
+  if(!a.isConnected){ closeCellPops(); return; }
+  const r=a.getBoundingClientRect();
+  const box=(a.closest('#view')||document.documentElement).getBoundingClientRect();
+  if(r.bottom<box.top||r.top>box.bottom||r.right<box.left||r.left>box.right){ closeCellPops(); return; }
+  pop.style.left=(r.left+pop._dx)+'px'; pop.style.top=(r.top+pop._dy)+'px';
+}
+document.addEventListener('scroll',followCellPop,true);
 /* ===== קשרים בין לוחות — a report built from the links themselves =====
    Counted on the server and filtered per reader there, so the totals can never
    include items this reader may not see. A count is information too. */
