@@ -22670,18 +22670,17 @@ function timelineBar(v){
   // the word where the eye expects the month number and read backwards.
   const p2=n=>String(n).padStart(2,'0');
   const fmt=d=>p2(d.getDate())+'.'+p2(d.getMonth()+1);
-  // Each date is isolated on its own, NOT the range as a whole. A run of digits
-  // and separators is bidi-neutral, so an unisolated range can be reordered by
-  // the surrounding Hebrew — but isolating the whole thing as LTR put the start
-  // on the left, against the way the picker above it and the rest of the page
-  // read. Per-date isolation keeps 27.08 from turning into 08.27 while the two
-  // dates still flow right to left: start on the right, end after it.
+  // The range is isolated as a whole, left to right: the start on the LEFT and
+  // the end on its right, the way a date range is read on a calendar or a
+  // Gantt bar — and the way she asked for it. (It was start-on-the-right for a
+  // while, flowing with the Hebrew; read as a period, that looked reversed.)
+  // Each date keeps its own isolation inside, so 27.08 never turns into 08.27.
   const full=d=>d.toLocaleDateString('he-IL',{day:'2-digit',month:'2-digit',year:'numeric'});
   const one=days===1;
   const span=one?'יום אחד':`${days} ימים`;
   const tip=one?`${full(f)} · ${span}`:`${full(f)} – ${full(to)} · ${span}`;
   const iso=d=>`<bdi dir="ltr">${fmt(d)}</bdi>`;
-  const txt=one?iso(f):`${iso(f)} – ${iso(to)}`;      // a one-day range is one date, not the same date twice
+  const txt=one?iso(f):`<bdi dir="ltr">${iso(f)} – ${iso(to)}</bdi>`;   // a one-day range is one date, not the same date twice
   return `<div class="tl-bar" title="${tip}"><span class="tl-txt">${txt}</span></div>`;
 }
 /* ===== ציר זמן — a range picker, not two blind date boxes =====
@@ -22731,17 +22730,25 @@ const Timeline = {
     const f=this._d(this.from), t=this._d(this.to);
     if(!f&&!t)return 'לא נבחר טווח';
     if(!f||!t)return 'בחר תאריך שני';
-    // A range typed end-first is straightened on save, so say what the result
-    // will be rather than calling it invalid — the count is the honest answer.
-    const a=f<t?f:t, b=f<t?t:f, back=f>t;
-    const days=Math.round((b-a)/86400000)+1;
-    const txt=days===1?'יום אחד':`${days} ימים`;
-    return back?txt+' · הטווח יסודר':txt;
+    // typed() refuses an end before the start, so a range here runs forwards
+    const days=Math.round((t-f)/86400000)+1;
+    return days===1?'יום אחד':`${days} ימים`;
   },
-  /* Typing wins over whatever was clicked: an explicit value is never quietly
-     re-ordered, only flagged if it makes the range run backwards. */
+  /* Typing wins over whatever was clicked — except an end before the start.
+     That used to be straightened quietly on save, which swapped the two dates
+     somebody had typed into the two boxes they had typed them into: the
+     "start" they set became the end. It is refused instead, said out loud,
+     and the box goes back to what it held. */
   typed(which,val){
-    this[which]=val||'';
+    const v=val||'';
+    const f=which==='from'?v:this.from, t=which==='to'?v:this.to;
+    if(f&&t&&t<f){
+      toast(which==='to'?'מועד הסיום לא יכול להיות לפני מועד ההתחלה'
+                        :'מועד ההתחלה לא יכול להיות אחרי מועד הסיום');
+      this.render();                     // the box shows what it held again
+      return;
+    }
+    this[which]=v;
     const d=this._d(val); if(d) this.month=new Date(d.getFullYear(),d.getMonth(),1);
     this.render(); this.apply();
   },
@@ -22786,7 +22793,7 @@ const Timeline = {
     let f=this.from, t=this.to;
     if(!f&&!t)return null;
     f=f||t; t=t||f;
-    if(t<f){ const x=f; f=t; t=x; }   // a range picked or typed end-first is still a range
+    if(t<f) return undefined;          // never written — see typed(); the server refuses it too
     return {from:f,to:t};
   },
   /* Repaint just this cell. Calling refreshRow would rebuild the row and take
@@ -22797,6 +22804,7 @@ const Timeline = {
   },
   async apply(){
     const val=this._value();
+    if(val===undefined) return;
     this._paint(val);
     await setCell(this.taskId,this.colId,val);
   },

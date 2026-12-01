@@ -32484,6 +32484,17 @@ _TASK_SERVER_OWNED = frozenset({
 })
 
 
+def _timeline_backwards(v):
+    """Whether a timeline value's end falls before its start. Only a value
+    with both ends set as dates can be backwards; anything else is left to the
+    rest of the write path to judge."""
+    if not isinstance(v, dict):
+        return False
+    f, t = str(v.get("from") or "")[:10], str(v.get("to") or "")[:10]
+    iso = re.compile(r"\d{4}-\d{2}-\d{2}")
+    return bool(iso.fullmatch(f) and iso.fullmatch(t) and t < f)
+
+
 @app.patch("/api/tasks/{task_id}")
 def update_task(task_id: int, data: dict, request: Request = None,
                 background: BackgroundTasks = None,
@@ -32522,6 +32533,13 @@ def update_task(task_id: int, data: dict, request: Request = None,
             raise HTTPException(403, "אין לך הרשאת עריכה לפריט זה")
         if "custom_fields" in data and isinstance(data["custom_fields"], dict):
             cols = {c["id"]: c for c in (db.query(Board).filter(Board.id == task.board_id).first().settings or {}).get("columns", [])}
+            # A timeline that ends before it starts is not a range. The picker
+            # refuses it, and so does the server — a script, an older tab or a
+            # paste can still send one, and a backwards range then sorts, draws
+            # and counts its days as nonsense on every view that reads it.
+            for _k, _v in data["custom_fields"].items():
+                if (cols.get(_k) or {}).get("type") == "timeline" and _timeline_backwards(_v):
+                    raise HTTPException(400, "מועד הסיום לא יכול להיות לפני מועד ההתחלה")
             # Optimistic concurrency, for connect cells only. The client sends
             # the whole desired list, so two people editing the same cell means
             # the second save silently erases the first — the picker was opened
