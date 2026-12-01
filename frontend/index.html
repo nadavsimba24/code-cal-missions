@@ -1108,6 +1108,18 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
    frame to paint. A pseudo-element rather than a real one on purpose:
    #view>*:first-child has to go on meaning the first group. */
 #view.restoring-x::before{content:'';display:block;height:0;width:var(--restore-x,0)}
+/* The holder alone was not enough on a WIDE board. content-visibility decides
+   whether a group is on screen by where its box is, and a skipped group's box
+   is only as wide as the container — at the start (right-hand) edge. Scrolled
+   more than about a screen and a half to the left, that box is nowhere near
+   the viewport, so the group was never found to be on screen, never drawn,
+   never grew to its real width — and after twelve frames the holder was let
+   go and the offset clamped to 0. Adding a column to a board of sixty columns
+   is exactly that: you are at its far end, and the board flashed empty and
+   came back at its start. So while the offset is restored a skipped group
+   claims the width the board had, which puts it under the viewport wherever
+   the viewport is; once drawn, its real width takes over. */
+#view.restoring-x>.group{contain-intrinsic-width:calc(var(--restore-x,0px) - 2*var(--view-pad))}
 /* A collapsed group is a name and nothing else — some 28px tall, with the 22px
    gap under it belonging to no element at all. That gap is nearly half of the
    group's slot, and a pointer in it hit-tests to the board rather than to a
