@@ -255,6 +255,22 @@ button{font-family:inherit;cursor:pointer;border:none;background:none;color:inhe
 .bt-days.soon{color:var(--red);border-color:var(--red)}
 .bt-menu{width:28px;height:28px;border-radius:7px;border:1px solid transparent;background:none;color:var(--text-muted);cursor:pointer;display:grid;place-items:center;flex:none}
 .bt-menu:hover{background:var(--row-hover);border-color:var(--border);color:var(--text)}
+/* A deleted group is a different kind of row: it carries its items with it,
+   so its two actions are spelled out as buttons rather than tucked behind
+   the ⋮ menu — "שחזר" brings back a whole group, and that should be seen
+   before it is pressed. On a phone the buttons drop under the text and share
+   the width, so neither the name nor a 44px target gets squeezed. */
+.bt-sec{font-size:12px;font-weight:700;color:var(--text-muted);margin-block:4px 7px}
+.bt-row.bt-group{flex-wrap:wrap;border-inline-start:4px solid var(--grey)}
+.bt-dot{flex:none;width:12px;height:12px;border-radius:50%;background:var(--grey)}
+.bt-note{font-size:11.5px;color:var(--text-muted);margin-top:2px}
+.bt-acts{display:flex;align-items:center;gap:6px;flex:none}
+.bt-acts .btn{padding:5px 10px;font-size:12px}
+.bt-acts .btn:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+@media (max-width:560px){
+  .bt-row.bt-group .bt-acts{flex-basis:100%}
+  .bt-row.bt-group .bt-acts .btn{flex:1;justify-content:center;min-height:44px}
+}
 /* ===== board activity log — a table you scan, not sentences you read =====
    Columns in a fixed order so the eye lands in the same place on every row:
    when · who · which item · which column · what changed · undo. */
@@ -6021,7 +6037,7 @@ const BoardLog = {
   fieldIcon(a){
     if(a.action==='comment')return 'fa-comment';
     if(a.action==='create')return 'fa-plus';
-    if(a.action==='delete')return 'fa-trash';
+    if(a.action==='delete'||a.action==='purge')return 'fa-trash';
     if(a.action==='restore')return 'fa-rotate-left';
     const f=a.field||'';
     if(f==='status'||f==='priority')return 'fa-circle-half-stroke';
@@ -6053,8 +6069,15 @@ const BoardLog = {
        for it, which on a line carrying the board's name reads as a deleted
        item. An 'update' on this field is not that: it is an ITEM that moved
        between groups, and it falls through to the normal old → new pills. */
+    /* A group now goes to the recycle bin and can come back, so a restore is
+       its own line — falling through to 'קבוצה נמחקה' would have the log
+       report the opposite of what happened. A deletion keeps its wording: it
+       is what the person did, and an item sent to the bin reads 'נמחק' too.
+       Only the purge is final, and the log says so. */
     if(a.field==='group'&&a.action!=='update')
-      return a.action==='create'?'קבוצה נוצרה':'קבוצה נמחקה';
+      return a.action==='create'?'קבוצה נוצרה'
+           :a.action==='restore'?'קבוצה שוחזרה'
+           :a.action==='purge'?'קבוצה נמחקה לצמיתות':'קבוצה נמחקה';
     if(a.action==='comment')return a.field==='reply'?'תגובה בשרשור':'תגובה';
     if(a.action==='create')return a.field==='subitem'?'תת-פריט נוצר':'פריט נוצר';
     if(a.action==='delete')return 'נמחק';
@@ -15475,7 +15498,7 @@ const Automations = {
    and each one offers the three things you might want from a deleted item:
    look at it, bring it back, or end it for good. */
 const BoardTrash = {
-  items:[], retention:60,
+  items:[], groups:[], retention:60,
   async open(){
     if(!st.board)return;
     showModal(`<h2><i class="fa-solid fa-trash-can" style="color:var(--primary)"></i> סל מחזור — ${esc(st.board.name)}</h2>
@@ -15484,11 +15507,48 @@ const BoardTrash = {
   },
   async load(){
     try{ const d=await api('/api/boards/'+st.board.id+'/trash');
-         this.items=d.items||[]; this.retention=d.retention_days||60; }
-    catch(e){ this.items=[]; toast(e.detail||'טעינת סל המחזור נכשלה'); }
+         this.items=d.items||[]; this.groups=d.groups||[]; this.retention=d.retention_days||60; }
+    catch(e){ this.items=[]; this.groups=[]; toast(e.detail||'טעינת סל המחזור נכשלה'); }
+  },
+  count(n){ return n===1?'פריט אחד':n+' פריטים'; },
+  /* The server sends days_left for a group as it does for an item. Worked
+     out here from deleted_at and the bin's retention only for an answer
+     that lacks it (an older server). Never below zero: a group the
+     nightly sweep has not reached yet still reads "0 ימים", not a minus. */
+  daysLeft(g){
+    if(g.days_left!=null)return g.days_left;
+    if(!g.deleted_at)return this.retention;
+    const gone=new Date(_utc(g.deleted_at)).getTime();
+    return Math.max(0,Math.ceil(this.retention-(Date.now()-gone)/86400000));
+  },
+  /* A deleted group is drawn above the items and not interleaved with them by
+     date: it is the bigger thing — restoring it brings back every item that
+     went with it, and those items are deliberately not listed again below
+     (the server leaves them out of `items`), so the group row has to say how
+     many it holds and that they come back together. */
+  groupRow(g){
+    const admin=st.board&&st.board.my_role==='admin';
+    const left=this.daysLeft(g), n=g.item_count||0;
+    const color=esc(g.color||'');
+    return `<div class="bt-row bt-group"${color?` style="border-inline-start-color:${color}"`:''}>
+        <span class="bt-dot"${color?` style="background:${color}"`:''} aria-hidden="true"></span>
+        <div class="bt-main">
+          <div class="bt-title">${esc(g.name||'—')}<span class="bt-subs">${n?this.count(n):'ריקה'}</span></div>
+          <div class="bt-meta">נמחקה על ידי ${esc(g.deleted_by_name||'—')} · ${fdatetime(g.deleted_at)}</div>
+          <div class="bt-note"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> ${n?'תשוחזר עם כל פריטיה':'קבוצה ריקה — תשוחזר כפי שהייתה'}</div>
+        </div>
+        <span class="bt-days ${left<=7?'soon':''}" title="נמחקת לצמיתות בתום התקופה">${left} ימים</span>
+        <div class="bt-acts">
+          <button type="button" class="btn btn-ghost" onclick="BoardTrash.restoreGroup(${g.id})" aria-label="שחזר את הקבוצה ${esc(g.name||'')}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> שחזר</button>
+          ${admin
+            ? `<button type="button" class="btn btn-ghost" style="color:var(--red)" onclick="BoardTrash.purgeGroup(${g.id})" aria-label="מחק לצמיתות את הקבוצה ${esc(g.name||'')}"><i class="fa-solid fa-trash" aria-hidden="true"></i> מחק לצמיתות</button>`
+            : `<button type="button" class="btn btn-ghost" disabled title="רק מנהל הלוח יכול למחוק לצמיתות"><i class="fa-solid fa-trash" aria-hidden="true"></i> מחק לצמיתות</button>`}
+        </div>
+      </div>`;
   },
   render(){
     const body=document.querySelector('#modal .mbody'); if(!body)return;
+    const groups=this.groups.map(g=>this.groupRow(g)).join('');
     const rows=this.items.map(t=>`<div class="bt-row">
         <div class="bt-main">
           <div class="bt-title">${esc(t.title||'—')}${t.sub_count?`<span class="bt-subs" title="תת-פריטים שיחזרו יחד איתו"><i class="fa-solid fa-diagram-next"></i> ${t.sub_count}</span>`:''}</div>
@@ -15498,8 +15558,10 @@ const BoardTrash = {
         <button class="bt-menu" title="אפשרויות" onclick="BoardTrash.menu(event,${t.id})"><i class="fa-solid fa-ellipsis-vertical"></i></button>
       </div>`).join('');
     setHTML(body, `<div style="font-size:12.5px;color:var(--text-muted);margin-bottom:12px">
-        <i class="fa-solid fa-circle-info"></i> פריט שנמחק נשמר כאן ${this.retention} ימים וניתן לשחזור. בתום התקופה הוא נמחק לצמיתות.</div>
-      ${rows||'<div class="empty" style="padding:38px"><i class="fa-regular fa-trash-can"></i><div>סל המחזור ריק</div></div>'}`);
+        <i class="fa-solid fa-circle-info"></i> פריט או קבוצה שנמחקו נשמרים כאן ${this.retention} ימים וניתן לשחזר אותם. קבוצה משוחזרת יחד עם כל הפריטים שבה. בתום התקופה הם נמחקים לצמיתות.</div>
+      ${groups?`${rows?'<div class="bt-sec">קבוצות</div>':''}${groups}`:''}
+      ${rows?`${groups?'<div class="bt-sec">פריטים</div>':''}${rows}`:''}
+      ${(groups||rows)?'':'<div class="empty" style="padding:38px"><i class="fa-regular fa-trash-can"></i><div>סל המחזור ריק</div></div>'}`);
   },
   menu(e,id){
     e.stopPropagation();
@@ -15538,9 +15600,15 @@ const BoardTrash = {
       </div>`);
   },
   async restore(id){
-    try{ await api('/api/tasks/'+id+'/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe({})}); }
+    let r=null;
+    try{ r=await api('/api/tasks/'+id+'/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe({})}); }
     catch(e){ toast(e.detail||'השחזור נכשל'); return; }
-    toast('הפריט שוחזר');
+    /* An item whose own group is itself in the bin cannot go back where it
+       was, so the server files it in another group and names that group.
+       Saying only "שוחזר" would send the person looking for it in the old
+       place — the one place it is not. */
+    if(r&&r.moved_to_group) toastAction(`הפריט שוחזר לקבוצה "${r.moved_to_group}" — הקבוצה המקורית שלו בסל המחזור`);
+    else toast('הפריט שוחזר');
     const b=await api('/api/boards/'+st.board.id); st.board=b; renderView();
     await this.open();   // reopen the bin, which "view" may have replaced
   },
@@ -15555,6 +15623,53 @@ const BoardTrash = {
       },
       {title:'מחיקה לצמיתות', confirmText:'מחק לצמיתות',
        note:'אי אפשר לשחזר אותו לאחר מכן.'});
+  },
+  /* Bring a whole group back, with every item that went to the bin with it.
+     Called from the bin and from the undo on deleteGroup's toast — `inBin`
+     says which, because only the bin has a list to redraw; the toast's board
+     just needs fetching again.
+
+     What the restore does NOT undo is said out loud: deleting the group
+     paused the automations that pointed at it, and the server deliberately
+     leaves them paused (a rule that fired the moment its group reappeared
+     would surprise more than it helps). A plain "שוחזרה" would leave them
+     silently off, which is exactly the kind of thing nobody notices for a
+     week — so they are named, and the toast stays until it is read. */
+  async restoreGroup(gid,inBin=true){
+    const bid=st.board&&st.board.id;
+    let r;
+    try{ r=await api('/api/groups/'+gid+'/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe({})}); }
+    catch(e){ toast((e&&typeof e.detail==='string'&&e.detail)||'שחזור הקבוצה נכשל'); return null; }
+    const name=(r&&r.name)||((this.groups.find(x=>x.id===gid)||{}).name)||'';
+    const n=(r&&r.items)||0;
+    const msg=n?`הקבוצה "${name}" שוחזרה עם ${this.count(n)}`:`הקבוצה "${name}" שוחזרה`;
+    const paused=(r&&r.automations_still_paused)||[];
+    if(paused.length){
+      const names=paused.map(a=>a.name||('אוטומציה '+a.id));
+      const shown=names.length>4?names.slice(0,3).concat(`ועוד ${names.length-3}`):names;
+      toastAction(msg+` · ${paused.length===1?'אוטומציה אחת נשארה מושהית':paused.length+' אוטומציות נשארו מושהות'} ויש להפעיל ${paused.length===1?'אותה':'אותן'} מחדש:`,
+        {details:shown,ms:15000});
+    }else toast(msg);
+    if(bid&&st.board&&st.board.id===bid) await openBoard(bid);
+    if(inBin) await this.open();
+    return r;
+  },
+  purgeGroup(gid){
+    const g=this.groups.find(x=>x.id===gid)||{};
+    const n=g.item_count||0;
+    askConfirm(n?`למחוק לצמיתות את הקבוצה "${g.name||''}" ו־${n===1?'הפריט שבה':n+' הפריטים שבה'}? לא ניתן לבטל.`
+                :`למחוק לצמיתות את הקבוצה "${g.name||''}"? לא ניתן לבטל.`,
+      async()=>{
+        let r;
+        try{ r=await api('/api/boards/'+st.board.id+'/trash/groups/'+gid+'?actor_id='+meId(),{method:'DELETE'}); }
+        catch(e){ toast((e&&typeof e.detail==='string'&&e.detail)||'המחיקה נכשלה'); await this.open(); return; }
+        const k=(r&&r.items!=null)?r.items:n;
+        toast(k?`הקבוצה ו־${this.count(k)} נמחקו לצמיתות`:'הקבוצה נמחקה לצמיתות');
+        await openBoard(st.board.id);
+        await this.open();   // the confirm replaced the dialog — reopen on the fresh list
+      },
+      {title:'מחיקה לצמיתות', confirmText:'מחק לצמיתות',
+       note:'הפריטים, התגובות וההיסטוריה שלהם יימחקו יחד עם הקבוצה.'});
   },
 };
 const Trash = {
@@ -28860,16 +28975,43 @@ async function deleteGroup(gid){
 
      Only when the board came from a backend old enough not to send it does the
      number have to go, and then what is left is the part that is true of every
-     group whatever its size: the items move, they are not deleted. */
+     group whatever its size: everything in it goes to the bin with it.
+
+     And what the note promises changed. It used to say the items moved to
+     «ללא קבוצה» and were not deleted — true then, and the reason a deleted
+     group could not be brought back: its items were already scattered into
+     the bucket. Now the group and its items go to the board's recycle bin
+     together, leave the board together, and come back together, so the note
+     says that, and says for how long. */
   const part=(typeof boardRowsPartial==='function')&&boardRowsPartial();
-  const line=(known==null&&part) ? 'הפריטים שבקבוצה יעברו ל״ללא קבוצה״ — הם לא נמחקים. הלוח גדול ונטען בהדרגה, '
-                                   +'ולכן לא ניתן להציג כאן את מספרם המדויק.'
-                                 : (n?`${n} הפריטים שבה יעברו ל״ללא קבוצה״ — הם לא נמחקים.`:'הקבוצה ריקה.');
+  const days=(typeof BoardTrash!=='undefined'&&BoardTrash.retention)||60;
+  const back=`ניתן לשחזר אותם במשך ${days} יום.`;
+  const line=(known==null&&part) ? `הקבוצה וכל הפריטים שבה יועברו לסל המחזור של הלוח. ${back} הלוח גדול ונטען בהדרגה, `
+                                   +'ולכן לא ניתן להציג כאן את מספר הפריטים המדויק.'
+                                 : (n?`הקבוצה ו־${n===1?'הפריט שבה':n+' הפריטים שבה'} יועברו לסל המחזור של הלוח. ${back}`
+                                     :`הקבוצה ריקה. היא תועבר לסל המחזור של הלוח, וניתן לשחזר אותה במשך ${days} יום.`);
   askConfirm('למחוק את הקבוצה'+(g?` "${g.name}"`:'')+'?',async()=>{
+    let r;
     try{
-      await api('/api/groups/'+gid+'?actor_id='+meId(),{method:'DELETE'});
-      toast('הקבוצה נמחקה');await openBoard(st.board.id);
-    }catch(e){ toast((e&&e.detail)||'שגיאה במחיקה'); }
+      r=await api('/api/groups/'+gid+'?actor_id='+meId(),{method:'DELETE'});
+    }catch(e){ toast((e&&e.detail)||'שגיאה במחיקה'); return; }
+    /* The undo is the restore route, offered right where the deletion is
+       reported — the bin is two clicks away and most "oops" happen in the
+       next three seconds. The automations the server paused are part of what
+       happened, so they are said here too: the undo brings the group back but
+       leaves them paused (restoreGroup says so again when it runs). */
+    const name=(r&&r.name)||(g&&g.name)||'';
+    const k=(r&&r.items!=null)?r.items:(known!=null||!part?n:null);
+    const msg=k?`הקבוצה "${name}" ו־${k===1?'פריט אחד':k+' פריטים'} הועברו לסל המחזור`
+                :`הקבוצה "${name}" הועברה לסל המחזור`;
+    const susp=(r&&r.automations_suspended)||0;
+    if(typeof toastAction==='function')
+      toastAction(msg,{
+        details:susp?[susp===1?'אוטומציה אחת שתלויה בקבוצה הושהתה':`${susp} אוטומציות שתלויות בקבוצה הושהו`]:[],
+        label:(r&&gid!=null)?'בטל':'', ariaLabel:`שחזר את הקבוצה ${name} מסל המחזור`,
+        onAction:()=>BoardTrash.restoreGroup(gid,false)});
+    else toast(msg);
+    await openBoard(st.board.id);
   },{title:'מחיקת קבוצה',confirmText:'מחק',
      note:dep?null:line,
      noteHTML:dep?`<div class="ci-row">${esc(line)}</div>`+dep:null});

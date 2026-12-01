@@ -25,7 +25,7 @@ it had simply not been told about.
 
 **Items that belong to no group of this board go to "null"** — the id the
 board's synthetic "ללא קבוצה" heading carries. An item can hold no group at all
-(a public form submits one that way) or a group that went away under it, and
+(a public form submits one that way), and
 counting those anywhere else, or not at all, is exactly the case where the
 headers stop adding up to the board's own total. The key is there only when it
 holds something.
@@ -265,12 +265,13 @@ def test_the_null_key_stays_away_while_every_item_has_a_group(client, admin_id, 
     assert "null" not in _counts(client, bid, admin_id)
 
 
-def test_an_item_whose_group_was_deleted_under_it_moves_into_the_null_bucket(
+def test_a_deleted_groups_count_leaves_with_it_and_returns_with_its_restore(
         client, admin_id, boards):
-    """Deleting a group does not delete its items — they fall back to "ללא
-    קבוצה". So the board's total does not move at all, and the only thing that
-    changes is which header the items are counted under. A map that simply
-    dropped the gone group's entry would lose them from the sum."""
+    """Deleting a group takes its items to the recycle bin with it (since
+    2026-12-01 — they used to fall back to "ללא קבוצה"). So its entry leaves
+    the map, the board's total drops by exactly what it held, nothing turns up
+    under "null", and the sum still matches — _counts refuses otherwise. A
+    restore puts the entry and the total back as they were."""
     bid = _board(client, admin_id, boards, "קבוצה שנמחקה")
     gid = _group(client, admin_id, bid, "זמנית")
     for i in range(3):
@@ -280,11 +281,20 @@ def test_an_item_whose_group_was_deleted_under_it_moves_into_the_null_bucket(
 
     r = client.delete(f"/api/groups/{gid}", headers=AS(admin_id))
     assert r.status_code == 200, r.text
-    counts = _counts(client, bid, admin_id)
-    assert str(gid) not in counts, "a group that is gone still has a header"
-    assert counts["null"] == 3, counts
-    assert _board_json(client, bid, admin_id)["item_count"] == before, \
-        "deleting a group lost its items from the board's total"
+    try:
+        counts = _counts(client, bid, admin_id)
+        assert str(gid) not in counts, "a group in the bin still has a header"
+        assert "null" not in counts, ("its items fell into «ללא קבוצה» instead of "
+                                      "going to the bin with the group")
+        assert _board_json(client, bid, admin_id)["item_count"] == before - 3, \
+            "the board's total still counts items that are in the bin"
+
+        r = client.post(f"/api/groups/{gid}/restore", json={}, headers=AS(admin_id))
+        assert r.status_code == 200, r.text
+        assert _counts(client, bid, admin_id)[str(gid)] == 3
+        assert _board_json(client, bid, admin_id)["item_count"] == before
+    finally:
+        client.post(f"/api/groups/{gid}/restore", json={}, headers=AS(admin_id))
 
 
 def test_a_group_does_not_count_an_item_that_lives_on_another_board(

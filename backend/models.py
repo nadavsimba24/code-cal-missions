@@ -846,6 +846,13 @@ class Group(Base):
     color = Column(String(7))
     task_status = Column(SAEnum(TaskStatus), default=TaskStatus.TODO)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    # A deleted group goes to its board's recycle bin with its items, the way a
+    # deleted item does, rather than being destroyed and leaving its items to
+    # fall into "ללא קבוצה" — which turned one click into a board-wide reshuffle
+    # nobody could take back. The row keeps its name, colour and position, so a
+    # restore puts the shelf back exactly where it stood. NULL = live group.
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     board = relationship("Board", back_populates="groups")
     tasks = relationship("Task", back_populates="group", order_by="Task.position")
 
@@ -857,6 +864,12 @@ class Task(Base):
     # a restore brings the item back whole rather than as a husk.
     deleted_at = Column(DateTime, nullable=True)
     deleted_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # The group whose deletion took this item to the bin, or NULL when the item
+    # was deleted on its own. It is what tells "comes back with its group" from
+    # "was already in the bin before the group went": restoring a group must
+    # bring back the first kind and leave the second exactly where it was, and
+    # deleted_at alone cannot tell them apart.
+    deleted_with_group = Column(Integer, nullable=True)
     board_id = Column(Integer, ForeignKey("boards.id"))
     group_id = Column(Integer, ForeignKey("groups.id"))
     parent_id = Column(Integer, ForeignKey("tasks.id"))

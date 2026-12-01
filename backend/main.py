@@ -616,6 +616,16 @@ def _migrate():
             conn.execute(text("ALTER TABLE tasks ADD COLUMN deleted_at DATETIME"))
         if "deleted_by" not in tcols:
             conn.execute(text("ALTER TABLE tasks ADD COLUMN deleted_by INTEGER"))
+        # groups: their own place in the board's recycle bin, and the item-side
+        # stamp that says which group's deletion took an item there — see
+        # Group.deleted_at and Task.deleted_with_group for why both are needed
+        gcols = {r[1] for r in conn.execute(text("PRAGMA table_info(groups)"))}
+        if gcols and "deleted_at" not in gcols:
+            conn.execute(text("ALTER TABLE groups ADD COLUMN deleted_at DATETIME"))
+        if gcols and "deleted_by" not in gcols:
+            conn.execute(text("ALTER TABLE groups ADD COLUMN deleted_by INTEGER"))
+        if "deleted_with_group" not in tcols:
+            conn.execute(text("ALTER TABLE tasks ADD COLUMN deleted_with_group INTEGER"))
         # environments: primary-workspace flag (may predate the column)
         ecols = {r[1] for r in conn.execute(text("PRAGMA table_info(environments)"))}
         if ecols and "is_primary" not in ecols:
@@ -787,6 +797,10 @@ else:
         "ALTER TABLE boards ADD COLUMN IF NOT EXISTS deleted_by INTEGER",
         "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP",
         "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_by INTEGER",
+        # a deleted group's place in the bin — see the SQLite side
+        "ALTER TABLE groups ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP",
+        "ALTER TABLE groups ADD COLUMN IF NOT EXISTS deleted_by INTEGER",
+        "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_with_group INTEGER",
         "ALTER TABLE environments ADD COLUMN IF NOT EXISTS is_primary BOOLEAN DEFAULT FALSE",
         "ALTER TABLE environments ADD COLUMN IF NOT EXISTS created_by INTEGER",
         "ALTER TABLE environment_members ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'member'",
@@ -1987,11 +2001,19 @@ def _board_visibility(b):
 #
 # The bin itself, restore and permanent delete opt out with
 # .execution_options(include_deleted=True); they are the only code that should.
+#
+# A deleted group falls under the same rule, for the same reason and more so:
+# a group is read by the board load, the kanban, every group picker in the
+# automation builder, the form's target, move-to-group, the import, counts
+# and positions — and every one that missed a filter would offer, or write
+# into, a shelf that is not on the board. Under this hook board.groups and
+# every db.query(Group) simply do not see it.
 @event.listens_for(Session, "do_orm_execute")
 def _hide_deleted_tasks(state):
     if state.is_select and not state.execution_options.get("include_deleted", False):
         state.statement = state.statement.options(
-            with_loader_criteria(Task, lambda cls: cls.deleted_at.is_(None), include_aliases=True)
+            with_loader_criteria(Task, lambda cls: cls.deleted_at.is_(None), include_aliases=True),
+            with_loader_criteria(Group, lambda cls: cls.deleted_at.is_(None), include_aliases=True),
         )
 
 
@@ -15750,13 +15772,26 @@ def _purge_expired_tasks(db, board_id=None):
     """Hard-delete items whose retention window has passed. Run when a bin is
     read, so no scheduler is needed — the same approach the board bin uses."""
     cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=RECYCLE_BIN_DAYS)
+    # Expired groups first, and with their items: the items carry the same
+    # deletion stamp and would expire on this same pass anyway, but taking them
+    # one by one below would leave the group row behind with nothing on it —
+    # a bin entry promising "N items" that restores an empty shelf.
+    gq = (_deleted_groups_q(db)
+          .filter(Group.deleted_at != None, Group.deleted_at < cutoff))      # noqa: E711
+    if board_id is not None:
+        gq = gq.filter(Group.board_id == board_id)
+    groups_gone = [g.id for g in gq.all()]
+    for gid in groups_gone:
+        _hard_delete_group(db, gid)
+    if groups_gone:
+        db.flush()
     q = _deleted_tasks_q(db).filter(Task.deleted_at != None, Task.deleted_at < cutoff)  # noqa: E711
     if board_id is not None:
         q = q.filter(Task.board_id == board_id)
     gone = [t.id for t in q.all()]
     for tid in gone:
         _hard_delete_task(db, tid)
-    if gone:
+    if gone or groups_gone:
         db.commit()
     return gone
 
@@ -15775,6 +15810,68 @@ def _hard_delete_task(db, task_id):
         db.delete(t)
 
 
+# ── the board's own recycle bin: groups ──────────────────────────────
+# A deleted group keeps its row (name, colour, position) and its items keep
+# their group_id; each of those items is stamped deleted_with_group so the bin
+# can tell "came with the group" from "was binned on its own before". The
+# global hook hides the group exactly as it hides an item.
+def _deleted_groups_q(db):
+    """Groups the bin cares about — the hook hides them from everything else."""
+    return db.query(Group).execution_options(include_deleted=True)
+
+
+def _hard_delete_group(db, group_id):
+    """Remove a binned group for good, with the items that were deleted with it.
+
+    Every other row that still names the group lets go of it BEFORE the row is
+    deleted, and "every" means the bin too: an item binned on its own while it
+    sat on this shelf keeps its group_id, and on Postgres that single row made
+    the DELETE fail on tasks_group_id_fkey — «שגיאה במחיקה» (board 294,
+    2026-11-29). SQLite does not enforce the key, which is why no local run
+    saw it. A bulk UPDATE is not a select, so the hook does not narrow it; such
+    an item, restored later, lands in the board's first group (restore_task).
+    """
+    g = _deleted_groups_q(db).filter(Group.id == group_id).first()
+    if not g:
+        return 0
+    # board_id first, so the board index answers rather than a scan of
+    # every board's items — deleted_with_group has no index of its own
+    rows = _deleted_tasks_q(db).filter(Task.board_id == g.board_id,
+                                       Task.deleted_with_group == group_id).all()
+    tops = [t.id for t in rows if t.parent_id is None]
+    # parents first: _hard_delete_task walks down from each, and a sub-item
+    # stamped with the group whose parent was not (cannot happen today) is
+    # still taken by the second pass rather than left holding the key
+    for tid in tops + [t.id for t in rows if t.parent_id is not None]:
+        _hard_delete_task(db, tid)
+    db.flush()
+    db.query(Task).filter(Task.group_id == group_id).update(
+        {Task.group_id: None}, synchronize_session=False)
+    _next = (db.query(Group).filter(Group.board_id == g.board_id, Group.id != group_id)
+               .order_by(Group.position, Group.id).first())
+    db.query(FormView).filter(FormView.target_group_id == group_id).update(
+        {FormView.target_group_id: _next.id if _next else None},
+        synchronize_session=False)
+    # the ORM may still hold tasks loaded through g.tasks with the old id;
+    # expiring is what keeps the delete below from writing them back
+    db.expire_all()
+    g = _deleted_groups_q(db).filter(Group.id == group_id).first()
+    if g:
+        db.delete(g)
+    return len(tops)
+
+
+def _trash_group_json(db, g, users):
+    days_left = RECYCLE_BIN_DAYS - (datetime.now(timezone.utc).replace(tzinfo=None) - g.deleted_at).days
+    n = (_deleted_tasks_q(db).filter(Task.board_id == g.board_id,
+                                     Task.deleted_with_group == g.id,
+                                     Task.parent_id == None).count())        # noqa: E711
+    return {"id": g.id, "name": g.name, "color": g.color,
+            "deleted_at": g.deleted_at, "deleted_by": g.deleted_by,
+            "deleted_by_name": users.get(g.deleted_by, "—"),
+            "item_count": n, "days_left": max(0, days_left)}
+
+
 def _trash_task_json(db, t, users):
     days_left = RECYCLE_BIN_DAYS - (datetime.now(timezone.utc).replace(tzinfo=None) - t.deleted_at).days
     subs = _deleted_tasks_q(db).filter(Task.parent_id == t.id).count()
@@ -15791,6 +15888,16 @@ def board_trash(board_id: int, actor_id: int = Depends(current_user_id)):
 
     Only top-level items are listed: a sub-item is deleted with its parent and
     restored with it, so listing both would offer a restore that does nothing.
+    For the same reason an item that went to the bin WITH its group is not
+    listed among the items: it is under its group in "groups", and comes back
+    with it.
+
+    Groups are listed to everyone who may read the board except an
+    assigned_only member. A group is structure, which every other role sees
+    on the board anyway; but its item_count counts items that member may not
+    see, and a count is an item's content as much as its row is (see
+    _assigned_only_ids). They could not restore one in any case — that takes
+    an editor.
     """
     with Session(engine) as db:
         b = db.query(Board).filter(Board.id == board_id).first()
@@ -15802,14 +15909,20 @@ def board_trash(board_id: int, actor_id: int = Depends(current_user_id)):
         users = {u.id: u.name for u in db.query(User).all()}
         rows = (_deleted_tasks_q(db)
                 .filter(Task.board_id == board_id, Task.deleted_at != None,  # noqa: E711
-                        Task.parent_id == None)                              # noqa: E711
+                        Task.parent_id == None,                              # noqa: E711
+                        Task.deleted_with_group == None)                     # noqa: E711
                 .order_by(Task.deleted_at.desc()).all())
         # filtered, not refused: an assigned_only member's bin is their own
         # items in it, the same cut their board is
         _vis = _assigned_only_ids(db, board_id, actor_id)
         if _vis is not None:
             rows = [t for t in rows if t.id in _vis]
+        groups = [] if _vis is not None else (
+            _deleted_groups_q(db)
+            .filter(Group.board_id == board_id, Group.deleted_at != None)    # noqa: E711
+            .order_by(Group.deleted_at.desc(), Group.id.desc()).all())
         return {"items": [_trash_task_json(db, t, users) for t in rows],
+                "groups": [_trash_group_json(db, g, users) for g in groups],
                 "retention_days": RECYCLE_BIN_DAYS}
 
 
@@ -15820,21 +15933,35 @@ def restore_task(task_id: int, data: dict = None, actor_id: int = Depends(curren
         if not t or not t.deleted_at:
             raise HTTPException(404, "item not in the recycle bin")
         _require_board_edit(db, t.board_id, actor_id)
-        # the group it lived in may itself be gone; put it back where it can be seen
+        # The group it lived in may itself be gone — destroyed, or in the bin
+        # (the hook hides a binned group from this select just as it hides a
+        # destroyed one). Put the item back where it can be seen, and say
+        # where: an item that reappears on a shelf other than its own looks
+        # lost unless the answer names the shelf.
+        moved_to = None
         g = db.query(Group).filter(Group.id == t.group_id, Group.board_id == t.board_id).first()
         if not g:
             g = db.query(Group).filter(Group.board_id == t.board_id).order_by(Group.position).first()
             t.group_id = g.id if g else None
+            moved_to = g.name if g else None
+        # an item that went with its group and is taken back on its own stops
+        # belonging to that group's restore — otherwise restoring the group
+        # later would count it, and the bin would list it under the group
         for sub in _deleted_tasks_q(db).filter(Task.parent_id == task_id).all():
             sub.deleted_at = None
             sub.deleted_by = None
+            sub.deleted_with_group = None
+            if moved_to is not None or t.group_id is None:
+                sub.group_id = t.group_id
         t.deleted_at = None
         t.deleted_by = None
+        t.deleted_with_group = None
         _audit(db, task_id, "restore", field="item", old=None, new=t.title, user_id=actor_id)
-        _bid = t.board_id
+        _bid, _gid = t.board_id, t.group_id
         db.commit()
         bus.publish("task.created", board_id=_bid, task_id=task_id, actor_id=actor_id)
-        return {"status": "restored", "id": task_id}
+        return {"status": "restored", "id": task_id, "group_id": _gid,
+                "moved_to_group": moved_to}
 
 
 @app.delete("/api/boards/{board_id}/trash/{task_id}")
@@ -15849,6 +15976,71 @@ def purge_task(board_id: int, task_id: int, actor_id: int = Depends(current_user
         _hard_delete_task(db, task_id)
         db.commit()
         return {"status": "purged", "id": task_id}
+
+
+@app.post("/api/groups/{group_id}/restore")
+def restore_group(group_id: int, actor_id: int = Depends(current_user_id)):
+    """Bring a group back out of the bin, in place, with the items that left
+    with it — and only those: an item binned on its own before the group went
+    keeps its own deletion, and is restored (or not) from the item list.
+
+    The rules paused when the group was deleted stay paused. Coming back is
+    not the same as having been checked — the reason restore_board leaves a
+    board's rules stopped — and a rule that switched itself on during a
+    restore would move or create items before anybody looked at it. The
+    answer names the ones still paused, so the person restoring can go and
+    re-enable them on purpose.
+    """
+    with Session(engine) as db:
+        g = _deleted_groups_q(db).filter(Group.id == group_id).first()
+        if not g or not g.deleted_at:
+            raise HTTPException(404, "הקבוצה אינה בסל המחזור")
+        b = db.query(Board).filter(Board.id == g.board_id).first()
+        if not b or b.deleted_at:
+            raise HTTPException(404, "board not found")
+        _require_board_edit(db, g.board_id, actor_id)
+        rows = _deleted_tasks_q(db).filter(Task.board_id == g.board_id,
+                                           Task.deleted_with_group == group_id).all()
+        for t in rows:
+            t.deleted_at = None
+            t.deleted_by = None
+            t.deleted_with_group = None
+        # Same position, name and colour: none of them was ever touched. Two
+        # groups can come to share a position if one was added meanwhile; the
+        # board orders by position and then id, so both still show, and the
+        # next drag renumbers them.
+        g.deleted_at = None
+        g.deleted_by = None
+        _log_board(db, g.board_id, "restore", field="group", new=g.name, actor=actor_id)
+        db.flush()
+        still = [{"id": d["id"], "name": d["name"]}
+                 for d in _automation_dependents(db, b, "group", group_id)
+                 if d["board_id"] == b.id and d["status"] != "active"]
+        _bid, _name = g.board_id, g.name
+        n = sum(1 for t in rows if t.parent_id is None)
+        db.commit()
+        bus.publish("board.changed", board_id=_bid, actor_id=actor_id)
+        return {"status": "restored", "id": group_id, "name": _name, "items": n,
+                "automations_still_paused": still}
+
+
+@app.delete("/api/boards/{board_id}/trash/groups/{group_id}")
+def purge_trashed_group(board_id: int, group_id: int, actor_id: int = Depends(current_user_id)):
+    """Permanent. Board admins only, like purge_task — nothing brings it back,
+    and it takes every item that went to the bin with the group."""
+    with Session(engine) as db:
+        g = (_deleted_groups_q(db)
+             .filter(Group.id == group_id, Group.board_id == board_id).first())
+        if not g or not g.deleted_at:
+            raise HTTPException(404, "הקבוצה אינה בסל המחזור")
+        if not _is_board_admin(db, board_id, actor_id):
+            raise HTTPException(403, "רק מנהל הלוח יכול למחוק לצמיתות")
+        _name = g.name
+        n = _hard_delete_group(db, group_id)
+        _log_board(db, board_id, "purge", field="group", old=_name, actor=actor_id)
+        db.commit()
+        bus.publish("board.changed", board_id=board_id, actor_id=actor_id)
+        return {"status": "purged", "id": group_id, "items": n}
 
 
 @app.get("/api/boards/{board_id}/trash/{task_id}")
@@ -17700,6 +17892,20 @@ def create_task(data: dict, request: Request = None,
         # board grants an implicit viewer role: being able to SEE a board must
         # not mean being able to add to it.
         _require_board_edit(db, board_id, actor_id)
+        # A group in the recycle bin is not a place an item can be created
+        # into. The id still arrives from a tab that loaded the board before
+        # somebody deleted the group, and written as sent it filed a live item
+        # under a shelf the board no longer shows — invisible to everybody,
+        # and then dragged back into the bin's restore along with the group.
+        # Only the binned case is refused: an id that never named a group is
+        # left to behave as it always has, and so is a group inherited from a
+        # parent: a sub-item's group can lag behind its parent's moves, and a
+        # sub-item is shown under its parent whatever group it carries.
+        if data.get("group_id") is not None:
+            _gb = (db.query(Group.deleted_at).execution_options(include_deleted=True)
+                     .filter(Group.id == group_id).first())
+            if _gb is not None and _gb[0] is not None:
+                raise HTTPException(404, "הקבוצה נמצאת בסל המחזור")
         # "Below this sub-item" — checked now, before anything is written, so
         # a bad anchor refuses the whole create instead of leaving a row at
         # the bottom. Only a sibling under the SAME parent is an anchor: one
@@ -35777,46 +35983,80 @@ def reorder_groups_api(data: dict, actor_id: int = Depends(current_user_id)):
 
 @app.delete("/api/groups/{group_id}")
 def delete_group_api(group_id: int, actor_id: int = Depends(current_user_id)):
+    """Put a group in the board's recycle bin, with every item in it.
+
+    It used to be destroyed outright, its items dropping into "ללא קבוצה".
+    That made one click a board-wide reshuffle nobody could take back: the
+    shelf was gone, and with it the only record of which items had stood on
+    it together. Now the group and its items leave the board as one thing and
+    come back as one thing (restore_group), for RECYCLE_BIN_DAYS — the way
+    monday treats a deleted group, and the way this board already treats a
+    deleted item.
+    """
     with Session(engine) as db:
-        g = db.query(Group).filter(Group.id == group_id).first()
+        g = db.query(Group).filter(Group.id == group_id).first()   # a binned group is not found
         if not g:
             raise HTTPException(404, "group not found")
         _require_board_edit(db, g.board_id, actor_id)   # board editors+ only
-        # Detach tasks instead of deleting them — they fall back to "ללא קבוצה"
         _bid = g.board_id
         # "מחיקת ... קבוצה — השהיה והודעה לבעלים ולמנהלי הלוח", and worked out
-        # while the group is still there: afterwards there is nothing to match
-        _suspend_dependents(db, db.query(Board).filter(Board.id == _bid).first(),
-                            "group", group_id, actor_id, g.name)
-        # Recorded before the delete, while the name is still there to record.
-        # The items are not deleted with it — they fall back to "ללא קבוצה" —
-        # so this line is the only trace that the shelf they were on ever
-        # existed, and the only place its name survives.
+        # while the group is still there: afterwards there is nothing to match.
+        # Paused and not resumed on a restore — see restore_group.
+        _paused = _suspend_dependents(db, db.query(Board).filter(Board.id == _bid).first(),
+                                      "group", group_id, actor_id, g.name)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        # The LIVE items only — the global hook already leaves the bin out of
+        # this select, and that is the point: an item deleted on its own before
+        # the group went keeps its own deletion, with deleted_with_group left
+        # NULL, so restoring the group does not resurrect something somebody
+        # binned deliberately last week.
+        #
+        # Top-level items of the group, and then everything under them by
+        # parent rather than by group_id: a sub-item's group_id is stamped from
+        # its parent at creation and does not follow the parent's later moves,
+        # so "group_id == this group" both misses sub-items of items that moved
+        # in and catches sub-items of items that moved out — the second would
+        # take a sub-item off a live item on another shelf.
+        tops = (db.query(Task).filter(Task.group_id == group_id, Task.board_id == _bid,
+                                      Task.parent_id == None).all())       # noqa: E711
+        gone, frontier = [], [t.id for t in tops]
+        for t in tops:
+            t.deleted_at, t.deleted_by, t.deleted_with_group = now, actor_id, group_id
+        while frontier:
+            gone.extend(frontier)
+            subs = db.query(Task).filter(Task.parent_id.in_(frontier)).all()
+            for s in subs:
+                s.deleted_at, s.deleted_by, s.deleted_with_group = now, actor_id, group_id
+            frontier = [s.id for s in subs if s.id not in gone]
+        # the same promise delete_task keeps for one item: a run waiting on
+        # something that has left the board is called off, not left to fire
+        _cancel_waiting_for_tasks(db, gone, actor_id, "הקבוצה נמחקה")
+        # One line in the board log, not one per item: the items did not each
+        # get deleted, the shelf did, and two hundred "נמחק" rows would bury
+        # the one event that happened. new_value is left empty so the line
+        # shows the group's name, the way the create line beside it does.
         _log_board(db, _bid, "delete", field="group", old=g.name, actor=actor_id)
-        # Every row that points at the group lets go of it BEFORE the delete,
-        # and "every" includes the recycle bin. The detach used to be an ORM
-        # select, which _hide_deleted_tasks narrows to live items — so a
-        # trashed item kept its group_id, and Postgres refused the DELETE on
-        # tasks_group_id_fkey: «שגיאה במחיקה» on any group that had ever had
-        # an item deleted out of it (board 294, 2026-11-29). SQLite does not
-        # enforce the key, which is why no local run or test ever saw it.
-        # A bulk UPDATE is not a select, so the filter does not apply; an item
-        # restored from the bin later lands in "ללא קבוצה" like its live
-        # neighbours did.
-        db.query(Task).filter(Task.group_id == group_id).update(
-            {Task.group_id: None}, synchronize_session=False)
-        # …and a form whose submissions land in this group would be the next
-        # refusal on the same key. It moves to the board's first remaining
-        # group — the default a form is given at publish — or to none.
+        # A form whose submissions land in this group would go on filing new
+        # items into the bin, where nobody would ever see them. It moves to the
+        # board's first remaining group — the default a form is given at
+        # publish — or to none, as it did when a delete was final; a restore
+        # does not move it back, since somebody may have chosen anew meanwhile.
         _next = (db.query(Group).filter(Group.board_id == _bid, Group.id != group_id)
                    .order_by(Group.position, Group.id).first())
         db.query(FormView).filter(FormView.target_group_id == group_id).update(
             {FormView.target_group_id: _next.id if _next else None},
             synchronize_session=False)
-        db.delete(g)
+        # group_id is NOT let go of: it is how the items find their way back
+        # onto this shelf. The Postgres key (tasks_group_id_fkey, the board 294
+        # refusal) is only a concern for a row that is really deleted, and
+        # that is purge_trashed_group's job.
+        g.deleted_at, g.deleted_by = now, actor_id
+        _name = g.name
         db.commit()
         bus.publish("board.changed", board_id=_bid, actor_id=actor_id)
-        return {"status": "deleted"}
+        return {"status": "deleted", "id": group_id, "name": _name,
+                "items": len(tops), "restorable_until_days": RECYCLE_BIN_DAYS,
+                "automations_suspended": _paused}
 
 # ── Citizens & Permits ──────────────────────────────────────────────
 

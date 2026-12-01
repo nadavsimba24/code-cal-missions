@@ -2,9 +2,11 @@
    will not.
 
    Nothing ever stopped a group being removed — not the first one, not "בתכנון",
-   not the one carrying the backlog status; the server deletes any of them and
-   detaches their items (tests/test_group_delete_any.py holds that down). What
-   made it look otherwise lived in this one function.
+   not the one carrying the backlog status; the server deletes any of them.
+   Since 2026-12-01 a deleted group goes to the board's recycle bin WITH its
+   items, and comes back with them (tests/test_group_recycle_bin.py) — it no
+   longer drops them into "ללא קבוצה". What made deletion look impossible
+   lived in this one function.
 
    The question was a native confirm(), the only dialog in the app that was not
    ours. A browser may suppress it — a second dialog in quick succession, or
@@ -46,8 +48,10 @@ ck('and the blanket message is only the fallback, for when there is no reason',
 
 ck('the group is named in the question, so it is clear which one is going',
    /askConfirm\('למחוק את הקבוצה'\+\(g\?` "\$\{g\.name\}"`:''\)/.test(fn), fn);
-ck('the note promises what the server actually does — detach, not delete',
-   /יעברו ל״ללא קבוצה״ — הם לא נמחקים/.test(fn));
+ck('the note promises what the server actually does — the group and its items go to the bin, restorable',
+   /יועברו לסל המחזור של הלוח/.test(fn) && /ניתן לשחזר/.test(fn), fn);
+ck('...and no longer promises the old fall into "ללא קבוצה"',
+   !/יעברו ל״ללא קבוצה״/.test(fn), fn);
 ck('it is a destructive dialog: red button, מחק on it',
    /confirmText:'מחק'/.test(fn) && /title:'מחיקת קבוצה'/.test(fn));
 
@@ -103,8 +107,8 @@ ck('on a paged board the note states the group\'s real size, not the rows in han
    /1033/.test(paged) && !/\b2 הפריטים/.test(paged), paged);
 ck('...and it does not hedge when the server has told it the number',
    !/לא ניתן להציג/.test(paged), paged);
-ck('...and it still promises the items move rather than die',
-   /לא נמחקים/.test(paged), paged);
+ck('...and it promises the items go to the bin with the group, restorable for the retention window',
+   /יועברו לסל המחזור של הלוח/.test(paged) && /ניתן לשחזר אותם במשך 60 יום/.test(paged), paged);
 
 const loaded = await note({id:1,groups:[{id:5,name:'ג'}],tasks:rows(3),
                            group_counts:{'5':3}});
@@ -113,14 +117,17 @@ ck('a board holding all its rows says the same number the same way',
 
 const empty = await note({id:1,groups:[{id:5,name:'ג'}],tasks:[],
                           group_counts:{'5':0}});
-ck('an empty group says it is empty rather than counting nothing at you',
-   /^הקבוצה ריקה\.$/.test(empty), empty);
+ck('an empty group says it is empty, and that the group itself goes to the bin and can be restored',
+   /^הקבוצה ריקה\. היא תועבר לסל המחזור של הלוח, וניתן לשחזר אותה במשך 60 יום\.$/.test(empty), empty);
 
 /* the one case where no number can honestly be given: an older backend sends
    no group_counts, and the rows are still arriving */
 const blind = await note({id:1,groups:[{id:5,name:'ג'}],tasks:rows(2)},{partial:true});
-ck('with no count from the server and rows still arriving, it says so instead of guessing',
-   /לא ניתן להציג/.test(blind) && !/\d/.test(blind), blind);
+/* the retention window ("במשך 60 יום") is the one number this note may hold:
+   it is about the bin, not about the group. Any other digit would be an item
+   count, and here there is none to give. */
+ck('with no count from the server and rows still arriving, it says so and states no item count',
+   /לא ניתן להציג/.test(blind) && !/\d/.test(blind.replace(/במשך \d+ יום/g,'')), blind);
 ck('...and never calls such a group empty',
    !/הקבוצה ריקה/.test(blind), blind);
 

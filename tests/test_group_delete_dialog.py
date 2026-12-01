@@ -1,7 +1,9 @@
 """מחיקת קבוצה נשאלת כמו כל מחיקה אחרת, ואומרת למה כשהיא לא מתאפשרת.
 
 Nothing ever stopped a group from being removed — the server deletes any of
-them and detaches their items (test_group_delete_any.py). What made it look
+them, and since 2026-12-01 the group goes to the board's recycle bin with its
+items (test_group_recycle_bin.py) instead of dropping them into "ללא קבוצה";
+the note says so, and that they can be restored. What made it look
 otherwise was this one function: it asked with a native confirm(), the only
 dialog in the app that was not ours, and a browser may suppress that. A
 suppressed confirm() returns false, so pressing מחק did nothing at all and
@@ -12,7 +14,7 @@ The harness reads the function out of index.html under node and names the
 failing case.
 
 It also runs it. The note under the question says how many items are about to
-be moved out of the group, and that number used to be the rows this browser
+go to the bin with the group, and that number used to be the rows this browser
 happened to be holding — `st.board.tasks` filtered by group. Past the paging
 threshold those rows are one page of fifty and can be none at all, so the
 dialog could print "הקבוצה ריקה" over a group holding three thousand items,

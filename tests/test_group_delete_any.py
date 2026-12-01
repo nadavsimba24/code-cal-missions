@@ -2,9 +2,10 @@
 
 A board ships with three groups, and none of them is load-bearing once the board
 exists: the first one, the one named "בתכנון", and the one carrying the backlog
-status are all just groups. Nothing may hold one back, and an item in a deleted
-group is detached rather than deleted — it falls to "ללא קבוצה", where it is
-still on the board and still findable.
+status are all just groups. Nothing may hold one back. Since 2026-12-01 a
+deleted group goes to the board's recycle bin together with its items, and a
+restore brings both back (test_group_recycle_bin.py pins the whole contract);
+the items no longer fall into "ללא קבוצה".
 
 This is a guard against the rule growing back. The reason it is worth writing
 down is that the board's own defaults look privileged from the outside — a new
@@ -44,20 +45,36 @@ def test_every_group_on_a_board_can_go_including_the_last_one(client):
     assert _groups(client, bid) == []
 
 
-def test_the_items_in_a_deleted_group_are_detached_not_deleted(client):
+def test_the_items_in_a_deleted_group_go_to_the_bin_with_it_and_come_back_with_its_restore(client):
     bid = _board(client)
     g = next(x for x in _groups(client, bid) if x["name"] == "בתכנון")
     kept = [client.post("/api/tasks", json={"board_id": bid, "group_id": g["id"],
                                             "title": f"פריט {i}"}).json()["id"]
             for i in range(3)]
+    # a new board ships with sample items in "בתכנון" too; they go with it
+    held = [t["id"] for t in client.get(f"/api/boards/{bid}").json()["tasks"]
+            if t["group_id"] == g["id"]]
+    assert set(kept) <= set(held)
+    try:
+        r = client.delete(f"/api/groups/{g['id']}")
+        assert r.status_code == 200, r.text
+        assert r.json()["items"] == len(held)
 
-    assert client.delete(f"/api/groups/{g['id']}").status_code == 200
+        board = client.get(f"/api/boards/{bid}").json()
+        on_board = {t["id"] for t in board["tasks"]}
+        assert not on_board & set(held), "an item stayed behind when its group left"
+        trash = client.get(f"/api/boards/{bid}/trash").json()
+        assert [x["id"] for x in trash["groups"]] == [g["id"]]
+        assert trash["groups"][0]["item_count"] == len(held)
 
-    board = client.get(f"/api/boards/{bid}").json()
-    survivors = {t["id"]: t for t in board["tasks"]}
-    for tid in kept:
-        assert tid in survivors, "an item was deleted along with its group"
-        assert survivors[tid]["group_id"] is None   # → the "ללא קבוצה" bucket
+        assert client.post(f"/api/groups/{g['id']}/restore", json={}).status_code == 200
+        board = client.get(f"/api/boards/{bid}").json()
+        back = {t["id"]: t for t in board["tasks"]}
+        for tid in held:
+            assert tid in back, "an item did not come back with its group"
+            assert back[tid]["group_id"] == g["id"]
+    finally:
+        client.post(f"/api/groups/{g['id']}/restore", json={})
 
 
 def test_deleting_a_group_that_is_already_gone_says_so(client):
