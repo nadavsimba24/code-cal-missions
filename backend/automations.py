@@ -10,6 +10,8 @@ so a recipe's wording can be improved later without rewriting saved rules.
 """
 
 import re
+import calendar as _calendar
+from datetime import timedelta as _timedelta
 
 import filter_ast          # pure, like this module: no app imports, no database
 
@@ -320,7 +322,77 @@ TOKEN_ANY_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 # takes a signed number of days after it. It is a code and not a name: the
 # builder offers it from a menu and the sentence reads it in words (see
 # date_phrase), so nobody has to type the spelling.
-DATE_OFFSET_RE = re.compile(r"now\.date([+-])(\d{1,3})")
+#
+# Days or months. A contract is renewed "בעוד 3 שנים" and a warranty ends
+# "בעוד 18 חודשים", and neither is a number of days anybody can type: 36
+# months from the 31st is not 1095 days from it, it is the 31st (or the last
+# day of a shorter month). So a trailing "m" counts calendar months, and no
+# suffix — every rule saved before months existed — still counts days.
+#
+# The ceiling used to be 365 days, shared with the before/after-the-due-date
+# triggers. A year was too short for exactly these rules — contracts and
+# warranties run three years and more — so a value written into a cell has
+# its own ceiling, ten years either way. A count past it is not a day count
+# at all: the token is refused as unknown rather than silently cut down to
+# some other date than the one the rule says.
+DATE_OFFSET_RE = re.compile(r"now\.date([+-])(\d{1,4})(m?)")
+MAX_DATE_OFFSET_DAYS = 3650
+MAX_DATE_OFFSET_MONTHS = 120
+
+
+def _offset_in_range(n, unit):
+    return n <= (MAX_DATE_OFFSET_MONTHS if unit == "m" else MAX_DATE_OFFSET_DAYS)
+
+
+def shift_day(day, n, unit="d"):
+    """`day` moved by n days, or by n calendar months ("m").
+
+    A month that has no such day lands on its last one: the 31st of January
+    plus a month is the 28th (or 29th) of February, which is what a person
+    means by "a month after" and not the 3rd of March."""
+    if unit != "m":
+        return day + _timedelta(days=n)
+    total = day.year * 12 + (day.month - 1) + n
+    y, m = divmod(total, 12)
+    return day.replace(year=y, month=m + 1,
+                       day=min(day.day, _calendar.monthrange(y, m + 1)[1]))
+
+
+def unit_words(n, unit):
+    """"3 ימים", "יום", "חודש", "18 חודשים" — n is positive."""
+    if unit == "m":
+        return "חודש" if n == 1 else ("חודשיים" if n == 2 else f"{n} חודשים")
+    return "יום" if n == 1 else ("יומיים" if n == 2 else f"{n} ימים")
+
+
+def date_shift(code):
+    """(signed n, "d"|"m") a now.date±N[m] code moves today by, or None."""
+    m = DATE_OFFSET_RE.fullmatch(str(code or "").strip())
+    if not m:
+        return None
+    n, unit = int(m.group(2)), (m.group(3) or "d")
+    if not _offset_in_range(n, unit):
+        return None
+    return (n if m.group(1) == "+" else -n), unit
+
+
+# ── תאריך מעמודה, ועוד מספר קבוע של ימים או חודשים ──────────────────────────
+# "כשתאריך החתימה משתנה, קבע את תאריך סיום החוזה לתאריך החתימה ועוד 3 שנים" —
+# the same for every item, so the count is in the rule rather than in a
+# column (that is date.add, below). date.from.<date col>.<±N><d|m>: the sign
+# is always written, so the code reads the same in both directions.
+DATE_FROM_RE = re.compile(r"date\.from\.([^.\s{}]+)\.([+-])(\d{1,4})([dm])")
+
+
+def date_from(code):
+    """(date col, signed n, "d"|"m") of a date.from code, or None."""
+    m = DATE_FROM_RE.fullmatch(str(code or "").strip())
+    if not m:
+        return None
+    n, unit = int(m.group(3)), m.group(4)
+    if not _offset_in_range(n, unit):
+        return None
+    return m.group(1), (n if m.group(2) == "+" else -n), unit
 
 
 # ── תאריך מעמודה, ועוד ימים מעמודת מספר ────────────────────────────────────
@@ -346,12 +418,10 @@ def date_add_cols(code):
 
 
 def date_offset(code):
-    """The days a now.date±N code moves today by, or None if it is not one."""
-    m = DATE_OFFSET_RE.fullmatch(str(code or "").strip())
-    if not m:
-        return None
-    n = min(int(m.group(2)), MAX_TRIGGER_DAYS)
-    return n if m.group(1) == "+" else -n
+    """The days a now.date±N code moves today by, or None if it is not one
+    (a count of months is not a number of days — see date_shift)."""
+    sh = date_shift(code)
+    return sh[0] if sh and sh[1] == "d" else None
 
 
 def date_phrase(text):
@@ -364,14 +434,15 @@ def date_phrase(text):
     code = token_code(m.group(1)) if m else None
     if code in DATE_STAMP_CODES:
         return "היום"
-    n = date_offset(code)
-    if n is None:
+    sh = date_shift(code)
+    if sh is None:
         return None
+    n, unit = sh
     if n == 0:
         return "היום"
-    if abs(n) == 1:
+    if abs(n) == 1 and unit == "d":
         return "מחר" if n > 0 else "אתמול"
-    return f"בעוד {n} ימים" if n > 0 else f"לפני {-n} ימים"
+    return f"בעוד {unit_words(abs(n), unit)}" if n > 0 else f"לפני {unit_words(-n, unit)}"
 
 
 def token_code(name):
@@ -383,7 +454,7 @@ def token_code(name):
     n = str(name or "").strip()
     if n in TOKENS:
         return n
-    if DATE_OFFSET_RE.fullmatch(n) or DATE_ADD_RE.fullmatch(n):
+    if date_shift(n) or DATE_ADD_RE.fullmatch(n) or date_from(n):
         return n
     if n in TOKEN_ALIASES:
         return TOKEN_ALIASES[n]
@@ -453,6 +524,15 @@ def token_phrase(text, col_title=None):
         if not all(names):
             return str(text or "")
         return f"«{names[0]}» ועוד מספר הימים שב«{names[1]}»"
+    frm = date_from(code)
+    if frm:
+        name = col_title(frm[0]) if col_title else None
+        if not name:
+            return str(text or "")
+        n, unit = frm[1], frm[2]
+        if n == 0:
+            return f"«{name}»"
+        return f"«{name}» {'ועוד' if n > 0 else 'פחות'} {unit_words(abs(n), unit)}"
     pre = next((p for p in TOKEN_PREFIXES if code.startswith(p)), "")
     name = col_title(code[len(pre):]) if (pre and col_title) else None
     if not name:
@@ -574,7 +654,7 @@ def unknown_tokens(text):
     """
     bad = []
     for name in token_names(text):
-        if name in TOKENS or DATE_OFFSET_RE.fullmatch(name) or DATE_ADD_RE.fullmatch(name):
+        if name in TOKENS or date_shift(name) or DATE_ADD_RE.fullmatch(name) or date_from(name):
             continue
         if any(name.startswith(p) and len(name) > len(p) for p in TOKEN_PREFIXES):
             continue

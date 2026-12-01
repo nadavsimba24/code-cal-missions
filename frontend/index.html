@@ -585,7 +585,7 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
   color:var(--primary);background:var(--primary-soft);border:1px solid transparent;transition:.12s}
 .au-day-chip:hover{border-color:var(--primary)}
 .au-day-chip.on{background:var(--primary);color:#fff}
-.au-days-row{display:flex;align-items:center;gap:6px}
+.au-days-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .au-days-unit{font-size:12px;color:var(--text-light)}
 .au-days-ok{margin-inline-start:auto}
 .au-days-echo{min-height:16px;padding-top:6px;color:var(--text-muted)}
@@ -13544,13 +13544,31 @@ const Automations = {
       const d=t(a[1]), n=t(a[2]);
       return (d&&n)?('«'+d+'» ועוד מספר הימים שב«'+n+'»'):'';
     }
-    const o=code.match(/^now\.date([+-])(\d{1,3})$/);
+    // a date of the item moved by a count the rule holds, in days or months
+    // — recipes.DATE_FROM_RE, read in the words recipes.token_phrase uses
+    const f=code.match(/^date\.from\.([^.\s{}]+)\.([+-])(\d{1,4})([dm])$/);
+    if(f){
+      const c=(customColumns()||[]).find(x=>String(x.id)===f[1]);
+      if(!c) return '';
+      const n=+f[3];
+      return n===0?('«'+(c.title||c.id)+'»')
+        :('«'+(c.title||c.id)+'» '+(f[2]==='+'?'ועוד ':'פחות ')+this._unitWords(n,f[4]));
+    }
+    const o=code.match(/^now\.date([+-])(\d{1,4})(m?)$/);
     if(!o) return '';
-    const n=+o[2];
+    const n=+o[2], unit=o[3]||'d';
     if(n===0) return 'היום';
-    if(n===1) return o[1]==='+'?'מחר':'אתמול';
-    return o[1]==='+'?('בעוד '+n+' ימים'):('לפני '+n+' ימים');
+    if(n===1&&unit==='d') return o[1]==='+'?'מחר':'אתמול';
+    return (o[1]==='+'?'בעוד ':'לפני ')+this._unitWords(n,unit);
   },
+  /* "3 ימים", "חודש", "18 חודשים" — the same words as recipes.unit_words */
+  _unitWords(n,unit){
+    if(unit==='m') return n===1?'חודש':(n===2?'חודשיים':(n+' חודשים'));
+    return n===1?'יום':(n===2?'יומיים':(n+' ימים'));
+  },
+  /* The ceilings recipes.MAX_DATE_OFFSET_DAYS / _MONTHS — ten years either
+     way. A year was the old one, and contracts run three. */
+  _DATE_MAX:{d:3650,m:120},
   _dateMenu(into){
     /* `into` is the call that takes (stored, label) — the sentence's blank or
        an extra action's, the menu is the same */
@@ -13564,10 +13582,11 @@ const Automations = {
       <button class="rm-item" onclick="${esc(pick('{{now.date+1}}','מחר'))}"><i class="fa-solid fa-calendar-plus"></i> מחר</button>
       <div class="au-days-row">
         <span class="au-days-unit">בעוד</span>
-        <input id="au-date-n" class="au-in" type="number" min="1" max="365" style="max-width:72px"
-               aria-label="בעוד כמה ימים"
+        <input id="au-date-n" class="au-in" type="number" min="1" max="3650" style="max-width:72px"
+               aria-label="בעוד כמה ימים או חודשים"
                onkeydown="if(event.key==='Enter'){event.preventDefault();Automations.setDateOffset('${into}',1);}">
-        <span class="au-days-unit">ימים</span>
+        <select id="au-date-unit" class="au-in" aria-label="יחידה" style="max-width:90px">
+          <option value="d">ימים</option><option value="m">חודשים</option></select>
         <button class="rm-item au-days-ok" onclick="Automations.setDateOffset('${into}',1)"><i class="fa-solid fa-check"></i></button>
         <button class="rm-item au-days-ok" title="לפני — מספר הימים נספר אחורה" onclick="Automations.setDateOffset('${into}',-1)">לפני</button>
       </div>
@@ -13579,6 +13598,19 @@ const Automations = {
       ${others.length?`<div class="rm-note">תאריך מעמודה אחרת בפריט</div>`
         +others.map(c=>`<button class="rm-item" onclick="${esc(pick('{{field.'+c.id+'}}','ערך של «'+(c.title||c.id)+'»'))}">
           <i class="fa-regular fa-calendar"></i> ${esc(c.title||c.id)}</button>`).join(''):''}
+      ${others.length?`<div class="rm-note" id="au-date-from-h">תאריך מעמודה ועוד / פחות ימים או חודשים</div>
+      <div class="au-days-row">
+        <select id="au-date-from-d" class="au-in" aria-label="עמודת התאריך" aria-describedby="au-date-from-h">${
+          others.map(c=>`<option value="${esc(c.id)}">${esc(c.title||c.id)}</option>`).join('')}</select>
+        <select id="au-date-from-s" class="au-in" aria-label="ועוד או פחות" style="max-width:64px">
+          <option value="+">+</option><option value="-">−</option></select>
+        <input id="au-date-from-n" class="au-in" type="number" min="0" max="3650" style="max-width:72px"
+               aria-label="כמה ימים או חודשים" aria-describedby="au-date-from-h"
+               onkeydown="if(event.key==='Enter'){event.preventDefault();Automations.setDateFrom('${into}');}">
+        <select id="au-date-from-u" class="au-in" aria-label="יחידה" style="max-width:90px">
+          <option value="d">ימים</option><option value="m">חודשים</option></select>
+        <button class="rm-item au-days-ok" aria-label="אישור" onclick="Automations.setDateFrom('${into}')"><i class="fa-solid fa-check"></i></button>
+      </div>`:''}
       ${(others.length&&nums.length)?`<div class="rm-note" id="au-date-add-h">תאריך מעמודה ועוד ימים מעמודת מספר</div>
       <div class="au-days-row">
         <select id="au-date-add-d" class="au-in" aria-label="עמודת התאריך" aria-describedby="au-date-add-h">${
@@ -13601,10 +13633,23 @@ const Automations = {
     this._dateInto(into,v,this._dateLabel(v));
   },
   setDateOffset(into,sign){
-    const el=document.getElementById('au-date-n');
+    const el=document.getElementById('au-date-n'), u=document.getElementById('au-date-unit');
+    const unit=(u&&u.value==='m')?'m':'d', max=this._DATE_MAX[unit];
     const n=Math.round(+((el&&el.value)||0));
-    if(!(n>=1&&n<=365)){ toast('יש להזין מספר ימים בין 1 ל־365'); if(el)el.focus(); return; }
-    const v='{{now.date'+(sign<0?'-':'+')+n+'}}';
+    if(!(n>=1&&n<=max)){ toast(unit==='m'?('יש להזין מספר חודשים בין 1 ל־'+max):('יש להזין מספר ימים בין 1 ל־'+max)); if(el)el.focus(); return; }
+    const v='{{now.date'+(sign<0?'-':'+')+n+(unit==='m'?'m':'')+'}}';
+    this._dateInto(into,v,this._dateLabel(v));
+  },
+  /* "קבע את סיום החוזה ל«תאריך החתימה» ועוד 36 חודשים" — the count is the
+     rule's, the same for every item (recipes.DATE_FROM_RE) */
+  setDateFrom(into){
+    const d=document.getElementById('au-date-from-d'), sg=document.getElementById('au-date-from-s'),
+          el=document.getElementById('au-date-from-n'), u=document.getElementById('au-date-from-u');
+    const unit=(u&&u.value==='m')?'m':'d', max=this._DATE_MAX[unit];
+    const n=Math.round(+((el&&el.value)||0));
+    if(!(d&&d.value)){ toast('יש לבחור עמודת תאריך'); return; }
+    if(!(n>=0&&n<=max)){ toast(unit==='m'?('יש להזין מספר חודשים בין 0 ל־'+max):('יש להזין מספר ימים בין 0 ל־'+max)); if(el)el.focus(); return; }
+    const v='{{date.from.'+d.value+'.'+((sg&&sg.value==='-')?'-':'+')+n+unit+'}}';
     this._dateInto(into,v,this._dateLabel(v));
   },
   setDateFixed(into){
@@ -14266,7 +14311,8 @@ const Automations = {
     String(stored||'').replace(/\{\{\s*([^{}]+?)\s*\}\}/g,(m,name)=>{
       // today moved by N days — see _dateLabel and recipes.DATE_OFFSET_RE
       if(!known.has(name) && !pre.some(p=>name.startsWith(p)&&name.length>p.length)
-         && !/^now\.date[+-]\d{1,3}$/.test(name)
+         && !/^now\.date[+-]\d{1,4}m?$/.test(name)
+         && !/^date\.from\.[^.\s{}]+\.[+-]\d{1,4}[dm]$/.test(name)
          && !/^date\.add\.[^.\s{}]+\.[^.\s{}]+$/.test(name))
         bad.push(name);
       return m;

@@ -23815,16 +23815,21 @@ def _resolve_tokens(db, text, task, board, event=None, actor=None, owner=None):
             return now.strftime("%d/%m/%Y %H:%M")
         if name == "now.date":
             return now.strftime("%d/%m/%Y")
-        if recipes.date_offset(name) is not None:
-            # today moved by N days, on the board's own calendar — the same
-            # "now" as the stamp, so "בעוד 7 ימים" counts from the board's day
-            return (now + timedelta(days=recipes.date_offset(name))).strftime("%d/%m/%Y")
+        if recipes.date_shift(name) is not None:
+            # today moved by N days or months, on the board's own calendar —
+            # the same "now" as the stamp, so "בעוד 7 ימים" counts from the
+            # board's day
+            return recipes.shift_day(now.date(), *recipes.date_shift(name)).strftime("%d/%m/%Y")
         if name == "now.time":
             return now.strftime("%H:%M")
         if recipes.date_add_cols(name):
             # a date of this item moved by the days another of its columns
             # holds — empty when either is missing, and set_column says which
             day, _why = _date_add_value(db, board, task, *recipes.date_add_cols(name))
+            return day.strftime("%d/%m/%Y") if day else ""
+        if recipes.date_from(name):
+            # a date of this item moved by a count the rule itself holds
+            day, _why = _date_from_value(db, board, task, *recipes.date_from(name))
             return day.strftime("%d/%m/%Y") if day else ""
         if name in ("event.old", "event.new"):
             key = "was" if name.endswith("old") else "now"
@@ -23888,6 +23893,20 @@ def _date_add_value(db, board, task, date_col, num_col):
     if abs(days) > 36500:
         return None, f"מספר הימים ב«{nc.get('title') or num_col}» גדול מדי"
     return date.fromisoformat(iso) + timedelta(days=days), ""
+
+
+def _date_from_value(db, board, task, date_col, n, unit):
+    """(the day, "") for {{date.from.<date>.<±N><d|m>}} on this item — or
+    (None, why) when the date it counts from is missing, for the same reason
+    _date_add_value says why: the history has to name the cell to fill in."""
+    cols = {c.get("id"): c for c in (_board_columns(db, board.id) if board else []) or []}
+    dc = cols.get(date_col)
+    if not dc:
+        return None, "עמודת התאריך שהכלל קורא ממנה אינה קיימת בלוח"
+    iso = _cell_date_iso((task.custom_fields or {}).get(date_col))
+    if not iso:
+        return None, f"אין תאריך ב«{dc.get('title') or date_col}»"
+    return recipes.shift_day(date.fromisoformat(iso), n, unit), ""
 
 
 def _shown_cell(db, board, v):
@@ -24615,9 +24634,15 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
             # A date counted from two of the item's own cells: when one of them
             # is empty, say which, rather than the coercion's "'' אינו תאריך"
             _m = recipes.TOKEN_ANY_RE.fullmatch(str(cfg.get("text") or "").strip())
-            _pair = recipes.date_add_cols(recipes.token_code(_m.group(1))) if _m else None
+            _code = recipes.token_code(_m.group(1)) if _m else None
+            _pair = recipes.date_add_cols(_code) if _code else None
             if _pair:
                 _day, _why = _date_add_value(db, board, task, *_pair)
+                if not _day:
+                    raise _Skipped(_why)
+            _frm = recipes.date_from(_code) if _code else None
+            if _frm:
+                _day, _why = _date_from_value(db, board, task, *_frm)
                 if not _day:
                     raise _Skipped(_why)
             now_v, err = _coerce_cell(db, task.board_id, col, text(cfg.get("text")))
