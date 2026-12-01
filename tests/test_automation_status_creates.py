@@ -12,8 +12,11 @@ So four things hold it together:
               event, a retry, a status that left and came back — all the same
               answer: "דולגה - פריט יעד כבר קיים"
   במעבר     · on the change to the value, not on every save of the item
-  אטומית    · the item and its mapped fields are one act. A value the target
-              field cannot hold takes the whole creation back with it
+  כמה שנכנס · the item is made with every mapped field that fits. A value
+              the target field cannot hold is left off and NAMED in the run,
+              which reads «הצליחה חלקית» — not a failure, and not a silent
+              success either (decided 2026-12-01: it used to take the whole
+              creation back, and the hand-off never arrived on board B)
   ומתועדת   · the log keeps the source item, the status change, the target board
               and group, the mapping and the id of what was made — a creation
               nobody can point at afterwards is a creation nobody can undo
@@ -201,22 +204,29 @@ def test_two_rules_on_one_item_are_two_targets(client, admin_id):
     assert len(_made(b)) == 2, _made(b)
 
 
-# ── אטומיות ────────────────────────────────────────────────────────────────
+# ── שדה שאינו נכנס ────────────────────────────────────────────────────────────────
 
-def test_a_value_the_target_field_cannot_hold_creates_nothing(client, admin_id):
-    """«אם שדה חובה אינו ניתן למילוי, הפריט לא ייווצר». The item and its fields
-    are one act: half an item, with the log saying it worked, is the thing
-    worth not having.
+def test_a_value_the_target_field_cannot_hold_is_left_off_and_the_item_is_still_made(
+        client, admin_id):
+    """«השדה ‹צד› לא הועתק». Two dropdowns are a mapping the save-time check
+    passes — same kind, same shape — and a value only the TARGET's own
+    vocabulary can judge, so this is the class of problem that only shows up
+    at run time.
 
-    Two dropdowns are a mapping the save-time check passes — same kind, same
-    shape — and a value only the TARGET's own vocabulary can judge. Which is
-    the whole class of failure that only shows up at run time.
+    It used to take the whole new item back (the specification's «פעולה
+    אטומית», read strictly), and the reported bug was exactly that: the
+    hand-off never arrived on board B. Decided 2026-12-01: the item is made
+    with every field that fits, the one that does not is named in the run,
+    the run is «הצליחה חלקית», and it is not a failure — the pause counter
+    does not move.
     """
     a, b, col, grp = _setup(client, admin_id, "atom1")
     src_col = _col(client, a, admin_id, id="col_reg", type="dropdown", title="אזור",
                    options=[{"label": "צפון"}, {"label": "דרום"}])
     tgt_col = _col(client, b, admin_id, id="col_side", type="dropdown", title="צד",
                    options=[{"label": "מזרח"}, {"label": "מערב"}])
+    src_txt = _col(client, a, admin_id, id="col_ref", type="text", title="אסמכתא")
+    tgt_txt = _col(client, b, admin_id, id="col_ref2", type="text", title="אסמכתא יעד")
     r = client.post(f"/api/boards/{a}/automations",
                     json={"actor_id": admin_id, "recipe_id": "created_set_status",
                           "config": {"a_status": "in_progress",
@@ -225,15 +235,28 @@ def test_a_value_the_target_field_cannot_hold_creates_nothing(client, admin_id):
                                                              "target_group": grp,
                                                              "text": "ממופה",
                                                              "map": [{"from": src_col["id"],
-                                                                      "to": tgt_col["id"]}]}}]}})
+                                                                      "to": tgt_col["id"]},
+                                                                     {"from": src_txt["id"],
+                                                                      "to": tgt_txt["id"]}]}}]}})
     assert r.status_code == 200, r.text
-    _item(client, a, admin_id, "מקור", custom_fields={src_col["id"]: "צפון"})
+    rule_id = r.json()["id"]
+    _item(client, a, admin_id, "מקור",
+          custom_fields={src_col["id"]: "צפון", src_txt["id"]: "REF-17"})
+    runs = [x for x in _runs(client, a, admin_id) if x["automation_id"] == rule_id]
     with Session(cityos_main.engine) as db:
-        assert not db.query(Task).filter(Task.board_id == b, Task.title == "ממופה").all(), \
-            "an item was created with a field it could not be given"
-    runs = _runs(client, a, admin_id)
-    assert runs and runs[0]["outcome"] == "failed", runs
-    assert "היעד" in (runs[0]["reason"] or ""), runs[0]
+        made = db.query(Task).filter(Task.board_id == b, Task.title == "ממופה").all()
+        assert len(made) == 1, f"expected the item on board B; runs: {runs}"
+        cf = made[0].custom_fields or {}
+        assert cf.get(tgt_txt["id"]) == "REF-17", f"the field that fits did not travel: {cf}"
+        assert cf.get(tgt_col["id"]) in (None, "", []), \
+            f"a word the target dropdown does not offer was written: {cf}"
+        rule = db.query(Automation).filter(Automation.id == rule_id).first()
+        assert (rule.consecutive_failures or 0) == 0, rule.consecutive_failures
+    assert runs, "no run was recorded"
+    assert runs[0]["outcome"] == "ran", runs[0]
+    assert runs[0]["status"] == "partial", runs[0]
+    reason = runs[0]["reason"] or ""
+    assert "לא הועתק" in reason and "צד" in reason, reason
 
 
 def test_a_mapping_that_fits_still_goes_through(client, admin_id):

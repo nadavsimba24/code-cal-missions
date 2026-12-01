@@ -969,7 +969,14 @@ def test_AC_51_the_two_items_are_linked_and_the_log_names_the_new_one(client, ad
     assert created and created[0]["task_id"] == made.id, run["result"]
 
 
-def test_AC_52_a_broken_mapping_creates_nothing_and_says_why(client, admin_id):
+def test_AC_52_a_value_that_does_not_fit_is_left_off_named_and_the_item_is_made(
+        client, admin_id):
+    """AC-52 as amended on 2026-12-01. The criterion used to read «a partial
+    item is not created»; the reported bug was the consequence — a status the
+    other board did not offer, and the hand-off never reached board B. Now:
+    the item is created with every field that fits, the one that does not is
+    named in the run («השדה ‹צד› לא הועתק — …»), the run is «הצליחה חלקית»,
+    and it does not count toward the failure pause."""
     a, b, c = _two_boards(client, admin_id, "AC52")
     grp = client.post("/api/groups", json={"board_id": b, "name": "נכנסים",
                                            "actor_id": admin_id}).json()["id"]
@@ -977,19 +984,32 @@ def test_AC_52_a_broken_mapping_creates_nothing_and_says_why(client, admin_id):
                options=[{"label": "צפון"}])
     dst = _col(client, b, admin_id, id="col_dd", type="dropdown", title="צד",
                options=[{"label": "מזרח"}])
-    _add(client, a, admin_id, "created_set_status",
-         {"a_status": "in_progress",
-          "actions": [{"key": "create_mapped_and_link",
-                       "values": {"connect": c["id"], "board": b, "target_group": grp,
-                                  "text": "ממופה",
-                                  "map": [{"from": src["id"], "to": dst["id"]}]}}]})
-    _item(client, a, admin_id, "מקור", custom_fields={"col_sd": "צפון"})
+    src_n = _col(client, a, admin_id, id="col_sn", type="number", title="כמות")
+    dst_n = _col(client, b, admin_id, id="col_dn", type="number", title="כמות יעד")
+    rule = _add(client, a, admin_id, "created_set_status",
+                {"a_status": "in_progress",
+                 "actions": [{"key": "create_mapped_and_link",
+                              "values": {"connect": c["id"], "board": b, "target_group": grp,
+                                         "text": "ממופה",
+                                         "map": [{"from": src["id"], "to": dst["id"]},
+                                                 {"from": src_n["id"], "to": dst_n["id"]}]}}]})
+    _item(client, a, admin_id, "מקור", custom_fields={"col_sd": "צפון", "col_sn": 7})
+    runs = [x for x in _runs(client, a, admin_id) if x["automation_id"] == rule["id"]]
     with Session(cityos_main.engine) as db:
-        assert db.query(Task).filter(Task.board_id == b).count() == 0, \
-            "a partial item was created"
-    r = _runs(client, a, admin_id)[0]
-    assert r["outcome"] == "failed" and r["reason"], r
-    assert "היעד" in r["reason"] or "מיפוי" in r["reason"], r["reason"]
+        made = db.query(Task).filter(Task.board_id == b).all()
+        assert len(made) == 1, f"expected the item on board B; runs: {runs}"
+        cf = made[0].custom_fields or {}
+        assert str(cf.get("col_dn")) == "7", f"the field that fits did not travel: {cf}"
+        assert cf.get("col_dd") in (None, "", []), \
+            f"a word the target does not offer was written: {cf}"
+    assert runs, "no run was recorded"
+    r = runs[0]
+    assert r["outcome"] == "ran" and r["status"] == "partial", r
+    assert "לא הועתק" in r["reason"] and "צד" in r["reason"], r["reason"]
+    assert _status_of(rule["id"]) == "active", _status_of(rule["id"])
+    with Session(cityos_main.engine) as db:
+        assert (db.query(Automation).filter(Automation.id == rule["id"]).first()
+                .consecutive_failures or 0) == 0
 
 
 # ── נוסחי ההודעות שהטבלה מציעה ─────────────────────────────────────────────

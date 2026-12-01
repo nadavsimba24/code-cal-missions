@@ -2391,8 +2391,9 @@ RECIPES = [
     #
     # The engine has been able to carry such a pairing since
     # create_mapped_and_link was written: it refuses a date into a number,
-    # re-checks the two sides before every firing, and takes the item it just
-    # created back with it when a value will not fit. What was missing was a
+    # re-checks the two sides before every firing, and (since 2026-12-01)
+    # leaves a value that will not fit off the item it creates and names it in
+    # the run, rather than taking the item back. What was missing was a
     # way in — no trigger named that action, so the fullest cross-board rule
     # the product has could not be built from the screen at all, and the only
     # cross-board rule that could offered the five built-ins and nothing else.

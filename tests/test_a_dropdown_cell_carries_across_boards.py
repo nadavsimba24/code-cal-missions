@@ -85,12 +85,15 @@ def test_a_dropdown_word_the_target_offers_lands_in_the_new_item(client, admin_i
     assert (made[0].custom_fields or {}).get(dst) == [PLACE]
 
 
-def test_a_word_the_target_does_not_offer_is_named_as_the_word(client, admin_id):
-    """Still refused — the target's vocabulary decides — but the history says
-    which word, not the Python spelling of a list."""
+def test_a_word_the_target_does_not_offer_is_left_off_and_named_as_the_word(client, admin_id):
+    """The target's vocabulary still decides what may be written — but since
+    2026-12-01 the item is made anyway and only that field is left off (the
+    user's decision: an item that "did not move" because one value did not
+    fit was the bug she reported). The history says which word, not the
+    Python spelling of a list."""
     a, b, src, _ = _setup(client, admin_id, "dd2", ["אחר"])
     _fire(client, admin_id, a, src)
-    assert _made(b, "יעד dd2") == []
+    assert len(_made(b, "יעד dd2")) == 1
     runs = client.get(f"/api/boards/{a}/automations/runs?user_id={admin_id}").json()
     rows = runs.get("runs", runs) if isinstance(runs, dict) else runs
     reasons = " ".join(str(r.get("reason") or "") for r in rows)

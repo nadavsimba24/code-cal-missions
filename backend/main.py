@@ -22874,17 +22874,32 @@ def _check_automation_map(db, board_id, recipe_id, cfg):
 def _copy_mapped_fields(db, src, dst, mapping, actor_id, board_id=None):
     """Carry the mapped values across. Returns how many moved.
 
-    A value the target field cannot hold is a REFUSAL, not a shrug. The caller
-    creates the item and fills it in one savepoint, so raising here is what
-    makes "אם שדה חובה אינו ניתן למילוי, הפריט לא ייווצר" true: the half-filled
-    item goes back with the exception rather than sitting on somebody else's
-    board looking finished.
+    A value the target field cannot hold is SKIPPED AND REPORTED — neither a
+    refusal nor a shrug. It used to be a refusal: the specification's
+    "יצירת הפריט והזנת השדות יבוצעו כפעולה אטומית" was read as "one value
+    that does not fit takes the whole new item back", and that is exactly the
+    bug that was reported (2026-12-01): a status the other board does not
+    offer, and the hand-off simply never arrived on board B — "הנתונים לא
+    עוברים". She decided that day that the item is created with every field
+    that fits, and each one that does not is named, with its reason, in the
+    run's history, which then reads «הצליחה חלקית» (see _run_action_inner,
+    which collects these from db.info["_map_unfit"]). Before that it was a
+    shrug for the built-in status and priority — (False, "") and the value
+    was gone with the run reading «ran» — which is the other thing this must
+    never be again: silent.
+
+    What is still refused is what _map_problems finds before the item exists
+    (a deleted column, a pairing of types that cannot carry): that is the
+    rule being broken, not one value not fitting, and it stops before there
+    is anything half-made.
 
     A source side that is simply EMPTY is still not a failure — there is
     nothing to carry and nothing went wrong.
     """
     moved = 0
     src_board = None
+    tgt_bid = board_id if board_id is not None else dst.board_id
+    db.info.setdefault("_map_unfit", [])
     for pair in mapping or []:
         a, b = pair.get("from"), pair.get("to")
         val = _map_read(db, src, a)
@@ -22903,17 +22918,51 @@ def _copy_mapped_fields(db, src, dst, mapping, actor_id, board_id=None):
             if src_board is None:
                 src_board = db.query(Board).filter(Board.id == src.board_id).first()
             label = _map_status_label(db, src_board, a, val)
-        ok, err = _map_write(db, dst, b, val, actor_id,
-                             board_id if board_id is not None else dst.board_id,
-                             label=label)
+        ok, err = _map_write(db, dst, b, val, actor_id, tgt_bid, label=label)
         if err:
-            raise _Refused(f"השדה '{b}' בלוח היעד אינו יכול לקבל את הערך — {err}")
+            _map_unfit_note(db, tgt_bid, b, err)
+            continue
         if ok:
             moved += 1
     return moved
 
 
-def _people_for_board(db, board_id, value):
+def _map_unfit_note(db, board_id, name, why, partly=False):
+    """Put one field that did not (wholly) fit on this run's list of them.
+
+    Named as the person who built the mapping sees the field — its title, not
+    "d_st" — and without the trailing «לא נכתב», which «לא הועתק» already
+    says. `partly` is a people field some of whose people DID land: it was
+    copied, without the ones named (see _map_people_dropped)."""
+    if name in MAP_BUILTIN_HE:
+        shown = MAP_BUILTIN_HE[name]
+    else:
+        shown = (_find_col(db, board_id, str(name)) or {}).get("title") or str(name)
+    why = str(why)
+    for tail in (" — לא נכתב לעמודה", " — לא נכתב"):
+        if why.endswith(tail):
+            why = why[:-len(tail)]
+            break
+    head = "הועתק חלקית" if partly else "לא הועתק"
+    db.info.setdefault("_map_unfit", []).append(f"השדה ‹{shown}› {head} — {why}")
+
+
+def _map_people_dropped(db, board_id, uid):
+    """Why this person was left off a mapped people field, in the words the
+    run's history shows. The same three refusals _not_taggable_reason tells
+    apart, because "not a member" sent to somebody whose colleague is a member
+    with a deactivated account sends them looking in the wrong place."""
+    if not isinstance(uid, int):
+        return f"{uid} אינו/אינה חבר/ה בלוח היעד"
+    who = db.query(User.name).filter(User.id == uid).scalar() or str(uid)
+    if _account_blocked(db, uid):
+        return f"החשבון של {who} מושבת"
+    if not _can_be_assigned(db, board_id, uid):
+        return f"{who} אינו/אינה חבר/ה בלוח היעד"
+    return f"{who} אינו/אינה רשאי/ת לראות את הפריט שנוצר"
+
+
+def _people_for_board(db, board_id, value, dropped=None):
     """A people cell's entries as the target board can hold them.
 
     An id stays when that person may be named on the target board, and is
@@ -22922,6 +22971,10 @@ def _people_for_board(db, board_id, value):
     the one member of the target board who answers to it (_board_people_by_name);
     one that matches nobody is carried as the text it was, which is exactly
     how the source board holds an imported person with no account.
+
+    `dropped`, when given, collects the people left off — an id or a matched
+    account that may not be named on this board — so a mapping can say who
+    did not arrive instead of arriving short without a word.
     """
     entries = value if isinstance(value, list) else [value]
     names = None
@@ -22932,8 +22985,11 @@ def _people_for_board(db, board_id, value):
         if isinstance(x, str) and x.strip().isdigit():
             x = int(x.strip())
         if isinstance(x, int):
-            if _can_be_assigned(db, board_id, x) and x not in out:
-                out.append(x)
+            if _can_be_assigned(db, board_id, x):
+                if x not in out:
+                    out.append(x)
+            elif dropped is not None and x not in dropped:
+                dropped.append(x)
             continue
         s = str(x or "").strip()
         if not s:
@@ -22948,6 +23004,8 @@ def _people_for_board(db, board_id, value):
             if _can_be_assigned(db, board_id, uid):
                 if uid not in out:
                     out.append(uid)
+            elif dropped is not None and uid not in dropped:
+                dropped.append(uid)
             continue
         if s not in out:
             out.append(s)
@@ -22982,11 +23040,35 @@ def _map_status_label(db, board, name, value):
     if name == "priority":
         return _status_label(board, PRIORITY_AS_STATUS, value)
     col = _find_col(db, board.id, str(name))
+    if col and col.get("type") == "dropdown":
+        # A dropdown is the same kind as a status, and the dialog offers it
+        # into סטטוס and עדיפות. Its cell is a LIST of words, which matches no
+        # key on the other side; with no word handed over either, _map_write
+        # found nothing, returned without an error, and the run read «ran»
+        # with the value simply gone. One word is the label; several are not
+        # one status, and the caller says so rather than picking one of them.
+        words = _dropdown_cell_words(value)
+        return words[0] if len(words) == 1 else None
     if not col or col.get("type") != "status":
         return None
     if isinstance(value, dict) and value.get("label"):
         return str(value["label"])
     return _status_label(board, str(name), _status_cell_key(col, value))
+
+
+def _map_unheld(value, label):
+    """Why a value did not land in the built-in סטטוס or עדיפות.
+
+    Both used to answer (False, "") when nothing matched — the value was gone,
+    the item was created without it, and the run read «ran» as if all of it
+    had arrived. A status column in the same position has always said why
+    (_coerce_cell), so the built-ins say why too, and _copy_mapped_fields
+    puts it in the run's history as a field that was not copied."""
+    words = _dropdown_cell_words(value) if isinstance(value, list) else []
+    if not label and len(words) > 1:
+        return f"'{', '.join(words)}' הם כמה ערכים, ובשדה נבחר ערך אחד"
+    shown = label or (words[0] if words else value)
+    return f"'{shown}' אינו ערך מוכר בלוח היעד"
 
 
 def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
@@ -23012,7 +23094,7 @@ def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
             e = next((e for e in _board_statuses(board) if e["label"] == label), None) if board else None
             if e:
                 return bool(_apply_status_key(db, task, e["key"])), ""
-        return False, ""
+        return False, _map_unheld(value, label)
     elif name == "priority":
         if _apply_priority_key(db, task, value):
             return True, ""
@@ -23022,24 +23104,68 @@ def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
             e = next((o for o in opts if o["label"] == label), None)
             if e:
                 return bool(_apply_priority_key(db, task, e["key"])), ""
-        return False, ""
+        return False, _map_unheld(value, label)
     elif name == "due":
-        task.due_date = value
+        # Task.due_date is a DateTime. The built-in due carried onto itself
+        # arrives as one, but a date COLUMN holds the ISO day as text, and
+        # assigning that string made the flush raise: the run failed and took
+        # the item it had just created back with it. Read the day the way a
+        # date column's write reads it (_cell_date_iso); what is not one is
+        # answered with the reason, as _coerce_cell does, rather than stored
+        # as a guess — and the item is made without it (_copy_mapped_fields).
+        if isinstance(value, datetime):
+            task.due_date = value
+        elif isinstance(value, date):
+            task.due_date = datetime(value.year, value.month, value.day)
+        else:
+            iso = _cell_date_iso(value)
+            if not iso:
+                return False, f"'{value}' אינו תאריך — לא נכתב"
+            # _cell_date_iso checks the SHAPE only, so 2026-02-30 gets here;
+            # fromisoformat refuses it, and that ValueError used to reach the
+            # run's generic handler — rolling back the item this run had just
+            # made, which is exactly what the 2026-12-01 decision forbids.
+            try:
+                task.due_date = datetime.fromisoformat(iso)
+            except ValueError:
+                return False, f"'{value}' אינו תאריך — לא נכתב"
     elif name == "description":
         task.description = str(value)
     elif name == "assignees":
         have = {u.id for u in task.assignees}
         added = 0
+        # Who was left off, and the board decides why (_map_people_dropped).
+        # Leaving them off used to be silent: the item arrived with fewer
+        # people than the source had and nothing said so. Since 2026-12-01
+        # every one of them is named in the run — "create, skip what does not
+        # fit, and say why; never silent" — and the item still keeps whoever
+        # did fit.
+        dropped = []
         for uid in (value if isinstance(value, list) else [value]):
-            if uid in have or not _can_be_assigned(db, task.board_id, uid):
+            # a person can be stored as "9" — _people_for_board turns those
+            # into ints for the same reason; without it a member was named
+            # as "not on the target board" and left off
+            if isinstance(uid, str) and uid.strip().isdigit():
+                uid = int(uid.strip())
+            if uid in (None, "") or uid in have:
+                continue
+            # an imported name with no account is TEXT, and the built-in
+            # אחראים holds accounts only; it is not handed to _can_be_assigned,
+            # which would compare it to an integer column
+            if not isinstance(uid, int) or not _can_be_assigned(db, task.board_id, uid):
+                dropped.append(uid)
                 continue
             # …and the item half of the tagging rule (see _may_name_on)
             if not _may_name_on(db, task, uid, "assignees"):
+                dropped.append(uid)
                 continue
             u = db.query(User).filter(User.id == uid).first()
             if u is not None:
                 task.assignees.append(u)
                 added += 1
+        for uid in dict.fromkeys(dropped):
+            _map_unfit_note(db, bid, name, _map_people_dropped(db, bid, uid),
+                            partly=bool(added))
         return bool(added), ""
     else:
         col = _find_col(db, bid, str(name))
@@ -23052,16 +23178,31 @@ def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
             # a user NAMED "[9]": every list was refused, even one holding a
             # member of the target board, and the refusal took the created item
             # back with it. On QA board 174 every firing of the rule failed
-            # this way. Each entry is resolved on its own instead.
-            stored = _people_for_board(db, bid, value)
+            # this way. Each entry is resolved on its own instead, and each
+            # one it cannot resolve is collected to be named (see below).
+            dropped = []
+            stored = _people_for_board(db, bid, value, dropped)
             if not stored:
+                for uid in dropped:
+                    _map_unfit_note(db, bid, name, _map_people_dropped(db, bid, uid))
                 return False, ""
         else:
             # a status column is written by the word, for the reason in
             # _copy_mapped_fields: an option id or a key from the other board
             # is not in this column's vocabulary even when the word is
-            stored, err = _coerce_cell(db, bid, col,
-                                       label if (label and col.get("type") == "status") else value)
+            # — and so is a dropdown. It was left out, and the built-in status
+            # reached one as its key ("done"), which the dropdown refused, and
+            # the refusal took the new item back. A dropdown cell is a list of
+            # words, so the word goes in as one; a source that already IS a
+            # list (another dropdown) goes through as it is, every word held
+            # to this column's options by _coerce_cell.
+            if label and col.get("type") == "status":
+                carried = label
+            elif label and col.get("type") == "dropdown" and not isinstance(value, list):
+                carried = [label]
+            else:
+                carried = value
+            stored, err = _coerce_cell(db, bid, col, carried)
             if err:
                 return False, err
         cf = dict(task.custom_fields or {})
@@ -23072,9 +23213,17 @@ def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
             _after = {**cf, str(name): stored}
             kept = [u for u in stored if not isinstance(u, int)
                     or _may_name_on(db, task, u, str(name), cf=_after)]
-            # Dropped, not refused: a refusal here undoes the whole created
-            # item (see _copy_mapped_fields), and a person who may not be
-            # named on it is a reason to leave them off, not to lose the item.
+            # Dropped, not refused: a person who may not be named on the item
+            # is a reason to leave them off, not to lose the item. It used to
+            # be silent as well, and that was the half that was wrong — since
+            # 2026-12-01 each person left off, here or by membership above, is
+            # named in the run's history ("never silent"), and a field that
+            # kept some of its people reads «הועתק חלקית» rather than «לא
+            # הועתק». The run becomes «הצליחה חלקית» either way.
+            dropped += [u for u in stored if u not in kept and u not in dropped]
+            for uid in dropped:
+                _map_unfit_note(db, bid, name, _map_people_dropped(db, bid, uid),
+                                partly=bool(kept))
             if not kept:
                 return False, ""
             stored = kept
@@ -23549,6 +23698,7 @@ def _run_action(db, a, task, actor_id, board, event=None, human=None, owner=None
                                  notice, start)
     finally:
         db.info.pop("_acting_rule", None)
+        db.info.pop("_map_unfit", None)
 
 
 def _run_action_inner(db, a, task, actor_id, board, event=None, human=None, owner=None,
@@ -23575,6 +23725,11 @@ def _run_action_inner(db, a, task, actor_id, board, event=None, human=None, owne
     four actions "why did only some of it happen?" is the same question.
     """
     out, skipped, made, steps = [], [], [], []
+    # Mapped fields that did not fit their target, across every action of this
+    # run (see _copy_mapped_fields). Kept apart from `skipped`: the action that
+    # made the item DID run, so it must not count towards "N מתוך M פעולות
+    # בוצעו" — but the run is only partly what was asked, and says which part.
+    unfit = []
     label = _automation_label(db, board, a)
     # whose work the item's own log will show for the length of these actions
     db.info["_acting_rule"] = (getattr(a, "id", None),
@@ -23611,6 +23766,9 @@ def _run_action_inner(db, a, task, actor_id, board, event=None, human=None, owne
         # בפעולה הראשונה שנכשלה ואינו חוזר על פעולות שהצליחו" is not a thing
         # that can be done: there would be nothing left to resume from.
         sp = db.begin_nested()
+        # per action: what an action that is then rolled back did not copy
+        # was never copied onto anything, and must not be reported as if it was
+        db.info["_map_unfit"] = []
         try:
             produced = _run_one_action(db, one["key"], one["values"],
                                        task, actor_id, board, told, event,
@@ -23620,6 +23778,15 @@ def _run_action_inner(db, a, task, actor_id, board, event=None, human=None, owne
             _idem_mark(db, a, task, kid)
             out.extend(produced)
             step["output"] = [_plain_json(e) for e in produced] or "בוצע"
+            left = db.info.pop("_map_unfit", None) or []
+            if left:
+                unfit.extend(left)
+                step["status"] = "partial"
+                # the note replaces the produced events here on purpose: the
+                # history prints a step's output as text cut at 200 characters,
+                # and the reason a field was left off is what has to survive.
+                # The item itself is still named in result["created"].
+                step["output"] = " · ".join(left)
             clash += _note_conflict(event, task, a, one, told)
         except _Waiting as w:
             try:
@@ -23638,6 +23805,8 @@ def _run_action_inner(db, a, task, actor_id, board, event=None, human=None, owne
             step["output"] = f"ההמשך בעוד {_duration_he(w.minutes)}"
             if skipped:
                 note += " · " + " · ".join(dict.fromkeys(skipped))
+            if unfit:
+                note += " · " + " · ".join(dict.fromkeys(unfit))
             return out, note, {"created": made, "steps": steps, "waiting": True}
         except _Skipped as sk:
             sp.rollback()
@@ -23684,6 +23853,8 @@ def _run_action_inner(db, a, task, actor_id, board, event=None, human=None, owne
         done = len(acts) - len(skipped)
         note = (f"{done} מתוך {len(acts)} פעולות בוצעו · "
                 + " · ".join(dict.fromkeys(skipped)))
+    if unfit:
+        note = (note + " · " if note else "") + " · ".join(dict.fromkeys(unfit))
     if clash:
         # The impact screen warns about this before a rule is switched on, and
         # the history said nothing about it ever after — so "why is the status
@@ -23692,8 +23863,12 @@ def _run_action_inner(db, a, task, actor_id, board, event=None, human=None, owne
         note = (note + " · " if note else "") + " · ".join(dict.fromkeys(clash))
     return out, note, {"created": made, "steps": steps,
                        # "הצליחה חלקית" — some of it worked and some of it had
-                       # nothing to do, which used to be filed as a success
-                       "partial": bool(skipped)}
+                       # nothing to do, which used to be filed as a success;
+                       # or an item was made without a field that would not
+                       # fit, which is not a failure (nothing is taken back,
+                       # and the pause counter is not touched) and not a
+                       # plain success either
+                       "partial": bool(skipped or unfit)}
 
 
 def _idem_key(a, task, event, index):
@@ -24794,9 +24969,10 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
                                    text(cfg.get("text")), actor_id, group=grp)
         if made is None:
             raise _Skipped("לוח היעד אינו אחד הלוחות שעמודת הקישור מפנה אליהם")
-        # "יצירת הפריט והזנת השדות יבוצעו כפעולה אטומית" — a value the target
-        # field cannot hold raises here, and the rule's savepoint takes the
-        # item it just created back with it
+        # "יצירת הפריט והזנת השדות יבוצעו כפעולה אטומית" used to mean a value
+        # the target field cannot hold took the item back with it; since
+        # 2026-12-01 the item stays, without that field, and the run says
+        # which one and why (see _copy_mapped_fields)
         _copy_mapped_fields(db, task, made, cfg.get("map"), actor_id,
                             board_id=cfg.get("board"))
         _note_creation(db, rule, task, made, records, group=grp, mapping=cfg.get("map"))
@@ -24820,8 +24996,8 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
             raise _Skipped("עמודת הקישור אינה קיימת בלוח")
         _creation_guard(db, rule, task)
         # the optional pairing, as create_in_board has it: checked before the
-        # item exists, filled in after, and a value that will not fit takes
-        # the new item back with the rule's savepoint
+        # item exists, filled in after, and a value that will not fit is left
+        # off and named in the run (see _copy_mapped_fields)
         mapping = cfg.get("map") or []
         if mapping:
             bad = _map_problems(db, task.board_id, cfg.get("board"), mapping)
@@ -24858,8 +25034,9 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
         if made is None:
             raise _Skipped(why or "לא ניתן ליצור פריט בלוח היעד")
         if mapping:
-            # a value the target column cannot hold raises, and the rule's
-            # savepoint takes the item it has just created back with it
+            # a value the target column cannot hold is left off the new item
+            # and named in the run's history; it used to take the item back
+            # with it, which was the reported bug (see _copy_mapped_fields)
             _copy_mapped_fields(db, task, made, mapping, actor_id,
                                 board_id=cfg.get("board"))
         _note_creation(db, rule, task, made, records, group=grp,
@@ -24895,9 +25072,10 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
         if made is None:
             raise _Skipped("לוח היעד אינו אחד הלוחות שעמודת הקישור מפנה אליהם")
         if mapping:
-            # "יצירת הפריט והזנת השדות יבוצעו כפעולה אטומית" — a value the
-            # target column cannot hold raises here, and the rule's savepoint
-            # takes the item it just created back with it
+            # "יצירת הפריט והזנת השדות יבוצעו כפעולה אטומית" used to mean a
+            # value the target column cannot hold took the item back with it;
+            # since 2026-12-01 the item stays without that field and the run
+            # says which one and why (see _copy_mapped_fields)
             _copy_mapped_fields(db, task, made, mapping, actor_id,
                                 board_id=cfg.get("board"))
         _note_creation(db, rule, task, made, records, group=grp,
