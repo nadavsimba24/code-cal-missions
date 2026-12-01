@@ -288,6 +288,20 @@ button{font-family:inherit;cursor:pointer;border:none;background:none;color:inhe
    direct flex items of the row, which is the layout above, unchanged to the
    pixel. The mobile block turns it back into a box, and it becomes line two. */
 .lg-l2{display:contents}
+/* A batch folded into one line (BoardLog.batchLineHTML). The row inside is an
+   ordinary .lg-row, so the phone layout applies to it unchanged; the list of
+   its items opens underneath, not inside the row, so the row never wraps on a
+   wide screen to make room for it. */
+.lg-fold{border-bottom:1px solid var(--border)}
+.lg-fold:last-child{border-bottom:none}
+.lg-fold > .lg-row{border-bottom:none}
+.lg-batch{display:inline-flex;align-items:center;gap:6px;color:var(--primary)}
+.lg-batch i{font-size:11px;flex:none}
+.lg-batch-items{display:flex;flex-wrap:wrap;gap:6px;padding-block:0 10px;padding-inline:98px 12px}
+.lg-batch-items[hidden]{display:none}
+.lg-batch-it{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);font:inherit;font-size:12px;color:var(--text);cursor:pointer}
+button.lg-batch-it:hover{border-color:var(--primary);color:var(--primary)}
+.lg-batch-more{font-size:12px;color:var(--text-muted);align-self:center}
 .cc-mirror{margin-top:10px}
 .cc-mirror-off{font-size:12px;color:var(--text-muted);background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:9px 11px}
 .cc-mirror-on{border:1px solid var(--primary);border-radius:8px;padding:9px 11px;background:var(--primary-soft)}
@@ -2434,6 +2448,33 @@ img.pf-av{object-fit:cover;background:#fff}
 .sel-x{width:30px;height:30px;border-radius:8px;border:none;background:none;cursor:pointer;color:var(--text-light);font-size:15px;margin-inline-start:2px;flex-shrink:0}
 .sel-x:hover{background:var(--row-hover);color:var(--text)}
 #toast.show{transform:translateX(-50%) translateY(0);opacity:1;visibility:visible}
+/* The toast that can be acted on (toastAction). Centred with inset-inline and
+   auto margins rather than left:50% + translate, so it needs no physical side
+   in either direction. Inverted surface colours, so it reads as a toast in
+   the dark theme as well as the light one. */
+#toast-act{position:fixed;bottom:22px;inset-inline:0;margin-inline:auto;width:max-content;max-width:calc(100vw - 24px);box-sizing:border-box;
+  display:flex;align-items:center;gap:10px;background:var(--text-strong);color:var(--surface);padding-block:10px;padding-inline:16px 10px;border-radius:9px;z-index:301;
+  box-shadow:var(--shadow);font-size:13px;font-weight:600;transform:translateY(140%);opacity:0;visibility:hidden;transition:transform .3s,opacity .3s,visibility .3s}
+#toast-act.show{transform:translateY(0);opacity:1;visibility:visible}
+#toast-act .ta-body{min-width:0}
+#toast-act .ta-list{margin:4px 0 0;padding-inline-start:18px;font-weight:400;font-size:12px;opacity:.85}
+#toast-act .ta-btn{flex:none;display:inline-flex;align-items:center;gap:6px;background:none;border:1px solid currentColor;border-radius:7px;padding:5px 12px;
+  font:inherit;font-size:12.5px;color:var(--primary-soft);cursor:pointer}
+#toast-act .ta-btn:hover{background:rgba(255,255,255,.08)}
+#toast-act .ta-x{flex:none;width:28px;height:28px;border:none;border-radius:7px;background:none;color:inherit;opacity:.7;cursor:pointer;font-size:14px}
+#toast-act .ta-x:hover{opacity:1}
+#toast-act button:focus-visible{outline:2px solid var(--primary-soft);outline-offset:2px}
+/* Both toasts at once (an undo offer, then an unrelated message): the plain
+   one stacks above instead of covering the button. */
+#toast-act.show ~ #toast.show{transform:translateX(-50%) translateY(-64px)}
+/* While items are ticked the selection bar holds the bottom of the screen —
+   and the undo offer appears exactly then — so the toasts rise above it
+   rather than hide it. Desktop only: on a narrow screen the bar is not shown. */
+@media (min-width:821px){
+  body:has(#sel-bar.show) #toast,body:has(#sel-bar.show) #toast-act{bottom:96px}
+}
+#sel-bar .sel-txt{display:flex;flex-direction:column;line-height:1.25}
+#sel-bar .sel-hint{font-size:11px;color:var(--text-light)}
 .empty{text-align:center;color:var(--text-light);padding:60px 20px}
 .empty i{font-size:40px;margin-bottom:14px;opacity:.5;display:block}
 /* full access-denied / error page (403), styled to the system */
@@ -3383,6 +3424,8 @@ body.sb-collapsed .sb-toggle i{transform:rotate(180deg)}   /* flip arrow when th
   .lg-pill{max-width:none;min-width:0}
   .lg-undo{margin-inline-start:auto}
   .lg-undo-gap{display:none}          /* nothing to keep a column in line with */
+  .lg-batch-items{padding-inline:10px} /* no time-and-avatar column to sit under */
+  .lg-batch-it{max-width:100%}
   /* the filters stack instead of splitting one line four ways */
   #modal .log-filters{flex-wrap:wrap;gap:8px;padding:9px 10px}
   #modal .log-filters select{flex:1 1 100%}
@@ -3882,7 +3925,7 @@ span.dash-w-f{cursor:default}
 <!-- Floating agent bubble (bottom-left) -->
 <!-- bulk-selection action bar (appears when items are ticked) -->
 <div id="sel-bar" aria-hidden="true">
-  <span class="sel-count"><b id="sel-n">0</b> נבחרו</span>
+  <span class="sel-count"><b id="sel-n">0</b><span class="sel-txt">נבחרו<small class="sel-hint" id="sel-hint" hidden>עריכה באחד מהם תחול על כולם</small></span></span>
   <div class="sel-sep"></div>
   <button class="sel-act" onclick="bulkDuplicate()"><i class="fa-regular fa-copy"></i><span>שכפול</span></button>
   <button class="sel-act" onclick="bulkMoveMenu(event)"><i class="fa-solid fa-arrow-right-arrow-left"></i><span>העברה</span></button>
@@ -3902,6 +3945,7 @@ span.dash-w-f{cursor:default}
   <button class="ex" onclick="launchPageAgent('עבור לתצוגת לוח שנה')">"עבור לתצוגת לוח שנה"</button>
 </div>
 
+<div id="toast-act" role="status" aria-live="polite"></div>
 <div id="toast"></div>
 
 <script>
@@ -4087,6 +4131,35 @@ async function refreshUsers(force){
   try{ st.users=await api('/api/users'); _usersAt=Date.now(); }catch(e){}
 }
 const toast = m=>{const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2600);};
+/* A toast with something to do about it — "עודכנו 5 פריטים · בטל".
+   Not the plain toast: that one is text only, cannot be clicked through
+   (pointer-events:none, so it never sits in the way) and is gone in under
+   three seconds, which is too short to read a sentence AND decide to undo it.
+   This one stays ~8s, holds still while the pointer or the keyboard focus is
+   on it, and its action is a real <button>, so it is in the tab order and is
+   announced (the box is a polite live region). `details` are short extra
+   lines — why some items were skipped. Without a label it is just a longer
+   toast with those lines under it. */
+function toastAction(msg,opt){
+  opt=opt||{};
+  const box=document.getElementById('toast-act'); if(!box){ toast(msg); return; }
+  clearTimeout(box._t);
+  const lines=(opt.details||[]).slice(0,4).map(d=>`<li>${esc(d)}</li>`).join('');
+  box.innerHTML=`<div class="ta-body"><div class="ta-msg">${esc(msg)}</div>${lines?`<ul class="ta-list">${lines}</ul>`:''}</div>
+    ${opt.label?`<button type="button" class="ta-btn"${opt.ariaLabel?` aria-label="${esc(opt.ariaLabel)}"`:''}><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> ${esc(opt.label)}</button>`:''}
+    <button type="button" class="ta-x" aria-label="סגור הודעה" title="סגור"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>`;
+  const hide=()=>{ clearTimeout(box._t); box.classList.remove('show'); };
+  const arm=()=>{ clearTimeout(box._t); box._t=setTimeout(hide,opt.ms||8000); };
+  const btn=box.querySelector('.ta-btn');
+  // once: a second click on an undo that is already on its way would only
+  // come back as "already undone"
+  if(btn)btn.onclick=()=>{ hide(); if(opt.onAction)opt.onAction(); };
+  box.querySelector('.ta-x').onclick=hide;
+  box.onmouseenter=()=>clearTimeout(box._t); box.onmouseleave=arm;
+  box.onfocusin=()=>clearTimeout(box._t);    box.onfocusout=arm;
+  box.onkeydown=e=>{ if(e.key==='Escape'){ e.stopPropagation(); hide(); } };
+  box.classList.add('show'); arm();
+}
 const st = {boards:[], board:null, view:'table', users:[], filters:{q:'',people:[],status:'',priority:'',sort:''}, colSort:null, subSort:null, openSubs:new Set(), selected:new Set(), collapsedGroups:new Set()};
 
 /* ============ URL routing (hash-based deep links) ============
@@ -5502,7 +5575,8 @@ const BoardLog = {
     const people=d.people||[];
     if(gen!==this._gen)return;
     this._cursor=d.has_more?d.next_cursor:null;
-    const rows=(d.activity||[]).map(a=>this.lineHTML(a)).join('')
+    this._folds=new Map();               // a new list: no batch has been drawn yet
+    const rows=this.fold(d.activity||[]).map(a=>a.fold?this.batchLineHTML(a):this.lineHTML(a)).join('')
       ||'<div class="empty" style="padding:44px"><i class="fa-solid fa-clock-rotate-left"></i><div>אין פעילות בלוח</div></div>';
     const body=document.querySelector('#modal .mbody'); if(!body)return;
     body.innerHTML=this.tabsHTML()+`<div class="log-filters">
@@ -5536,13 +5610,108 @@ const BoardLog = {
     if(gen!==this._gen)return;            // the filters changed while this was loading
     this._cursor=d.has_more?d.next_cursor:null;
     const list=document.querySelector('#modal .logs-list'); if(!list)return;
-    list.insertAdjacentHTML('beforeend',(d.activity||[]).map(a=>this.lineHTML(a)).join(''));
+    list.insertAdjacentHTML('beforeend',this.fold(d.activity||[]).map(a=>a.fold?this.batchLineHTML(a):this.lineHTML(a)).join(''));
+    // a batch that began on an earlier page and carries on here: its line is
+    // already drawn, so it is drawn again with the rows it just gained. On the
+    // LAST page every folded line is redrawn too — the "ועוד N בעמודים הבאים"
+    // note an earlier page drew can no longer be true.
+    const redraw=new Set(this._touched||[]);
+    if(!this._cursor && this._folds) this._folds.forEach(g=>redraw.add(g));
+    redraw.forEach(g=>{
+      const el=list.querySelector(`.lg-fold[data-fold="${CSS.escape(g.key)}"]`);
+      if(el)el.outerHTML=this.batchLineHTML(g);
+    });
     const wrap=document.querySelector('#modal .lg-more-wrap');
     if(wrap)wrap.outerHTML=this.moreHTML();
     // The pressed button was just replaced; without this a keyboard user's
     // focus falls back to <body> and the next Tab starts over at the top.
     const next=document.querySelector('#modal .lg-more');
     if(next)next.focus();
+  },
+  /* One edit over many selected items (BulkEdit) is written as one row per
+     item, all carrying the same `batch` id — and the undo of it as one row per
+     item carrying `batch_undo`. To the reader it was one thing they did, so
+     the rows are folded back into one line here, drawn where the newest of
+     them falls. Plain rows pass through untouched.
+
+     A page boundary can cut a batch in two. The groups are kept across pages
+     (this._folds, reset by renderActivity), so rows arriving on a later page
+     join the line already drawn instead of drawing a second one; the groups
+     that grew that way are left in this._touched for loadMore to redraw. */
+  fold(list){
+    const out=[], by=this._folds||(this._folds=new Map()), touched=new Set();
+    for(const a of list){
+      const undo=!!a.batch_undo, id=undo?a.batch_undo:(a.action==='update'&&a.batch);
+      if(!id){ out.push(a); continue; }
+      const key=(undo?'u':'b')+id;
+      const g=by.get(key);
+      if(g){ g.rows.push(a); if(!out.includes(g))touched.add(g); continue; }
+      const fresh={fold:true,key,id,undo,rows:[a]};
+      by.set(key,fresh); out.push(fresh);
+    }
+    this._touched=[...touched];
+    return out;
+  },
+  /* The folded line: who, when, "עריכה מרובה · N פריטים" (a button that lists
+     them), the field, and old → new as any line shows it. The items of a
+     batch usually held different values before it — a side on which the rows
+     disagree says so rather than showing one item's value as if it were all
+     of theirs. N is the server's count, carried on every row, so it is right
+     even when only some of the rows are on the pages loaded so far. */
+  batchLineHTML(g){
+    const rows=g.rows, a=rows[0];
+    const items=[]; const seen=new Set();
+    rows.forEach(r=>{ if(r.task_id!=null&&!seen.has(r.task_id)){ seen.add(r.task_id); items.push(r); } });
+    const n=Math.max(+a.batch_size||0, items.length);
+    const same=k=>new Set(rows.map(r=>JSON.stringify(r[k]==null?null:r[k]))).size===1;
+    const side=(k,cls)=>same(k)
+      ? `<span class="lg-pill ${cls}" style="${cls==='new'?this.pillStyle(a.field,a[k]):''}">${this.pill(a.field,a[k])}</span>`
+      : `<span class="lg-pill ${cls}">ערכים שונים</span>`;
+    const canUndo=!g.undo && rows.some(r=>r.can_undo_batch);
+    const listId='lgb-'+g.key;
+    const what=(g.undo?'ביטול עריכה מרובה':'עריכה מרובה')+' · '+n+' פריטים';
+    return `<div class="lg-fold" data-fold="${esc(g.key)}"><div class="lg-row">
+        <span class="lg-when" title="${esc(fdatetime(a.created_at))}"><i class="fa-regular fa-clock"></i> ${esc(this.ago(a.created_at))}</span>
+        <span class="av lg-av" title="${esc(a.user_name||'')}">${avatarInner(a)}</span>
+        <button type="button" class="lg-item lg-batch" aria-expanded="false" aria-controls="${esc(listId)}"
+          title="הצג את הפריטים" onclick="BoardLog.toggleBatch(this)"><i class="fa-solid ${g.undo?'fa-rotate-left':'fa-layer-group'}" aria-hidden="true"></i> ${esc(what)}</button>
+        <span class="lg-l2">
+          <span class="lg-field"><i class="fa-solid ${this.fieldIcon({...a,action:'update'})}"></i> ${esc(Chat.fieldHe(a.field)||'שינוי')}</span>
+          <span class="lg-change">${side('old','old')}
+            <i class="fa-solid fa-arrow-left lg-arrow"></i>${side('new','new')}</span>
+          ${canUndo
+            /* the key rides in a data- attribute, not inside the onclick: it
+               comes from the server, and esc() does not escape ' */
+            ? `<button type="button" class="lg-undo" data-fold="${esc(g.key)}" aria-label="${esc('בטל את העריכה המרובה ב-'+n+' פריטים')}" onclick="BoardLog.undoBatch(this)">בטל הכל</button>`
+            : `<span class="lg-undo-gap"></span>`}
+        </span>
+      </div><div class="lg-batch-items" id="${esc(listId)}" hidden>${items.map(r=>r.task_id&&!r.task_deleted
+          ? `<button type="button" class="lg-batch-it" onclick="BoardLog.goto(${+r.task_id})">${esc(r.task_title||'—')}</button>`
+          : `<span class="lg-batch-it lg-dead">${esc(r.task_title||'—')}</span>`).join('')}${
+          /* Only while there IS a next page. batch_size counts the rows this
+             viewer may see, but a person or day filter can still leave some of
+             them out for good — and a note promising lines that will never
+             come is worse than none. */
+          n>items.length&&this._cursor?`<span class="lg-batch-more">ועוד ${n-items.length} בעמודים הבאים של הלוג</span>`:''}</div></div>`;
+  },
+  toggleBatch(btn){
+    const list=document.getElementById(btn.getAttribute('aria-controls')); if(!list)return;
+    const open=list.hidden; list.hidden=!open;
+    btn.setAttribute('aria-expanded',open?'true':'false');
+  },
+  /* "בטל הכל" on a folded line — the same undo as the toast's (BulkEdit.undo),
+     then the log is read again, which is where the line loses its button and
+     the undo line appears above it. */
+  async undoBatch(btn){
+    const key=btn&&btn.dataset.fold;
+    const g=key&&this._folds&&this._folds.get(key); if(!g)return;
+    if(btn){ btn.disabled=true; btn.setAttribute('aria-busy','true'); }
+    const f=g.rows[0].field||'';
+    await BulkEdit.undo(g.id,f.startsWith('col:')?f.slice(4):f);
+    // Read again whether it worked or not: refused with a 409 means somebody
+    // already undid it, and the fresh log is what drops the stale button —
+    // the server decides who is offered it, not this page.
+    this.render();
   },
   lineHTML(a){
     // the BOARD's admin, not the account's system role — see undo_activity;
@@ -21810,7 +21979,20 @@ function refreshSubBadge(view,parentId){
 async function setCell(taskId,colId,value){
   const t=findAnyTask(taskId);
   if(t && !canEditCol(t,colId)){ toast('אין לך הרשאת עריכה לעמודה זו'); return; }
+  const _prev=t&&t.custom_fields?t.custom_fields[colId]:undefined;
   if(t){t.custom_fields=t.custom_fields||{}; if(value==null||value==='')delete t.custom_fields[colId]; else t.custom_fields[colId]=value;}
+  /* Several items ticked and this is one of them: the edit is meant for all of
+     them, and goes as ONE request so it is one batch in the log and one undo.
+     The edited item was already changed above, exactly as on the single path —
+     a people or dropdown picker stays open and redraws itself from it before
+     the answer is back. A refusal of the whole request puts it back. */
+  if(typeof BulkEdit!=='undefined' && BulkEdit.cellApplies(taskId,colId)){
+    await BulkEdit.run(taskId,'col:'+colId,(value===''?null:value),colId,()=>{
+      if(!t)return;
+      if(_prev===undefined)delete t.custom_fields[colId]; else t.custom_fields[colId]=_prev;
+    });
+    return;
+  }
   let res;
   try{res=await api('/api/tasks/'+taskId,{method:'PATCH',headers:{'Content-Type':'application/json'},body:withMe({custom_fields:{[colId]:(value===''?null:value)}})});}
   catch(e){toast('שגיאה בשמירת הערך'); return;}
@@ -21950,6 +22132,17 @@ function refreshRow(id, forceWhole, changed){
   if(!L || L.dropsOutOfView(t) || !L.patchRow(t)) renderView();
 }
 async function setField(id,field,value){
+  /* Several items ticked and this is one of them: one request for all of them
+     (see BulkEdit). The route takes the board's own status/priority KEY — it
+     works out the base value and the label/colour itself — so none of the
+     translation below applies; only "טרם הוגדר" has to become the null the
+     route reads as unset. The title is never written in bulk: forty items
+     renamed to one name is not an edit anybody means. */
+  if((field==='status'||field==='priority'||field==='due_date')
+     && typeof BulkEdit!=='undefined' && BulkEdit.targets(id)){
+    await BulkEdit.run(id,field,(field!=='due_date'&&value===STATUS_UNSET_KEY)?null:value,field);
+    return;
+  }
   const t=findAnyTask(id);
   const _group0 = t ? t.group_id : null;
   let _wholeView = false;   // set when more than this one row is affected
@@ -25019,6 +25212,10 @@ function renderSelBar(){
   const bar=document.getElementById('sel-bar'); if(!bar)return;
   const n=st.selected.size;
   const nEl=document.getElementById('sel-n'); if(nEl)nEl.textContent=n;
+  // With two or more ticked, changing a cell in one of them changes it in all
+  // of them (BulkEdit). Said where the selection is counted, so it is never a
+  // surprise; with one ticked an edit is an ordinary edit and nothing is said.
+  const hint=document.getElementById('sel-hint'); if(hint)hint.hidden=n<2;
   // The bar's menus are appended to <body>, so that the table's overflow cannot
   // clip them — which also means hiding the bar does not take them along.
   // Unticking the last item left the "העברה" destination menu floating over the
@@ -25051,6 +25248,245 @@ function _selectedSubItems(){
   return [...st.selected].map(id=>findAnyTask(id))
     .filter(s=>s&&s.parent_id&&!st.selected.has(s.parent_id));
 }
+/* ===== one edit, every selected item =====
+   With several items ticked, changing a cell in one of them changes that cell
+   in all of them — the status to "בוצע", a due date, a contract's end — as
+   ONE request (POST /api/boards/{id}/bulk-update). One request is what makes
+   it one batch: one folded line in the board log and one undo for the lot,
+   rather than forty lines and forty undos for what the person did once.
+
+   setCell and setField are the only two doors, and both ask here first.
+   Everything that writes a cell from the grid ends in one of them; what does
+   not (the two-way connect picker, the assignee circles) is not something
+   the route writes in bulk anyway.
+
+   The column types the server refuses (see BULK_UNWRITABLE_COLUMNS in
+   main.py) are refused here too, BEFORE anything is sent: those go on being
+   single-item edits. Sending them would have the whole edit answered 400 and
+   the one cell the person actually changed would not have been saved either. */
+const BULK_UNWRITABLE_TYPES=['mirror','connect','formula','files','created_at','created_by','item_id'];
+const BulkEdit={
+  /* The ids one edit on `id` reaches, or null when it is an ordinary
+     single-item edit. Only items at the edited item's own level: a sub-item
+     has a different set of columns, and an edit made in a sub-item row was
+     not aimed at the top-level rows ticked above it. Unlike _selectedSubItems
+     a sub-item whose parent is ticked too stays in — that exclusion is about
+     deleting, where the parent takes its sub-items along; an edit does not.
+
+     Never on a narrow screen. Selection is a desktop affordance and its bar
+     is hidden there (see the mobile block); an edit fanning out to rows the
+     person can no longer see ticked would be a change nobody saw coming. */
+  targets(id){
+    if(typeof st==='undefined'||!st.selected||st.selected.size<2||!st.selected.has(id))return null;
+    if(!st.board||(typeof isMobile==='function'&&isMobile()))return null;
+    const t=findAnyTask(id); if(!t)return null;
+    const sub=!!t.parent_id;
+    const ids=[...st.selected].filter(x=>{ const o=findAnyTask(x); return !!o&&!!o.parent_id===sub; });
+    return ids.length>1?ids:null;
+  },
+  cellApplies(id,colId){
+    const c=customColumns().find(x=>x.id===colId);
+    return !!c && !BULK_UNWRITABLE_TYPES.includes(c.type) && !!this.targets(id);
+  },
+  /* One edit → one request → one batch. Two things would break that, and
+     both are handled here rather than in every caller.
+
+     A picker that stays open — the people list, a dropdown, the timeline
+     calendar (it saves on the first click AND the second) — calls setCell on
+     every click. Sent as they came, each click was its own batch, two in
+     flight over the same forty items finished in either order (37 items on
+     one value, 3 on the other), and "בטל" took back only the last click,
+     leaving the items on the value in between. So while a picker is open on
+     the edited row the write is HELD: each click replaces the held value, and
+     it goes once the picker has closed and ~600ms have passed with no
+     further click. One batch, carrying the final value — and its undo puts
+     back what the items held before the picker was opened, because the
+     server never saw the values in between.
+
+     And never more than one bulk request in flight: they go one after
+     another (_queue), and a newer value for the same field and selection
+     that arrives while an older one is still waiting its turn simply
+     replaces it.
+
+     A held or replaced call keeps the FIRST call's rollback: that is the one
+     that knows what the cell held before the session began. Resolves to the
+     answer, or null when the request as a whole was refused — except a HELD
+     call, which resolves at once: its caller may be waiting on it to close
+     the very picker the write is waiting for (Timeline.clear awaits setCell
+     and then closes the calendar), and the two would wait on each other. */
+  _queue:Promise.resolve(), _pend:null, _waiting:null, _t:0,
+  run(id,field,value,changed,rollback){
+    const ids=this.targets(id); if(!ids)return Promise.resolve(null);
+    const key=field+'|'+ids.slice().sort((a,b)=>a-b).join(',');
+    const p=this._pend;
+    if(p && p.key===key){
+      p.value=value; p.id=id;
+      if(this._popOn(id)){ this._arm(); return Promise.resolve(); }
+      this._flush();
+      return p.promise;
+    }
+    if(p) this._flush();                 // a different edit: the held one goes first
+    const job={key,id,ids,field,value,changed,rollback,boardId:st.board.id};
+    job.promise=new Promise(r=>{ job.resolve=r; });
+    if(this._popOn(id)){ this._pend=job; this._arm(); return Promise.resolve(); }
+    this._enqueue(job);
+    return job.promise;
+  },
+  /* Is a picker open on this item's row? .cell-pop is every cell popover,
+     and its _anchor is the cell it was opened from. */
+  _popOn(id){
+    const row=document.querySelector(`tr[data-tid="${id}"],tr[data-sid="${id}"]`);
+    if(!row)return false;
+    return [...document.querySelectorAll('.cell-pop')].some(p=>p._anchor&&row.contains(p._anchor));
+  },
+  _arm(){
+    clearTimeout(this._t);
+    this._t=setTimeout(()=>{
+      const p=this._pend; if(!p)return;
+      if(this._popOn(p.id)) this._arm(); else this._flush();
+    },600);
+  },
+  _flush(){
+    clearTimeout(this._t);
+    const p=this._pend; this._pend=null;
+    if(p) this._enqueue(p);
+  },
+  _enqueue(job){
+    const w=this._waiting;
+    if(w && w.key===job.key){            // not sent yet — the newer value replaces it
+      w.value=job.value; w.id=job.id;
+      w.promise.then(job.resolve);
+      return;
+    }
+    this._waiting=job;
+    this._queue=this._queue
+      .then(()=>{ if(this._waiting===job)this._waiting=null; return this._send(job); })
+      .then(r=>job.resolve(r), ()=>job.resolve(null));
+  },
+  /* Send it, take the server's copy of every item it wrote, say what
+     happened. Refused as a whole, nothing was written anywhere, so `rollback`
+     takes back whatever the caller already changed on the edited item
+     (setCell changes it first, as its single path does), and the row is
+     drawn again from the item — the input or picker still shows the value
+     that was refused. */
+  async _send(job){
+    const {id,ids,field,value,changed,rollback}=job;
+    let res;
+    try{
+      res=await api('/api/boards/'+job.boardId+'/bulk-update',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:withMe({task_ids:ids,field,value})});
+    }catch(e){
+      toast((e&&typeof e.detail==='string'&&e.detail)||'העדכון המרובה נכשל');
+      if(rollback)rollback();
+      const t=findAnyTask(id); if(t)this.show([t],changed);
+      return null;
+    }
+    const items=await this.withParents(res.items||[],field);
+    // The edited item may be among the skipped (its own permission changed
+    // since the board was loaded) — its cell still shows what was typed, so it
+    // is drawn again from what the server holds rather than left lying.
+    const skippedOwn=(res.skipped||[]).some(s=>s.id===id);
+    if(skippedOwn){ try{ const one=await api('/api/tasks/'+id); if(one)items.push(one); }catch(e){} }
+    this.show(items,changed);
+    this.report(res,changed,job.boardId);
+    return res;
+  },
+  /* Ticking every sub-item "בוצע" can close the parent as well — the server
+     rolls it up, and setField mirrors that for one sub-item at a time. The
+     answer carries only the sub-items, so the parents are asked for: a
+     handful of GETs, and only for a status change on sub-items. */
+  async withParents(items,field){
+    if(field!=='status')return items;
+    const pids=[...new Set(items.filter(t=>t&&t.parent_id).map(t=>t.parent_id))].slice(0,20);
+    if(!pids.length)return items;
+    const got=await Promise.all(pids.map(p=>api('/api/tasks/'+p).catch(()=>null)));
+    // the parent first: replacing it brings its OLD sub-items back with it, and
+    // the fresher sub-items from the answer are then laid over them
+    return got.filter(Boolean).concat(items);
+  },
+  /* Put the server's copies in place and redraw what they touch. Row by row
+     where a row can say it (Live.patchRow — no flash, scroll and open
+     sub-lists stay); the whole view only where one row cannot: another view,
+     a sort on the column that changed, an item that leaves the filter or
+     moves group. The selection is st.selected and the rows are drawn from it,
+     so it survives either way. */
+  show(items,changed){
+    if(!items.length)return;
+    const L=Live;
+    let whole=st.view!=='table' || !!(st.colSort&&st.colSort.key===changed);
+    for(const fresh of items){
+      const before=findAnyTask(fresh.id);
+      if(before && before.group_id!==fresh.group_id) whole=true;
+      if(!L.replace(fresh))continue;      // not among the rows held — nothing to draw
+      if(L.dropsOutOfView(fresh)) whole=true;
+    }
+    // what the server last said about a filter or a sort was said about the
+    // items before this — api() marks that only for /api/tasks writes
+    try{ advAnswerStale(); }catch(e){}
+    try{ pagedSortStale(); }catch(e){}
+    const busy=L.busy();
+    if(whole && !busy){ renderView(); return; }
+    /* A row being typed in, or holding the picker that made this edit (the
+       timeline calendar, the people list), is left as it is: replacing it
+       would take the focus or the popover's anchor along. Its item is
+       already up to date, so the next redraw shows it. */
+    const ae=document.activeElement;
+    const anchors=[...document.querySelectorAll('.cell-pop')].map(p=>p._anchor).filter(Boolean);
+    const holds=el=>!!el && ((ae&&ae!==document.body&&el.contains(ae)) || anchors.some(a=>el.contains(a)));
+    let missed=false;
+    for(const t of items){
+      const row=document.querySelector(t.parent_id?`tr[data-sid="${t.id}"]`:`tr[data-tid="${t.id}"]`);
+      if(!row)continue;                 // not drawn (collapsed, not scrolled to) — state carries it
+      const wrap=t.parent_id?null:document.querySelector(`tr.sub-wrap[data-parent="${t.id}"]`);
+      if(holds(row)||holds(wrap))continue;
+      if(!L.patchRow(t))missed=true;
+    }
+    if(missed && !busy){ renderView(); return; }
+    try{ Chat.markOpenRow(); }catch(e){}   // a replaced row loses the open-item marker
+  },
+  /* "Why not" grouped by reason, so twelve items refused for the same reason
+     read as one line with a count instead of twelve identical lines. */
+  reasons(skipped){
+    const by=new Map();
+    (skipped||[]).forEach(s=>{ const r=s.reason||'לא עודכן'; by.set(r,(by.get(r)||0)+1); });
+    return [...by].map(([r,n])=>n>1?`${r} (${n})`:r);
+  },
+  count(n){ return n===1?'פריט אחד':n+' פריטים'; },
+  report(res,changed,boardId){
+    const n=(res.updated||[]).length, u=(res.unchanged||[]).length, s=(res.skipped||[]).length;
+    const parts=[n?(n===1?'עודכן פריט אחד':`עודכנו ${n} פריטים`):'לא עודכן אף פריט'];
+    if(u)parts.push(`${this.count(u)} כבר ${u===1?'החזיק':'החזיקו'} בערך הזה`);
+    if(s)parts.push(`${this.count(s)} ${s===1?'דולג':'דולגו'}`);
+    const msg=parts.join(' · ');
+    if(!n && !s){ toast(msg); return; }
+    toastAction(msg,{
+      details:this.reasons(res.skipped),
+      // nothing was written, nothing to take back
+      label:(n&&res.batch_id)?'בטל':'', ariaLabel:`בטל את העדכון ב-${this.count(n)}`,
+      onAction:()=>this.undo(res.batch_id,changed,boardId)});
+  },
+  /* Take a batch back. Also the board log's "בטל הכל" (see BoardLog), which
+     reloads itself afterwards. A second undo is answered 409 with the
+     server's own sentence — "already undone" is worth saying in its words.
+     `boardId` is the board the batch was written on: a held write (see run)
+     can land after the person has moved to another board, and its toast
+     must still undo it there. */
+  async undo(batchId,changed,boardId){
+    const bid=boardId||(st.board&&st.board.id);
+    if(!bid||!batchId)return null;
+    let res;
+    try{
+      res=await api('/api/boards/'+bid+'/bulk-update/'+encodeURIComponent(batchId)+'/undo',
+        {method:'POST',headers:{'Content-Type':'application/json'},body:withMe({})});
+    }catch(e){ toast((e&&typeof e.detail==='string'&&e.detail)||'ביטול העריכה המרובה נכשל'); return null; }
+    const n=(res.reverted||[]).length, s=(res.skipped||[]).length;
+    this.show(res.items||[],changed);
+    const msg=(n===1?'השינוי בוטל בפריט אחד':n?`השינוי בוטל ב-${n} פריטים`:'השינוי לא בוטל באף פריט')
+             +(s?` · ${this.count(s)} ${s===1?'דולג':'דולגו'}`:'');
+    if(s) toastAction(msg,{details:this.reasons(res.skipped)}); else toast(msg);
+    return res;
+  },
+};
 async function bulkDelete(){
   const items=_selectedTopItems().concat(_selectedSubItems()); if(!items.length)return;
   // A selection can be mixed. Refusing the whole thing would be wrong, and so

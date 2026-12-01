@@ -33348,6 +33348,17 @@ def _can_comment_on(db, task, user):
         return _item_perm(task, user.id, role) in ("edit", "delete")
     return _can_comment(db, board, user)
 
+# The bulk edit in progress on this thread, if any: {"batch", "task_id",
+# "field", "rows"}. Set by bulk_update around each item's update_task call and
+# read by _audit. A context variable and not a request field, because a field
+# in the PATCH body would let any caller file their own edit under somebody
+# else's batch — and so into that batch's undo. Each request runs in a copy of
+# the context (the thread pool copies it), so it cannot leak between requests.
+import contextvars          # noqa: E402  (only the bulk-edit marker below needs it)
+import traceback            # noqa: E402  (a bulk edit logs an item it could not write)
+_BULK_AUDIT = contextvars.ContextVar("bulk_audit", default=None)
+
+
 def _audit(db, entity_id, action, field=None, old=None, new=None, user_id=None):
     # "לוג הפריט מציג שהשינוי בוצע על ידי האוטומציה ואת שמה" — its NAME. One
     # engine account against every change reads as "מערכת" twelve times over
@@ -33355,14 +33366,29 @@ def _audit(db, entity_id, action, field=None, old=None, new=None, user_id=None):
     # length of its own actions (see _run_action), so none of the dozen call
     # sites below has to carry it.
     rule = db.info.get("_acting_rule") if hasattr(db, "info") else None
-    db.add(AuditLog(entity_type="task", entity_id=entity_id, action=action,
-                    field_name=field,
-                    old_value=(None if old is None else str(old)),
-                    new_value=(None if new is None else str(new)),
-                    origin=({"source": "automation", "automation_id": rule[0],
-                             "author": rule[1]} if rule else None),
-                    actor_service=("automation" if rule else None),
-                    changed_by=user_id))
+    og = ({"source": "automation", "automation_id": rule[0],
+           "author": rule[1]} if rule else None)
+    # A bulk edit's own row is tagged with its batch HERE, in the insert that
+    # creates it. It used to be found afterwards — "the first untagged row for
+    # this item and field since the batch started" — and two batches over the
+    # same items in flight at once took each other's rows: a review probe left
+    # 12 of 40 untagged and 9 under the wrong batch. Only the one row the edit
+    # itself writes is marked — this item, this field, not a rule's (a rule's
+    # rows carry their own origin, above).
+    bulk = _BULK_AUDIT.get()
+    if (og is None and bulk and action == "update"
+            and entity_id == bulk["task_id"] and field == bulk["field"]):
+        og = {"batch": bulk["batch"]}
+    row = AuditLog(entity_type="task", entity_id=entity_id, action=action,
+                   field_name=field,
+                   old_value=(None if old is None else str(old)),
+                   new_value=(None if new is None else str(new)),
+                   origin=og,
+                   actor_service=("automation" if rule else None),
+                   changed_by=user_id)
+    db.add(row)
+    if og is not None and og.get("batch"):
+        bulk["rows"].append(row)
 
 def _comment_users(db, comments):
     """Every user a batch of comments needs, in one query, keyed by id.
@@ -34022,6 +34048,7 @@ def _board_activity_page(db, board_id, user_id=None, date=None, limit=400, viewe
     the rows and not on the item list.
     """
     ids = _board_task_ids(db, board_id)
+    all_ids = ids                 # whether a batch was undone is the board's fact
     # an assigned_only reader's log is the history of their own items: a line
     # about any other names it and says what was done to it
     _vis = _assigned_only_ids(db, board_id, viewer) if viewer else None
@@ -34131,12 +34158,79 @@ def _board_activity_page(db, board_id, user_id=None, date=None, limit=400, viewe
                         "origin": (og or {}).get("source") or "",
                         "can_undo": (_may_undo and not on_board and l.action == "update"
                                      and (og or {}).get("source") in (None, "", "automation")),
+                        # One edit over many selected items is one line to the
+                        # reader and N rows here — see bulk_update. The shared id
+                        # is what lets the page fold them back together; the
+                        # size is filled in by _mark_batches, as THIS reader
+                        # may count it.
+                        "batch": (og or {}).get("batch") or None,
+                        "batch_size": None,
+                        "batch_undo": (og or {}).get("batch_undo") or None,
+                        "can_undo_batch": False,
                         "created_at": l.created_at})
         if len(chunk) < batch:
             break                             # the table has nothing older
         if not more and scanned >= max_scan:
             more = True                       # unscanned rows remain; resume after `last`
+    _mark_batches(db, board_id, out, viewer, _may_undo, ids, all_ids, user_id, date)
     return out, (_log_cursor(last) if more and last is not None else None)
+
+
+def _mark_batches(db, board_id, rows, viewer, may_undo, vis_ids, all_ids,
+                  user_id=None, date=None):
+    """Fill in batch_size and can_undo_batch on a page of board-log rows, in place.
+
+    batch_size is how many of the batch's lines THIS reader's log holds — not
+    the size the batch was written with. An assigned_only member sees the rows
+    on their own items only, and a "5 פריטים" over the one line they can see
+    both discloses the other four and promises lines no later page will ever
+    bring. So it is counted over the items the log itself is scoped to, under
+    the same person and day filters the log is under.
+
+    A batch is offered for undo to the board's own admin, as a single row is,
+    and also to whoever made it — bulk_update_undo says why. Never once it has
+    been undone, and "undone" is a fact about the batch, asked of the whole
+    board: an undo row on an item this page does not show still means the
+    batch is done with, and the undo would answer 409.
+
+    Two queries for the whole page, and only when the page has a batch on it,
+    so a log with no bulk edits pays nothing for this.
+    """
+    bids = {r["batch"] for r in rows if r.get("batch")}
+    if not bids:
+        return
+    from sqlalchemy import String as _SAString, cast as _sa_cast
+    like = or_(*[_sa_cast(AuditLog.origin, _SAString).like(f"%{b}%") for b in bids])
+    q = db.query(AuditLog.origin).filter(
+        AuditLog.entity_type == "task", AuditLog.action == "update",
+        AuditLog.entity_id.in_(list(vis_ids)), like)
+    # A batch is written within one request, so its rows sit within minutes of
+    # the ones on this page; the window keeps the text match off the rest of
+    # the board's history. A day either side is far wider than any batch.
+    stamps = [r["created_at"] for r in rows if r.get("batch") and r.get("created_at")]
+    if stamps:
+        q = q.filter(AuditLog.created_at >= min(stamps) - timedelta(days=1),
+                     AuditLog.created_at <= max(stamps) + timedelta(days=1))
+    if user_id:
+        q = q.filter(AuditLog.changed_by == user_id)
+    if date:
+        _d0, _d1 = _log_day_bounds(date)
+        q = q.filter(AuditLog.created_at >= _d0, AuditLog.created_at < _d1)
+    size = {}
+    for (og,) in (q.all() if vis_ids else []):
+        b = og.get("batch") if isinstance(og, dict) else None
+        if b in bids:
+            size[b] = size.get(b, 0) + 1
+    undone = _undone_batches(db, bids, all_ids)
+    role = _board_role(db, board_id, viewer) if viewer is not None else None
+    may_edit = role is not None and (role in ASSIGNED_ROLES or "edit" in _board_caps(role))
+    for r in rows:
+        b = r.get("batch")
+        if not b:
+            continue
+        r["batch_size"] = size.get(b) or 1          # at least the line it is on
+        if viewer is not None and b not in undone and r.get("action") == "update":
+            r["can_undo_batch"] = bool(may_undo or (may_edit and r.get("user_id") == viewer))
 
 
 def _board_log_people(db, board_id):
@@ -34441,6 +34535,433 @@ def undo_activity(log_id: int, data: dict, actor_id: int = Depends(current_user_
         _audit(db, task.id, "undo", field=log.field_name, old=log.new_value, new=log.old_value, user_id=user.id)
         db.commit()
         return {"status": "reverted", "field": log.field_name}
+
+
+# ── one edit over many selected items ───────────────────────────────────────
+# "סימון כמה פריטים ואז עושים שינוי באחד מהם — והשינוי חל על כולם". Each item is
+# still written through update_task, one at a time, with everything that path
+# already knows: item and column permissions, the timeline rule, the board's
+# status vocabulary, automations, notifications, mail, the audit row and the
+# live event. A second write path that re-implemented any of that would drift
+# from the first the day somebody fixes one of them, and a bulk edit is exactly
+# where a rule quietly not applying does the most damage.
+#
+# What the batch adds on top is identity: the audit row each item's change
+# writes is tagged origin={"batch": id} as it is inserted (see _BULK_AUDIT),
+# and {"bulk": n} is added by id once n is known. That is what lets the log
+# fold forty rows into one line and lets the whole thing be undone at once.
+# Only the row for the field that was asked for is tagged. Rows a rule writes
+# in consequence carry the rule's own origin (source="automation", see _audit)
+# and are left as they are: they are the rule's changes, each undoable on its
+# own line, and undoing the edit does not un-run the rules it set off — the
+# single-row undo has never done that either.
+
+# Columns a bulk edit will not write. A mirror and a formula are not stored on
+# the item at all. A connect cell is a list of links that each pass their own
+# rules (the two-way pair, _merge_link_ids, what the actor may see), so one
+# list pasted onto forty items is forty separate decisions, not one. A files
+# cell holds uploads that belong to one item each. The derived columns
+# (DERIVED_CELLS) are issued by the system, and nobody types them.
+BULK_UNWRITABLE_COLUMNS = frozenset(set(AUTOMATION_UNWATCHABLE_COLUMNS) | {"files"}
+                                    | set(DERIVED_CELLS))
+# The same cap bulk_move_tasks puts on a selection.
+BULK_MAX_ITEMS = 500
+# Past this many items one board.changed is published as well as the per-item
+# events. The client coalesces events for 150ms and a board.changed among them
+# turns the lot into one refetch of the board — otherwise a 300-row edit is 300
+# GETs of /api/tasks/{id} from every open tab.
+BULK_LIVE_WHOLE_BOARD = 10
+
+
+def _origin_rows(db, key, batch_id, action, entity_ids):
+    """The task audit rows among `entity_ids` whose origin[key] is batch_id.
+
+    origin is a JSON column and the two engines have no shared way to ask
+    inside one, so the text of it is matched in SQL — a 32-hex id is selective
+    enough that this finds the batch and next to nothing else — and the match
+    is confirmed on the parsed value here, so a hex string that happens to sit
+    in some other field can never be mistaken for the batch.
+    """
+    if not entity_ids:
+        return []
+    from sqlalchemy import String as _SAString, cast as _sa_cast
+    q = db.query(AuditLog).filter(
+        AuditLog.entity_type == "task", AuditLog.action == action,
+        AuditLog.entity_id.in_(list(entity_ids)),
+        _sa_cast(AuditLog.origin, _SAString).like(f"%{batch_id}%"))
+    return [l for l in q.all() if isinstance(l.origin, dict) and l.origin.get(key) == batch_id]
+
+
+def _undone_batches(db, batch_ids, entity_ids):
+    """Of these batch ids, the ones a batch undo has already been written for.
+    `entity_ids` should be the whole board's items, so that the answer is about
+    the batch and not about whichever of its items a caller happened to look at."""
+    if not batch_ids or not entity_ids:
+        return set()
+    from sqlalchemy import String as _SAString, cast as _sa_cast
+    q = db.query(AuditLog.origin).filter(
+        AuditLog.entity_type == "task", AuditLog.action == "undo",
+        AuditLog.entity_id.in_(list(entity_ids)),
+        or_(*[_sa_cast(AuditLog.origin, _SAString).like(f"%{b}%") for b in batch_ids]))
+    return {og.get("batch_undo") for (og,) in q.all()
+            if isinstance(og, dict) and og.get("batch_undo") in batch_ids}
+
+
+def _naive_utc(d):
+    """A moment as naive UTC, so a value written aware compares equal to the
+    same value read back from SQLite, which hands every datetime back naive."""
+    if d is None:
+        return None
+    return d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo else d
+
+
+def _bulk_body(board, field, value):
+    """The single-item PATCH body that writes `value` into `field`, or a 400.
+
+    The value is validated ONCE, here, because it is the same value for every
+    item: a status the board does not have, or a timeline that ends before it
+    starts, is wrong for all forty items alike, and answering it with forty
+    identical "skipped" lines would say less than one 400. update_task on its
+    own lets an unknown status fall through silently (see its `pass`); a bulk
+    edit that "succeeded" on forty items and changed none of them is the worst
+    form that silence could take.
+
+    Returns (body, column) — the column definition for a col: field, else None.
+    """
+    if field == "status":
+        if value in (None, ""):
+            return {"status": None}, None
+        if (str(value) not in _STATUS_KEYS
+                and not any(e["key"] == str(value) for e in _board_statuses(board))):
+            raise HTTPException(400, "הסטטוס אינו קיים בלוח זה")
+        return {"status": str(value)}, None
+    if field == "priority":
+        if value in (None, ""):
+            return {"priority": None}, None
+        pval, _ = _resolve_priority(board, value)
+        try:
+            Priority(pval)
+        except ValueError:
+            raise HTTPException(400, "העדיפות אינה קיימת בלוח זה")
+        return {"priority": str(value)}, None
+    if field == "due_date":
+        if value in (None, ""):
+            return {"due_date": None}, None
+        try:
+            datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(400, "התאריך אינו תקין")
+        return {"due_date": str(value)}, None
+    if field.startswith("col:") and len(field) > 4:
+        cid = field[4:]
+        col = next((c for c in ((board.settings or {}).get("columns") or [])
+                    if str(c.get("id")) == cid), None)
+        if col is None:
+            raise HTTPException(400, "העמודה לא נמצאה בלוח זה")
+        if col.get("type") in BULK_UNWRITABLE_COLUMNS:
+            raise HTTPException(400, "לא ניתן לעדכן עמודה מסוג זה בכמה פריטים יחד")
+        if col.get("type") == "timeline" and _timeline_backwards(value):
+            raise HTTPException(400, "מועד הסיום לא יכול להיות לפני מועד ההתחלה")
+        return {"custom_fields": {col["id"]: value}}, col
+    raise HTTPException(400, "שדה לא נתמך בעדכון מרובה")
+
+
+def _bulk_current(task, field):
+    """What an item's `field` holds now, in the words its audit row uses —
+    so "is it still what the batch wrote" is a comparison of like with like."""
+    if field == "status":
+        return _logged_status(task)
+    if field == "priority":
+        return _logged_priority(task)
+    if field == "due_date":
+        d = _naive_utc(task.due_date)
+        return d.isoformat() if d else None
+    return json.dumps((task.custom_fields or {}).get(field[4:]), ensure_ascii=False)
+
+
+def _bulk_logged(field, value):
+    """An audit row's value read the way _bulk_current reads the item."""
+    if field in ("status", "priority"):
+        return value or ""
+    if field == "due_date":
+        if not value:
+            return None
+        try:
+            return _naive_utc(datetime.fromisoformat(value)).isoformat()
+        except ValueError:
+            return value
+    return value
+
+
+def _http_reason(e):
+    """An HTTPException's detail as one Hebrew sentence for a skipped line."""
+    d = e.detail
+    if isinstance(d, dict):
+        return str(d.get("message") or d)
+    return str(d)
+
+
+@app.post("/api/boards/{board_id}/bulk-update")
+def bulk_update(board_id: int, data: dict, request: Request = None,
+                background: BackgroundTasks = None,
+                actor_id: int = Depends(current_user_id)):
+    """Write one value into one field of every selected item.
+
+    body: {"task_ids": [...], "field": "status"|"priority"|"due_date"|"col:<id>",
+           "value": <what the single-item PATCH takes for that field>}
+
+    An item this caller may not edit is SKIPPED, with the reason, rather than
+    failing the batch: a selection on a board with per-item permissions is
+    routinely a mixture, and refusing all forty because of two would make the
+    feature unusable exactly where boards are most carefully set up. The
+    reasons come back per item, because "38 updated" hides the two that were
+    not. An item already holding the value is reported as `unchanged`: it was
+    not edited, nothing was logged for it, and there is nothing to undo.
+
+    The whole-request refusals are the ones that would be wrong for every item
+    alike: no such board, no access to it, a field or column type that cannot
+    be written this way, a value that is not a value (see _bulk_body).
+    """
+    field = data.get("field")
+    if not isinstance(field, str) or not field:
+        raise HTTPException(422, "חסר השדה לעדכון")
+    if "value" not in data:
+        raise HTTPException(422, "חסר הערך לעדכון")
+    value = data.get("value")
+    with Session(engine) as db:
+        b = db.query(Board).filter(Board.id == board_id).first()
+        if not b or b.deleted_at:
+            raise HTTPException(404, "board not found")
+        role = _board_role(db, board_id, actor_id)
+        if role is None:
+            raise HTTPException(403, "אין לך גישה ללוח זה")
+        raw = data.get("task_ids")
+        if not isinstance(raw, list) or not raw:
+            raise HTTPException(400, "לא נבחרו פריטים")
+        if len(raw) > BULK_MAX_ITEMS:
+            raise HTTPException(400, f"אפשר לעדכן עד {BULK_MAX_ITEMS} פריטים בבת אחת")
+        if any(isinstance(i, bool) or not isinstance(i, int) for i in raw):
+            raise HTTPException(400, "מזהי הפריטים אינם תקינים")
+        ids = list(dict.fromkeys(raw))               # the caller's order, once each
+        body, col = _bulk_body(b, field, value)
+        # Who may write what is decided here, before anything is written, so
+        # that the reason given is the real one. update_task itself does not
+        # refuse a column the caller may not edit — it drops the cell and
+        # answers 200 — which in a batch would read as "updated" for an item
+        # that was not touched.
+        found = {t.id: t for t in db.query(Task).filter(Task.id.in_(ids)).all()}
+        want_due = (_naive_utc(datetime.fromisoformat(str(body["due_date"]).replace("Z", "+00:00")))
+                    if field == "due_date" and body["due_date"] else None)
+        todo, skipped, unchanged = [], [], []
+        for i in ids:
+            t = found.get(i)
+            perm = _item_perm(t, actor_id, role) if t is not None else "none"
+            # An item this caller cannot see is answered exactly like one that
+            # is not there: "you may not edit item 812" would confirm to an
+            # assigned_only member that 812 exists on this board.
+            if t is None or t.board_id != board_id or perm == "none":
+                skipped.append({"id": i, "reason": "הפריט לא נמצא בלוח זה"})
+            elif perm not in ("edit", "delete"):
+                skipped.append({"id": i, "reason": "אין לך הרשאת עריכה לפריט זה"})
+            elif col is not None and _col_perm(col, actor_id, role) != "edit":
+                skipped.append({"id": i, "reason": "אין לך הרשאת עריכה לעמודה זו"})
+            elif field == "due_date" and _naive_utc(t.due_date) == want_due:
+                # update_task logs a due date whether or not it moved; a batch
+                # would otherwise fill the log with "X → X" for every item
+                # that already had it
+                unchanged.append(i)
+            else:
+                todo.append(i)
+    batch_id = _new_batch()
+    updated, tag = [], []
+    from sqlalchemy import inspect as _sa_inspect
+
+    def _row_ids(rows):
+        # The ids the inserts were given. Read off the identity key, which a
+        # flushed row keeps after its session has committed and closed —
+        # its ordinary attributes are expired by then and cannot be read.
+        out = []
+        for r in rows:
+            ident = _sa_inspect(r).identity
+            if ident:
+                out.append(ident[0])
+        return out
+
+    for tid in todo:
+        one = json.loads(json.dumps(body))        # update_task edits its body in place
+        one.update({"source": "bulk", "batch": batch_id})
+        # what _audit tags this item's own row with — see _BULK_AUDIT
+        marker = {"batch": batch_id, "task_id": tid, "field": field, "rows": []}
+        tok = _BULK_AUDIT.set(marker)
+        try:
+            update_task(tid, one, request=request, background=background,
+                        actor_id=actor_id)
+        except HTTPException as e:
+            skipped.append({"id": tid, "reason": _http_reason(e)})
+            continue
+        except Exception:                          # noqa: BLE001
+            # One item failing in a way nobody planned for — a constraint, a
+            # rule with a bug in it — must not turn forty edits into a 500
+            # after thirty of them have already been committed: the caller
+            # would be told nothing happened while most of it had. Its own
+            # session has already rolled back (update_task's `with` closed it
+            # unfinished); the rest of the batch carries on, and the server
+            # log keeps the traceback.
+            traceback.print_exc()
+            # …unless the failure came after the commit (the live event, the
+            # answer being built), in which case the edit did land and is
+            # part of the batch. The database says which.
+            ids = _row_ids(marker["rows"])
+            landed = []
+            if ids:
+                with Session(engine) as db:
+                    landed = [i for (i,) in db.query(AuditLog.id)
+                                               .filter(AuditLog.id.in_(ids)).all()]
+            if landed:
+                updated.append(tid)
+                tag.extend(landed)
+            else:
+                skipped.append({"id": tid, "reason": "שגיאה בעדכון הפריט — הוא לא שונה"})
+            continue
+        finally:
+            _BULK_AUDIT.reset(tok)
+        # No row means the item already held the value: update_task, rightly,
+        # logged nothing, and there is nothing of this batch on it to undo.
+        ids = _row_ids(marker["rows"])
+        if ids:
+            updated.append(tid)
+            tag.extend(ids)
+        else:
+            unchanged.append(tid)
+    # The rows already carry the batch from their insert; this adds only the
+    # size, which is not known until the end. By exact id, so a second batch in
+    # flight over the same items cannot be caught up in it. Best effort: should
+    # it fail, every row is still in its batch and the batch can still be
+    # undone — the size is a figure for the reader, not for the undo.
+    if tag:
+        try:
+            with Session(engine) as db:
+                for r in db.query(AuditLog).filter(AuditLog.id.in_(tag)).all():
+                    r.origin = {"batch": batch_id, "bulk": len(updated)}
+                db.commit()
+        except Exception:                          # noqa: BLE001
+            traceback.print_exc()
+    if len(updated) > BULK_LIVE_WHOLE_BOARD:
+        bus.publish("board.changed", board_id=board_id, actor_id=actor_id)
+    with Session(engine) as db:
+        b = db.query(Board).filter(Board.id == board_id).first()
+        cols = (b.settings or {}).get("columns", [])
+        role = _board_role(db, board_id, actor_id)
+        got = {t.id: t for t in db.query(Task).filter(Task.id.in_(updated)).all()} if updated else {}
+        items = []
+        for i in updated:
+            if i not in got:
+                continue
+            # an item whose answer cannot be built is left for the client to
+            # refetch — the write itself is done, and a 500 here would say not
+            try:
+                items.append(_serialize_task(got[i], db, user_id=actor_id,
+                                             board_role=role, columns=cols))
+            except Exception:                      # noqa: BLE001
+                traceback.print_exc()
+    return {"batch_id": batch_id, "updated": updated, "unchanged": unchanged,
+            "skipped": skipped, "items": items}
+
+
+@app.post("/api/boards/{board_id}/bulk-update/{batch_id}/undo")
+def bulk_update_undo(board_id: int, batch_id: str,
+                     actor_id: int = Depends(current_user_id)):
+    """Put every item of one bulk edit back to what it held before it.
+
+    Wider than undo_activity, on purpose. That one is the board admin's alone,
+    because it rewrites anybody's change. This is also offered to the person
+    who MADE the batch — selecting forty rows and setting the wrong status is
+    the mistake this button exists for, and making them find an admin to undo
+    their own last action would leave the mistake standing. Not a licence,
+    though: they still have to be allowed to edit each item now, and the ones
+    they no longer may are skipped.
+
+    An item whose value has moved on since — somebody set it again by hand, a
+    rule rewrote it — is skipped rather than overwritten. Undo means "take back
+    MY change", and writing the old value over somebody else's later one would
+    destroy a change nobody asked to undo.
+
+    Recorded as one undo row per item, tagged with the batch, and that tag is
+    also the guard against undoing twice: the second request is a 409.
+    """
+    with Session(engine) as db:
+        b = db.query(Board).filter(Board.id == board_id).first()
+        if not b or b.deleted_at:
+            raise HTTPException(404, "board not found")
+        role = _board_role(db, board_id, actor_id)
+        if role is None:
+            raise HTTPException(403, "אין לך גישה ללוח זה")
+        # _new_batch() is 32 hex. Anything else names no batch — and is never
+        # put inside a LIKE pattern, where % or _ would match far more.
+        if not re.fullmatch(r"[0-9a-f]{32}", batch_id or ""):
+            raise HTTPException(404, "העריכה המרובה לא נמצאה בלוח זה")
+        on_board = _board_task_ids(db, board_id)
+        # A text match over the board's update rows. The batch id carries no
+        # time and no item, so there is nothing cheaper to narrow it by before
+        # the rows are found; it is one scan, on a button pressed by hand,
+        # and the check after it is narrowed to what this one finds.
+        rows = sorted(_origin_rows(db, "batch", batch_id, "update", on_board),
+                      key=lambda r: r.id)
+        if not rows:
+            raise HTTPException(404, "העריכה המרובה לא נמצאה בלוח זה")
+        is_admin = _may_undo_on_board(db, board_id, actor_id)
+        if not is_admin and rows[0].changed_by != actor_id:
+            raise HTTPException(403, "רק מנהל הלוח או מי שביצע את העריכה יכולים לבטל אותה")
+        # An undo row is only ever written on one of the batch's own items, so
+        # that is where to look — not the whole board a second time.
+        if _origin_rows(db, "batch_undo", batch_id, "undo", {r.entity_id for r in rows}):
+            raise HTTPException(409, "העריכה המרובה הזאת כבר בוטלה")
+        field = rows[0].field_name or ""
+        col = _find_col(db, board_id, field[4:]) if field.startswith("col:") else None
+        tasks = {t.id: t for t in db.query(Task).filter(
+            Task.id.in_([r.entity_id for r in rows])).all()}
+        reverted, skipped, done = [], [], []
+        for r in rows:
+            t = tasks.get(r.entity_id)
+            if t is None or t.board_id != board_id:
+                skipped.append({"id": r.entity_id, "reason": "הפריט נמחק או הועבר ללוח אחר"})
+                continue
+            if field.startswith("col:") and col is None:
+                # the column itself has been deleted since; writing into it
+                # would put a value into a cell nobody can see
+                skipped.append({"id": t.id, "reason": "העמודה כבר אינה קיימת בלוח"})
+                continue
+            if not is_admin and (
+                    _item_perm(t, actor_id, role) not in ("edit", "delete")
+                    or (col is not None and _col_perm(col, actor_id, role) != "edit")):
+                skipped.append({"id": t.id, "reason": "אין לך עוד הרשאת עריכה לפריט זה"})
+                continue
+            if _bulk_current(t, field) != _bulk_logged(field, r.new_value):
+                skipped.append({"id": t.id,
+                                "reason": "הערך שונה מאז העריכה המרובה — לא נדרס"})
+                continue
+            if not _revert_field(db, t, field, r.old_value):
+                skipped.append({"id": t.id, "reason": "לא ניתן לשחזר את הערך הקודם"})
+                continue
+            reverted.append(t.id)
+            done.append(r)
+        for r in done:
+            # written directly rather than through _audit, which has no way to
+            # carry an origin of the caller's choosing
+            db.add(AuditLog(entity_type="task", entity_id=r.entity_id, action="undo",
+                            field_name=field, old_value=r.new_value, new_value=r.old_value,
+                            changed_by=actor_id,
+                            origin={"batch_undo": batch_id, "bulk": len(done)}))
+        db.commit()
+        for tid in reverted:
+            bus.publish("task.changed", board_id=board_id, task_id=tid, actor_id=actor_id)
+        if len(reverted) > BULK_LIVE_WHOLE_BOARD:
+            bus.publish("board.changed", board_id=board_id, actor_id=actor_id)
+        cols = (b.settings or {}).get("columns", [])
+        items = [_serialize_task(tasks[i], db, user_id=actor_id, board_role=role, columns=cols)
+                 for i in reverted]
+        return {"batch_id": batch_id, "reverted": reverted, "skipped": skipped,
+                "items": items}
 
 @app.post("/api/tasks/{task_id}/assignees")
 def task_assignees(task_id: int, data: dict, request: Request = None,
