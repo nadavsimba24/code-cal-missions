@@ -182,5 +182,9 @@ def test_scrolling_near_the_bottom_asks_for_the_next_page():
     i = SRC.index("  bind(){")
     body = SRC[i:SRC.index("\n  },", i)]
     assert "addEventListener('scroll'" in body
-    assert "scrollHeight" in body and "this.load(false)" in body
+    # `this.load(false,k)` since the H3 report: the page goes to the group
+    # whose footer is on screen (scrollKey), never to one the reader has
+    # scrolled past — pinned in tests/frontend/every_group_loads_its_own_rows.mjs
+    assert "scrollHeight" in body and "this.load(false" in body
+    assert "scrollKey(" in body, "the scroll loads whatever group comes first again"
     assert "this.loading" in body, "scrolling fires a request per scroll event"

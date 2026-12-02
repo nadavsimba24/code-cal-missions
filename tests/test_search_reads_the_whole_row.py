@@ -469,7 +469,11 @@ def test_a_new_search_is_never_dropped_for_one_already_in_flight():
     and the answer that finally painted the board was the previous query's."""
     i = SRC.index("const Paged = {")
     body = SRC[i:SRC.index("\n};", i)]
-    assert "if(this.loading && !fresh) return;" in body
+    # Only a LATER page is held back while one is in flight — since the H3
+    # report it is queued for its group rather than dropped, so the guard is
+    # a block now and not a bare return; a fresh question still goes out.
+    assert re.search(r"if\(this\.loading && !fresh\)\s*(\{|return;)", body), \
+        "a fresh question is held back by a page in flight again"
     assert "mine!==this.seq" in body, "the older answer must still be thrown away"
 
 

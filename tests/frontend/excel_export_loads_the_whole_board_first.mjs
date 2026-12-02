@@ -36,20 +36,28 @@ function grabFn(name){
 let pass=0, fail=0;
 const ck=(n,c,extra='')=>{ c?(pass++,console.log('  OK   '+n)) : (fail++,console.log('  FAIL '+n+(extra?'  → '+extra:''))); };
 
-/* A server holding `total` rows, answering pages the way /items/query does. */
+/* A server holding `total` rows in one group, answering pages the way
+   /items/query does — including, since the H3 report, the per-group shapes
+   the board's own first page now asks for (per_group, group_id). */
 function server(total, hook){
   const calls=[];
   const api=async(url,opt)=>{
     const q=JSON.parse(opt.body); calls.push(q);
     if(hook) await hook(calls.length);
-    const items=[]; for(let i=q.offset;i<Math.min(total,q.offset+q.limit);i++)items.push({id:i+1,group_id:1});
-    return {items, matched:total, total, next_offset:q.offset+items.length,
-            has_more:q.offset+items.length<total, group_matched:{'1':total}};
+    const slice=(from,n)=>{ const items=[]; for(let i=from;i<Math.min(total,from+n);i++)items.push({id:i+1,group_id:1}); return items; };
+    const base={matched:total, total, group_matched:{'1':total}};
+    if(q.group_id!=null){ const items=slice(q.offset,q.limit), nx=q.offset+items.length;
+      return {...base, items, group_next:{'1':nx}, group_more:{'1':nx<total}, has_more:nx<total, next_offset:nx}; }
+    if(q.per_group!=null){ const items=slice(0,q.per_group);
+      return {...base, items, group_next:{'1':items.length}, group_more:{'1':items.length<total},
+              has_more:items.length<total, next_offset:items.length}; }
+    const items=slice(q.offset,q.limit);
+    return {...base, items, next_offset:q.offset+items.length, has_more:q.offset+items.length<total};
   };
   return {api, calls};
 }
 function paged(api){
-  const st={board:{id:7, link_display:{}}, filters:{}};
+  const st={board:{id:7, link_display:{}, groups:[{id:1}]}, filters:{}};
   let renders=0;
   const env={st, api, advQuery:()=>({}), withMe:o=>JSON.stringify(o||{}),
              renderView:()=>{renders++;}, refreshToolbar:()=>{}, toast:()=>{},
@@ -67,7 +75,9 @@ function paged(api){
   const s=server(478);
   const {Paged, renders}=paged(s.api);
   await Paged.load(true);
-  ck('opening the board holds the first page only', Paged.rows.length===50 && Paged.more);
+  // the first page is now the head of every group (per_group), not 50 rows
+  ck('opening the board holds the first page only',
+     Paged.rows.length===s.calls[0].per_group && Paged.rows.length<478 && Paged.more, Paged.rows.length);
   const before=renders();
   const got=[];
   const ok=await Paged.loadAll((have,of)=>got.push([have,of]));
@@ -77,7 +87,13 @@ function paged(api){
   ck('and there is nothing left to ask for', !Paged.more && !Paged.loading);
   ck('the rest is asked for at the server\'s largest page', s.calls.slice(1).every(q=>q.limit===200),
      JSON.stringify(s.calls.map(q=>q.limit)));
-  ck('…from where the first page ended', s.calls[1].offset===50);
+  /* was "from where the first page ended" (offset 50): the rows held are now
+     a head of every group, not a board-order prefix, so loadAll walks the
+     board from its first row and the held-set drops what is already there —
+     "each one once" above is what guards against a duplicate. */
+  ck('…walking the board in order from its first row',
+     s.calls.slice(1).every((q,i)=>q.offset===i*200 && q.per_group==null && q.group_id==null),
+     JSON.stringify(s.calls.slice(1).map(q=>q.offset)));
   ck('progress is reported as rows arrive', got.length===3 && got[2][0]===478 && got[2][1]===478,
      JSON.stringify(got));
   ck('the board is redrawn once at the end, not per page', renders()-before===1, renders()-before);
@@ -93,7 +109,9 @@ function paged(api){
 
 // ── an already whole board asks nothing ───────────────────────────────────
 {
-  const s=server(30);
+  // 20, not 30: a one-group board's first answer is now 25 rows (per_group),
+  // so 20 is what "already whole after the first page" takes
+  const s=server(20);
   const {Paged}=paged(s.api);
   await Paged.load(true);
   const n=s.calls.length;

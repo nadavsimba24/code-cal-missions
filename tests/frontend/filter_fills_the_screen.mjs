@@ -51,7 +51,7 @@ function harness({matched, total, viewScrolls}){
   const view = {scrollHeight: 0, clientHeight: 800, scrollTop: 0,
                 addEventListener(){}, };
   const env = {
-    st: {board: {id: 7, tasks: []}, filters: {}},
+    st: {board: {id: 7, tasks: [], groups: [{id: 1}]}, filters: {}},
     document: {getElementById: id => (id === 'view' ? view : null)},
     advQuery: () => ({}),
     withMe: b => b,
@@ -59,15 +59,21 @@ function harness({matched, total, viewScrolls}){
     renderView(){ /* rows are drawn, so the board gets taller */
       view.scrollHeight = viewScrolls(Paged.rows.length); },
     refreshToolbar(){},
+    /* One group of `matched` rows, answered the way /items/query does since
+       the H3 report: the first question is per_group (the head of every
+       group), each later page group_id + an offset inside the group. */
     async api(_p, opt){
       const body = JSON.parse(JSON.stringify(opt.body));
-      asked.push(body.offset);
+      const from = body.per_group != null ? 0 : body.offset;
+      const n = body.per_group != null ? body.per_group : body.limit;
+      asked.push(from);
       const items = [];
-      for (let i = body.offset; i < Math.min(matched, body.offset + body.limit); i++)
-        items.push({id: i + 1});
-      return {items, next_offset: body.offset + items.length,
-              has_more: body.offset + items.length < matched,
-              matched, total};
+      for (let i = from; i < Math.min(matched, from + n); i++)
+        items.push({id: i + 1, group_id: 1});
+      const next = from + items.length, more = next < matched;
+      return {items, next_offset: next, has_more: more,
+              group_next: {'1': next}, group_more: {'1': more},
+              group_matched: {'1': matched}, matched, total};
     },
   };
   const keys = Object.keys(env);

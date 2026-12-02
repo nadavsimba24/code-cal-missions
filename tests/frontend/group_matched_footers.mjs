@@ -19,9 +19,11 @@
      it knows nothing (null), because there the rows in hand ARE the answer;
    * groupRowsMissing / firstIncompleteGroupKey say which groups still have
      rows on the server, and which one the next page goes to;
-   * groupMoreRowHTML gives that first group a real button, the groups after
-     it a plain "waiting" line with nothing to press, a complete group
-     nothing — and nothing at all once the server says there is no more;
+   * groupMoreRowHTML gives every incomplete group a real button for its own
+     rows (it used to give only the first one a button and the rest a
+     "waiting" line — retired after the H3 report, see
+     every_group_loads_its_own_rows.mjs), a complete group nothing — and
+     nothing at all once the server says there is no more;
    * the group name in the button's aria-label is escaped;
    * groupsOf draws a group whose matches are all still on the server, and
      still hides a group with none;
@@ -158,12 +160,17 @@ const big = () => scene({groups:ABC, held:rows(50, 1, 1), counts:ALL, matched:{.
   ck('...and carries the gid:held key the loop guard uses',
      /data-key="1:50"/.test(aHtml), aHtml);
 
+  /* Each page is now one group's own (Paged.gNext; see
+     every_group_loads_its_own_rows.mjs), so a group further down is no longer
+     waiting behind A: it gets its own working button. This replaces the
+     "waiting line" checks the H3 report retired. */
   const bHtml = s.groupMoreRowHTML(B, 30, first);
-  ck('B, further down, gets the waiting line',
-     /<tr class="grp-more-row grp-more-wait">/.test(bHtml) && /<span class="grp-wait">/.test(bHtml), bHtml);
-  ck('...saying how many are still to come',
-     bHtml.includes('עוד 30 פריטים ממתינים לטעינה'), bHtml);
-  ck('...and offering nothing to press', !/<button/.test(bHtml) && !/loadFromFooter/.test(bHtml), bHtml);
+  ck('B, further down, gets a button of its own, not a waiting line',
+     /<button type="button" class="grp-more"/.test(bHtml) && !/grp-more-wait|grp-wait/.test(bHtml), bHtml);
+  ck('...saying how many are shown out of how many',
+     bHtml.includes('מוצגים 0 מתוך 30 · טען עוד'), bHtml);
+  ck('...which asks for B\'s own rows', /data-gid="2"/.test(bHtml) && /loadFromFooter/.test(bHtml), bHtml);
+  ck('...and nowhere says «ממתינים לטעינה»', !/ממתי/.test(aHtml + bHtml), bHtml);
 
   ck('C gets no footer at all', s.groupMoreRowHTML(Cg, 0, first) === '');
 
@@ -171,14 +178,15 @@ const big = () => scene({groups:ABC, held:rows(50, 1, 1), counts:ALL, matched:{.
   const one = scene({groups:ABC, held:rows(50, 1, 1), counts:ALL, matched:{'1':78, '2':1, '3':0}});
   const B1 = one.groupsOf().find(g => g.id === 2);
   const b1Html = one.groupMoreRowHTML(B1, 1, '1');
-  ck('a group with a single row waiting says so in the singular',
-     b1Html.includes('עוד פריט אחד ממתין לטעינה') && !b1Html.includes('עוד 1 '), b1Html);
+  ck('a group with a single row still on the server gets the same button',
+     b1Html.includes('מוצגים 0 מתוך 1 · טען עוד') && !/ממתי/.test(b1Html), b1Html);
 
   // with no firstKey passed, it works it out from groupsOf
   ck('left to work out the first key itself, A still gets the button',
      /class="grp-more"/.test(s.groupMoreRowHTML(A, 78)), s.groupMoreRowHTML(A, 78));
-  ck('...and B still gets the waiting line',
-     /grp-more-wait/.test(s.groupMoreRowHTML(B, 30)), s.groupMoreRowHTML(B, 30));
+  ck('...and B still gets its own button',
+     /class="grp-more"/.test(s.groupMoreRowHTML(B, 30)) && !/grp-more-wait/.test(s.groupMoreRowHTML(B, 30)),
+     s.groupMoreRowHTML(B, 30));
 
   // a full group above the incomplete one does not take the button from it
   const fullFirst = scene({groups:ABC, held:rows(10, 1, 1).concat(rows(40, 2, 100)),

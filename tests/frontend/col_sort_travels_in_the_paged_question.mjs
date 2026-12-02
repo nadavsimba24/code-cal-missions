@@ -146,7 +146,10 @@ function harness(){
   const body = h.sent[h.sent.length - 1] || {};
   ck('…which sends the column sort to the server',
      JSON.stringify(body.col_sort) === '{"key":"due","dir":"asc"}', JSON.stringify(body.col_sort));
-  ck('…from the top', body.offset === 0, String(body.offset));
+  // "from the top" is now the head of every group (per_group) rather than
+  // board-order offset 0 — see every_group_loads_its_own_rows.mjs
+  ck('…from the top', typeof body.per_group === 'number' && body.per_group > 0 && body.group_id == null,
+     JSON.stringify({per_group: body.per_group, group_id: body.group_id, offset: body.offset}));
   const n = h.timers.length;
   h.REASK_FN();
   ck('…and once it is asked, the same render does not ask again', h.timers.length === n);

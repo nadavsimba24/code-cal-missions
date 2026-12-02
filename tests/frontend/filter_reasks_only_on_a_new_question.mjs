@@ -123,15 +123,23 @@ function harness({matched = 128, total = 2069} = {}){
     renderView(){},
     refreshToolbar(){ reask(); },
     setTimeout: setT, clearTimeout: clearT,
+    /* One group of `matched` rows, answered the way /items/query does since
+       the H3 report: a fresh question is per_group (recorded as 'head' — the
+       first rows of every group), each later page group_id + an offset inside
+       the group (recorded as that offset). */
     api(_p, opt){
       const body = JSON.parse(JSON.stringify(opt.body));
-      asked.push(body.offset);
+      const head = body.per_group != null;
+      const from = head ? 0 : body.offset, n = head ? body.per_group : body.limit;
+      asked.push(head ? 'head' : from);
       return new Promise(res => waiting.push(() => {
         const items = [];
-        for (let i = body.offset; i < Math.min(matched, body.offset + body.limit); i++)
-          items.push({id: i + 1});
-        res({items, next_offset: body.offset + items.length,
-             has_more: body.offset + items.length < matched, matched, total});
+        for (let i = from; i < Math.min(matched, from + n); i++)
+          items.push({id: i + 1, group_id: 1});
+        const next = from + items.length, more = next < matched;
+        res({items, next_offset: next, has_more: more,
+             group_next: {'1': next}, group_more: {'1': more}, group_matched: {'1': matched},
+             matched, total});
       }));
     },
   };
@@ -153,6 +161,12 @@ function harness({matched = 128, total = 2069} = {}){
   return {...made, asked, filters, answer, advance, pendingTimers: () => timers.size};
 }
 
+/* The requests one cut of 128 takes: the head of the group (25 rows, see
+   Paged.perGroupK), then fifty at a time inside it. It was '0,50,100' while
+   the pages were board-order offsets; what is pinned is unchanged — one
+   request per page, never a restart. */
+const PAGES = 'head,25,75,125';
+
 // ── the answer comes back before the debounce: the old best case ───────────
 {
   const h = harness();
@@ -160,9 +174,9 @@ function harness({matched = 128, total = 2069} = {}){
   await drain();
   await h.answer();                      // every page, back to back
   ck('every match arrives', h.Paged.rows.length === 128, String(h.Paged.rows.length));
-  ck('…in one request per page', h.asked.join(',') === '0,50,100', 'asked ' + h.asked.join(','));
+  ck('…in one request per page', h.asked.join(',') === PAGES, 'asked ' + h.asked.join(','));
   await h.advance(5000);                 // and now let any armed timer fire
-  ck('…and nothing re-asks afterwards, ever', h.asked.join(',') === '0,50,100',
+  ck('…and nothing re-asks afterwards, ever', h.asked.join(',') === PAGES,
      'asked ' + h.asked.join(','));
   ck('…leaving no timer armed', h.pendingTimers() === 0, String(h.pendingTimers()));
 }
@@ -175,16 +189,16 @@ function harness({matched = 128, total = 2069} = {}){
   // the first page is still in flight when the debounce would have fired
   await h.advance(250);
   ck('a slow first page is not thrown away before it lands',
-     h.asked.join(',') === '0', 'asked ' + h.asked.join(','));
+     h.asked.join(',') === 'head', 'asked ' + h.asked.join(','));
   await h.answer();                      // it lands, and fill walks the rest down
   ck('the whole cut arrives', h.Paged.rows.length === 128, String(h.Paged.rows.length) + ' rows');
-  ck('…without ever restarting at offset zero', h.asked.join(',') === '0,50,100',
+  ck('…without ever restarting at offset zero', h.asked.join(',') === PAGES,
      'asked ' + h.asked.join(','));
   // the number beside it was always right; it was the board that was short
   ck('…and the count is the server’s, across every row', h.Paged.matched === 128,
      String(h.Paged.matched));
   await h.advance(5000);
-  ck('…and it stays put', h.Paged.rows.length === 128 && h.asked.length === 3,
+  ck('…and it stays put', h.Paged.rows.length === 128 && h.asked.length === PAGES.split(',').length,
      h.Paged.rows.length + ' rows, asked ' + h.asked.join(','));
 }
 
@@ -200,7 +214,8 @@ function harness({matched = 128, total = 2069} = {}){
   await h.advance(250);
   ck('…it goes out after the debounce', h.asked.length > before,
      'before ' + before + ', after ' + h.asked.length);
-  ck('…and starts again from the top', h.asked[before] === 0, String(h.asked[before]));
+  // "the top" is the head of every group now, not board-order offset 0
+  ck('…and starts again from the top', h.asked[before] === 'head', String(h.asked[before]));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

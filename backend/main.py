@@ -11140,12 +11140,12 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
 
         try:
             limit = int(data.get("limit") or QUERY_PAGE)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             limit = QUERY_PAGE
         limit = max(1, min(QUERY_PAGE_MAX, limit))
         try:
             offset = max(0, int(data.get("offset") or 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             offset = 0
         # The wrappers sit at the end of their GROUP, which is where a row with
         # nothing to read belongs: it is scaffolding, not a result. They used
@@ -11157,7 +11157,77 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         # files each wrapper after its group's own rows and moves nothing else.
         ordered = sorted(hits + shells,
                          key=lambda t: gpos.get(t.group_id, (10 ** 9, 0)))
-        page = ordered[offset:offset + limit]
+        # ── paging each group on its own ─────────────────────────────────
+        # One stream cut 50 at a time in board order filled group 1 before
+        # group 2 saw a row, so on a big board (prod "H3") the bottom group —
+        # "הסתיים" — showed its count and never its rows until every group
+        # above it had been loaded, and every page that did arrive was
+        # inserted ABOVE the reader, pushing the screen around under them.
+        # Two optional modes let the browser ask per group instead:
+        #   per_group: k  → the first k rows of EVERY group, in board order
+        #   group_id: g   → offset/limit counted inside group g only
+        # Both cut the same `ordered` list, so the sort, the header sort and
+        # the wrappers-at-end-of-group rule apply exactly as in the stream,
+        # and the group key is _group_matched's (the id as a string, "null"
+        # for a row whose group the board no longer has). If both are sent,
+        # group_id wins: it is the narrower, more specific question. With
+        # neither, nothing below changes — the stream is still the default.
+        per_group_raw = data.get("per_group")
+        group_raw = data.get("group_id")
+        group_next = group_more = None
+
+        def _strict_int(v):
+            # Only a real int or a string of digits. int() alone is too kind:
+            # JSON here accepts Infinity, and int(inf) raised OverflowError
+            # straight out as a 500; 2.7 was quietly read as group 2, which is
+            # answering a question nobody asked; and True is an int in Python.
+            if isinstance(v, int) and not isinstance(v, bool):
+                return v
+            if isinstance(v, str) and v.isascii() and v.isdigit():
+                return int(v)
+            return None
+        if group_raw is not None or per_group_raw is not None:
+            def _gkey(t):
+                return str(t.group_id) if t.group_id in gpos else "null"
+            by_group = {}
+            for t in ordered:
+                by_group.setdefault(_gkey(t), []).append(t)
+        if group_raw is not None:
+            if group_raw == "null":
+                gkey = "null"
+            else:
+                gid = _strict_int(group_raw)
+                if gid is None:
+                    raise HTTPException(400, "group_id must be an integer or \"null\"")
+                if gid not in gpos:
+                    raise HTTPException(404, "group not found")
+                gkey = str(gid)
+            rows = by_group.get(gkey, [])
+            page = rows[offset:offset + limit]
+            group_next = {gkey: offset + len(page)}
+            group_more = {gkey: offset + len(page) < len(rows)}
+        elif per_group_raw is not None:
+            k = _strict_int(per_group_raw)
+            if k is None:
+                raise HTTPException(400, "per_group must be an integer")
+            k = max(1, min(QUERY_PAGE_MAX, k))
+            page = []
+            # every key _group_matched reports, empty groups included, so the
+            # browser can tell "this group has nothing" from "not asked yet"
+            group_next, group_more = {}, {}
+            for key in _group_matched(ordered):
+                rows = by_group.get(key, [])
+                group_next[key] = min(k, len(rows))
+                group_more[key] = len(rows) > k
+            # concatenated in the order `ordered` already files the groups
+            seen = set()
+            for t in ordered:
+                key = _gkey(t)
+                if key not in seen:
+                    seen.add(key)
+                    page.extend(by_group[key][:k])
+        else:
+            page = ordered[offset:offset + limit]
         _subs = _prefetch_items(db, page)
         # _prefetch_items has just filled _kids_by with EVERY child of every
         # row on the page. Narrow it to the ones that matched, which is what
@@ -11234,6 +11304,14 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         out["limit"] = limit
         out["has_more"] = (offset + len(page)) < matched
         out["next_offset"] = offset + len(page)
+        if group_next is not None:
+            # In the per-group modes the stream's has_more/next_offset no
+            # longer describe the answer; they stay present (an older reader
+            # still finds them) but are restated in the group's own terms.
+            out["group_next"] = group_next
+            out["group_more"] = group_more
+            out["has_more"] = any(group_more.values())
+            out["next_offset"] = (offset + len(page)) if group_raw is not None else len(page)
         return out
 
 

@@ -5385,6 +5385,8 @@ function stashPaged(id){
   if(!Paged.on||Paged.loading||Paged.failed||!Paged.rows.length||!Paged.question)return;
   _pagedCache.set(id,{rows:Paged.rows,offset:Paged.offset,more:Paged.more,
     matched:Paged.matched,total:Paged.total,group_matched:Paged.group_matched,
+    // copies: a later page writes into Paged's own maps in place
+    gNext:Object.assign({},Paged.gNext),gMore:Object.assign({},Paged.gMore),
     question:Paged.question});
   while(_pagedCache.size>BOARD_CACHE_MAX) _pagedCache.delete(_pagedCache.keys().next().value);
 }
@@ -5399,6 +5401,7 @@ function restorePaged(id){
   if(s.question!==JSON.stringify(Paged.query()))return false;
   Object.assign(Paged,{on:true,rows:s.rows,offset:s.offset,more:s.more,matched:s.matched,
     total:s.total,group_matched:s.group_matched,question:s.question,
+    gNext:Object.assign({},s.gNext||{}),gMore:Object.assign({},s.gMore||{}),
     pending:false,failed:false,loading:false});
   return true;
 }
@@ -5406,45 +5409,129 @@ function restorePaged(id){
    screen came from memory, so the server is asked once the board is up, and
    the screen is redrawn only when the answer differs.
 
-   Every row already held is asked for again, from offset 0, in pages of the
-   server's largest size — one request on nearly every board. It used to be
-   one request and no more, keeping the rows past the two-hundredth as they
-   were; but on a sorted board an edit moves rows across that line, and a head
-   that is fresh glued to a tail that is not loses the row that crossed it (or
-   holds one twice) with the next page's offset none the wiser. Only an answer
-   for every held row keeps the offset honest. Dropped silently if anything
-   moved underneath it — another board opened, a filter typed, a page arriving
-   from a scroll — since each of those is already asking its own, newer
+   Every row already held is asked for again — group by group, since that is
+   how they are held (see Paged.gNext). It used to be the board-order prefix
+   as long as the rows held, but the rows held are no longer a prefix: they
+   are a head of each group, and a prefix of the same length would fill the
+   top groups and hand back nothing for «הסתיים», throwing away the rows she
+   had paged into it. So: one request for the first k rows of every group
+   (the same k as a fresh load), and then, for each group holding more than
+   that, its own pages from k on until what it held is covered. Every request
+   is bounded — one per_group:k, and group pages of at most the server's
+   largest size — where asking per_group for the most any one group held
+   could be thirty groups times two hundred rows in a single answer.
+
+   Compared over the rows held and nothing more, group by group and without
+   the marks this browser puts on rows (_tail and friends): a group the answer
+   gives more rows than were held is not a changed board. An edit on a sorted
+   board can still move a row across a group's line, which is why the whole
+   head is asked for rather than only what changed. A redraw that does happen
+   is anchored like an arriving page (Paged.markAnchor), so the rows that
+   changed do not move the reader. Dropped silently if anything moved
+   underneath it — another board opened, a filter typed, a page arriving from
+   a scroll — since each of those is already asking its own, newer
    question. */
 async function revalidatePaged(id){
   if(typeof Paged==='undefined'||!Paged.on||!st.board||st.board.id!==id)return;
-  const seq=Paged.seq, question=Paged.question, held=Paged.rows.length;
-  const want=Math.max(held,50);
-  let fresh=[], r, links=[];
+  const seq=Paged.seq, question=Paged.question;
+  const gk=x=>x.group_id==null?'null':String(x.group_id);
+  // a row as the server knows it: the marks this browser adds start with _
+  const plain=v=>JSON.stringify(v,(k,x)=>(k&&k.charAt(0)==='_')?undefined:x);
+  const heldBy={};
+  Paged.rows.forEach(x=>{ if(!x||x.parent_id||x._tail)return; (heldBy[gk(x)]=heldBy[gk(x)]||[]).push(x); });
+  const tails=Paged.rows.filter(x=>x&&x._tail);
+  const k=Paged.perGroupK();
+  const gone=()=>!st.board||st.board.id!==id||Paged.seq!==seq||Paged.question!==question;
+  const ask=extra=>api('/api/boards/'+id+'/items/query',
+    {method:'POST',headers:{'Content-Type':'application/json'},
+     body:withMe(Object.assign(Paged.query(),extra))});
+  /* The same check against a server that pages in board order — see r0
+     below. Inside this function rather than beside it, because the
+     harnesses lift revalidatePaged out on its own. */
+  const inBoardOrder=async r=>{
+    const want=Math.max(Paged.rows.length,50), links=[r.link_display];
+    const seen=new Set(); let fresh=(r.items||[]).filter(x=>!seen.has(x.id)&&seen.add(x.id));
+    try{
+      while(r.has_more && fresh.length<want){
+        r=await ask({limit:Math.min(200,want-fresh.length),offset:fresh.length});
+        if(gone())return;
+        const before=fresh.length;
+        fresh=fresh.concat((r.items||[]).filter(x=>!seen.has(x.id)&&seen.add(x.id)));
+        links.push(r.link_display);
+        if(fresh.length===before)break;     // an answer that brings nothing new ends it
+      }
+    }catch(e){ _pagedCache.delete(id); return; }
+    if(gone()||Paged.loading)return;
+    const gm=(r.group_matched&&typeof r.group_matched==='object')?r.group_matched:null;
+    if(plain(fresh)===plain(Paged.rows) && (r.matched||0)===Paged.matched
+       && (r.total||0)===Paged.total && JSON.stringify(gm)===JSON.stringify(Paged.group_matched))return;
+    links.forEach(m=>Paged.mergeLinkDisplay(m));
+    if(typeof Paged.markAnchor==='function') Paged.markAnchor();
+    Paged.rows=fresh; Paged.offset=r.next_offset||fresh.length; Paged.more=!!r.has_more;
+    Paged._legacy=true; Paged.gNext={}; Paged.gMore={};
+    Paged.matched=r.matched||0; Paged.total=r.total||0; Paged.group_matched=gm;
+    Paged._autoAsked.clear();
+    renderView(); refreshToolbar();
+  };
+  const seen=new Set(), freshBy={}, order=[], links=[];
+  const take=(key,x)=>{ if(seen.has(x.id))return false; seen.add(x.id);
+    if(!freshBy[key]){ freshBy[key]=[]; order.push(key); } freshBy[key].push(x); return true; };
+  let r0, gn={}, gMore={};
   try{
-    do{
-      r=await api('/api/boards/'+id+'/items/query',
-        {method:'POST',headers:{'Content-Type':'application/json'},
-         body:withMe(Object.assign(Paged.query(),
-           {limit:Math.min(200,want-fresh.length),offset:fresh.length}))});
-      if(!st.board||st.board.id!==id||Paged.seq!==seq||Paged.question!==question)return;
-      const seen=new Set(fresh.map(x=>x.id)), before=fresh.length;
-      fresh=fresh.concat((r.items||[]).filter(x=>!seen.has(x.id)));
-      links.push(r.link_display);
-      // a page that brought nothing new ends it: an answer that keeps saying
-      // has_more over rows already in hand must not hold this in a loop
-      if(fresh.length===before)break;
-    }while(r.has_more && fresh.length<want);
+    r0=await ask({per_group:k,offset:0,limit:50});
+    if(gone())return;
+    /* A server that does not page by group (one mid-deploy) answered the
+       offset/limit beside per_group instead: the board's first rows in board
+       order, which is how it handed them out too. Checked the way it always
+       was, then — every held row again as a board-order prefix. */
+    if(!r0.group_more||typeof r0.group_more!=='object')
+      return await inBoardOrder(r0);
+    (r0.items||[]).forEach(x=>take(gk(x),x));
+    links.push(r0.link_display);
+    if(r0.group_next&&typeof r0.group_next==='object')gn=Object.assign({},r0.group_next);
+    Object.keys(r0.group_more).forEach(x=>{ gMore[x]=!!r0.group_more[x]; });
+    for(const key of Object.keys(heldBy)){
+      const want=heldBy[key].length;
+      if(want<=k)continue;
+      while((freshBy[key]||[]).length<want && gMore[key]===true){
+        const off=(freshBy[key]||[]).length;
+        const r=await ask({group_id:key==='null'?'null':+key,offset:off,limit:Math.min(200,want-off)});
+        if(gone())return;
+        const got=r.items||[];
+        let added=0; got.forEach(x=>{ if(take(key,x))added++; });
+        links.push(r.link_display);
+        if(r.group_next&&r.group_next[key]!=null)gn[key]=r.group_next[key];
+        gMore[key]=!!(r.group_more&&r.group_more[key])&&got.length>0;
+        // an answer that brings nothing new must not hold this in a loop
+        if(!added)break;
+      }
+    }
   }catch(e){ _pagedCache.delete(id); return; }          // gone, or no longer hers to see
-  if(!st.board||st.board.id!==id||Paged.seq!==seq||Paged.question!==question||Paged.loading)return;
-  const gm=(r.group_matched&&typeof r.group_matched==='object')?r.group_matched:null;
-  const same=JSON.stringify(fresh)===JSON.stringify(Paged.rows)
-    && (r.matched||0)===Paged.matched && (r.total||0)===Paged.total
-    && JSON.stringify(gm)===JSON.stringify(Paged.group_matched);
+  if(gone()||Paged.loading)return;
+  const gm=(r0.group_matched&&typeof r0.group_matched==='object')?r0.group_matched:null;
+  const keys=new Set(Object.keys(heldBy).concat(Object.keys(freshBy)));
+  let same=(r0.matched||0)===Paged.matched && (r0.total||0)===Paged.total
+    && JSON.stringify(gm)===JSON.stringify(Paged.group_matched)
+    && JSON.stringify(Object.keys(gMore).sort().map(x=>[x,gMore[x]]))
+       ===JSON.stringify(Object.keys(Paged.gMore).sort().map(x=>[x,Paged.gMore[x]]));
+  for(const key of keys){
+    if(!same)break;
+    const held=heldBy[key]||[], fr=(freshBy[key]||[]).slice(0,held.length);
+    same=fr.length===held.length && plain(fr)===plain(held);
+  }
   if(same)return;
   links.forEach(m=>Paged.mergeLinkDisplay(m));
-  Paged.rows=fresh; Paged.offset=r.next_offset||fresh.length; Paged.more=!!r.has_more;
-  Paged.matched=r.matched||0; Paged.total=r.total||0; Paged.group_matched=gm;
+  // the answer in board order, and the items added here put back after it
+  let rows=[]; order.forEach(key=>{ rows=rows.concat(freshBy[key]); });
+  rows=rows.concat(tails.filter(x=>!seen.has(x.id)));
+  // the next page of a group starts after what is held of it now
+  const gNext=Object.assign({},gn); order.forEach(key=>{ gNext[key]=freshBy[key].length; });
+  if(typeof Paged.markAnchor==='function') Paged.markAnchor();
+  Paged.rows=rows; Paged.offset=rows.length;
+  Paged.gNext=gNext; Paged.gMore=gMore;
+  Paged.more=Object.keys(gMore).some(x=>gMore[x]===true);
+  Paged.keepTails();
+  Paged.matched=r0.matched||0; Paged.total=r0.total||0; Paged.group_matched=gm;
   Paged._autoAsked.clear();
   renderView(); refreshToolbar();
 }
@@ -6549,6 +6636,24 @@ const Paged = {
      than monday, with the same total printed in the toolbar. See
      groupCountKnown, groupsOf and groupMoreRowHTML. */
   group_matched:null,
+  /* Where each group's next page starts, and whether it has one — keyed like
+     group_matched ("<group id>", or "null" for the «ללא קבוצה» bucket).
+
+     The pages used to be cut at one offset across the whole board, and the
+     server orders rows group by group, so a page filled the first unfinished
+     group and nothing else. On H3 that meant the bottom group, «הסתיים», got
+     rows only once every group above it was whole: it sat there reading "עוד
+     N פריטים ממתינים לטעינה" and could not be reached, and every page the
+     scroll pulled down landed in a group ABOVE the reader, so the board grew
+     over her head and the screen jumped with each one. Now the first answer
+     holds the head of every group (per_group) and each later page is one
+     group's own (group_id + an offset inside it), so a group fills when its
+     own footer asks and never because somebody scrolled past it. */
+  gNext:{}, gMore:{},
+  /* The row on screen to hold still while a page is painted — see markAnchor
+     and renderView. Set just before the render that paints an arriving page,
+     read once by that render and dropped. */
+  _anchor:null,
   /* Footers that have already asked for a page on their own, as "gid:rows".
      A footer that is still on screen after its page arrived — because its
      group's count and its rows disagree, or because the page went to the
@@ -6563,6 +6668,13 @@ const Paged = {
   // the footers say «טוען…» from the moment a page is asked for until it is
   // painted; `loading` itself stays on until the finally below, after the paint
   _footerBusy:false,
+  // whose footer says «טוען…» — see markMoreBusy
+  _busyKey:null,
+  // later pages asked for while one was in flight, by group key — see load
+  _queue:[],
+  /* The server answered the first page without group_more: it pages in board
+     order, as before per_group existed. Set per question — see load. */
+  _legacy:false,
   /* An item added from a group's "+ הוסף פריט" while the group was still
      arriving (openNewItem marks it _tail). The server filed it last, but it was
      drawn under the rows held so far, and every later page brings rows that
@@ -6585,8 +6697,63 @@ const Paged = {
            this.matched=0; this.total=0; this.loading=false; this.pending=false;
            this.failed=false; this._filled=0; this.question=null;
            this.group_matched=null; this._autoAsked.clear(); this._refocus=null;
-           this._footerBusy=false;
+           this._footerBusy=false; this.gNext={}; this.gMore={}; this._anchor=null;
+           this._queue=[]; this._legacy=false; this._busyKey=null;
            this.seq++; clearTimeout(_pagedTimer); },
+  /* How many rows of each group the first answer brings. Enough of every
+     group to fill a screen under its header, and about two hundred rows in all
+     however many groups the board has — a board of forty groups gets five
+     apiece rather than a first answer of a thousand rows. The +1 is the
+     «ללא קבוצה» bucket, which the server counts as a group of its own. */
+  perGroupK(){
+    const n=((st.board&&st.board.groups)||[]).length+1;
+    return Math.max(5,Math.min(25,Math.floor(200/n)));
+  },
+  /* Which group a page should go to when nobody named one — the pager's
+     button, fill(), a scroll that found no footer of its own. The first group
+     in the order the board draws them that still has rows on the server and is
+     open; a folded group only when every incomplete group is folded, because a
+     folded group's rows are invisible and pulling them down is the case
+     fill's FILL_MAX bound exists for. Null when there is nothing left. */
+  nextGroupKey(){
+    let gs=[];
+    try{ if(typeof groupsOf==='function'&&st.board) gs=groupsOf(); }catch(_){ gs=[]; }
+    let first=null;
+    for(const g of gs){
+      const k=g.id==null?'null':String(g.id);
+      if(this.gMore[k]!==true)continue;
+      if(first==null)first=k;
+      const shut=(typeof groupCollapsed==='function')&&groupCollapsed(g.id);
+      if(!shut)return k;
+    }
+    if(first!=null)return first;
+    // a group the board does not draw right now still has rows to give
+    return Object.keys(this.gMore).find(k=>this.gMore[k]===true)||null;
+  },
+  /* Note which row sits at the top of the screen, and where, before a page
+     is painted — renderView puts it back in the same place afterwards. See
+     the anchor in renderView for why the scroll offset alone is not enough.
+     The groups are walked first and only the rows of the one at the top are
+     measured: asking for the position of a row inside a group that
+     content-visibility is skipping lays that group out, and a board of
+     thousands of rows would pay for every one of them. */
+  markAnchor(){
+    this._anchor=null;
+    try{
+      const view=document.getElementById('view'); if(!view||!st.board)return;
+      const vt=view.getBoundingClientRect().top;
+      for(const g of view.querySelectorAll('.group')){
+        if(g.getBoundingClientRect().bottom<=vt)continue;
+        for(const tr of g.querySelectorAll('tr[data-tid]')){
+          const r=tr.getBoundingClientRect();
+          if(r.bottom>vt){ this._anchor={board:st.board.id,tid:tr.dataset.tid,off:r.top-vt}; return; }
+        }
+        const h=g.querySelector('.group-head');
+        if(h) this._anchor={board:st.board.id,gid:h.dataset.gid||'',off:h.getBoundingClientRect().top-vt};
+        return;
+      }
+    }catch(_){ this._anchor=null; }
+  },
   query(){
     const f=st.filters||{};
     return Object.assign(advQuery(f.adv||null), {
@@ -6617,8 +6784,10 @@ const Paged = {
   },
   /* Ask for the next page under the filters as they are now. `fresh` throws
      away what is held — a filter changed, so every row of the old answer is
-     an answer to a question nobody is asking any more. */
-  async load(fresh){
+     an answer to a question nobody is asking any more. A later page is one
+     GROUP's next page — `key` names it ("null" for «ללא קבוצה»), and without
+     one it goes to nextGroupKey's choice. */
+  async load(fresh,key){
     /* A FRESH question is never dropped for one already in flight. It used to
        be, and that is the other half of "it takes a long time to get a
        correct answer": the request for «חיפה» took three seconds, every
@@ -6627,7 +6796,17 @@ const Paged = {
        then sat on a stale answer until something else happened to re-ask.
        `seq` already makes the older answer harmless — it is thrown away on
        arrival — so the new question simply goes out beside it. */
-    if(this.loading && !fresh) return;
+    if(this.loading && !fresh){
+      /* …but a later page asked for while one is in flight is QUEUED, not
+         dropped. Every incomplete group has its own button now, and pressing
+         one footer and then another before the first answer came back used to
+         lose the second press: nothing happened, and nothing said so. Only a
+         named group is queued, once — fill() and the pager ask again by
+         themselves — and the queue is short so a scroll cannot pile it up. */
+      if(key!=null){ key=String(key);
+        if(!this._queue.includes(key)&&this._queue.length<8) this._queue.push(key); }
+      return;
+    }
     /* The question this is going out with, so the toolbar can tell a filter
        that CHANGED from a render that merely happened — see refreshToolbar.
        A fresh load also supersedes one somebody has already armed: it is
@@ -6635,29 +6814,67 @@ const Paged = {
        quarter-second later over the rows this is about to fetch. */
     if(fresh){ this.rows=[]; this.offset=0; this.more=false; this._filled=0;
                this.group_matched=null; this._autoAsked.clear(); this._refocus=null;
+               this.gNext={}; this.gMore={}; this._anchor=null; this._queue=[];
+               this._legacy=false;
                this.question=JSON.stringify(this.query()); clearTimeout(_pagedTimer); }
-    else if(!this.more) return;
+    else if(this._legacy){ if(!this.more) return; }
+    else{
+      if(!this.more) return;
+      if(key==null) key=this.nextGroupKey();
+      if(key==null||this.gMore[key]!==true) return;   // that group is already whole
+      key=String(key);
+    }
     this.loading=true; this.pending=true; this.failed=false;
-    this.markMoreBusy(true);
+    this.markMoreBusy(true,fresh?null:key);
     const mine=++this.seq;                 // a slower answer must not overwrite a newer one
     try{
+      /* offset/limit travel with per_group too. The server ignores them
+         there, and a server that does not know per_group yet (one mid-deploy)
+         answers them instead — the board's first fifty, as it always did —
+         rather than whatever its defaults happen to be. */
+      const ask=fresh ? {per_group:this.perGroupK(),offset:0,limit:50}
+        : this._legacy ? {limit:50,offset:this.offset}
+        : {group_id:key==='null'?'null':+key, offset:this.groupOffset(key), limit:50};
       const r=await api('/api/boards/'+st.board.id+'/items/query',
         {method:'POST',headers:{'Content-Type':'application/json'},
-         body:withMe(Object.assign(this.query(),{limit:50,offset:this.offset}))});
+         body:withMe(Object.assign(this.query(),ask))});
       if(mine!==this.seq)return;           // the question changed while this was in flight
       this.on=true;
       /* Never a row twice. Offsets are positions in an order an edit can
          move, so a page can bring back a row already held; drawn twice it is
          two <tr> with one data-tid, and the second edits nothing. */
       const held=new Set(this.rows.map(x=>x.id));
-      this.rows=this.rows.concat((r.items||[]).filter(x=>!held.has(x.id)));
+      const got=r.items||[];
+      this.rows=this.rows.concat(got.filter(x=>!held.has(x.id)));
       this.mergeLinkDisplay(r.link_display);
       this.offset=r.next_offset||this.rows.length;
-      this.more=!!r.has_more;
+      const gn=(r.group_next&&typeof r.group_next==='object')?r.group_next:{};
+      const gmo=(r.group_more&&typeof r.group_more==='object')?r.group_more:{};
+      /* An answer with no group_more is from a server that does not page by
+         group. Treated as the board-order paging it is, to the end of this
+         question, instead of a board with "nothing more" over has_more: an
+         empty gMore would otherwise stall fill() and every footer at the first
+         page for as long as a deploy is half done. */
+      if(fresh) this._legacy=!(r.group_more&&typeof r.group_more==='object');
+      if(this._legacy){
+        this.more=!!r.has_more&&got.length>0;
+      }else if(fresh){
+        this.gNext=Object.assign({},gn);
+        this.gMore={}; Object.keys(gmo).forEach(k=>{ this.gMore[k]=!!gmo[k]; });
+      }else{
+        // only the group that was asked about — the others did not move
+        this.gNext[key]=gn[key]!=null?gn[key]:(this.gNext[key]||0)+got.length;
+        /* A page that brought nothing ends the group whatever it says: an
+           answer that keeps promising more over no rows would otherwise be
+           asked again by every footer that comes into view. */
+        this.gMore[key]=!!gmo[key]&&got.length>0;
+      }
+      if(!this._legacy) this.more=Object.keys(this.gMore).some(k=>this.gMore[k]===true);
       this.keepTails();
       this.matched=r.matched||0; this.total=r.total||0;
       this.group_matched=(r.group_matched&&typeof r.group_matched==='object')?r.group_matched:null;
       this.pending=false; this._footerBusy=false;
+      if(!fresh) this.markAnchor();
       renderView(); refreshToolbar();
     }catch(e){
       /* …and the board is redrawn on the way out. Past the threshold a failed
@@ -6665,19 +6882,49 @@ const Paged = {
          rows of its own any more — so without this the toast was the only sign
          anything had happened, over a board that looked empty. */
       if(mine===this.seq){ this.on=false; this.pending=false; this.failed=true;
-                           this._footerBusy=false; this._refocus=null;
+                           this._footerBusy=false; this._refocus=null; this._queue=[];
                            toast((e&&e.detail)||'הסינון בשרת נכשל');
                            try{ renderView(); }catch(_){} }
-    }finally{ if(mine===this.seq){ this.loading=false; this._footerBusy=false; this.fill(); } }
+    }finally{
+      if(mine===this.seq){
+        this.loading=false; this._footerBusy=false;
+        // a footer pressed while this was in flight goes next; a group that
+        // has since become whole returns at once and the next one is tried
+        while(this._queue.length && !this.loading) this.load(false,this._queue.shift());
+        if(!this.loading) this.fill();
+      }
+    }
+  },
+  /* Where a group's next page starts: the rows of it held now. Not gNext,
+     which is where the LAST page ended — when a held row leaves the group
+     (deleted, or marked done and moved to «הסתיים») every row after it moves
+     up one on the server, and asking from gNext skipped the row that moved
+     into the gap; it was never loaded. Rows marked _tail are not counted: an
+     item added while the group was arriving is the server's LAST row, so it
+     is not part of the prefix held, and counting it would skip one. gNext is
+     the fallback for a list that cannot be counted. */
+  groupOffset(key){
+    if(!Array.isArray(this.rows)) return this.gNext[key]||0;
+    let n=0;
+    for(const x of this.rows){
+      if(!x||x.parent_id||x._tail)continue;
+      if((x.group_id==null?'null':String(x.group_id))===key)n++;
+    }
+    return n;
   },
   /* The group footers' «טוען…», written straight into the buttons already on
      screen. The answer's render replaces them with fresh ones that say how
      many rows are now in hand, so nothing has to switch this back off. */
-  markMoreBusy(on){
+  markMoreBusy(on,key){
     this._footerBusy=!!on;
+    /* Only the footer of the group whose page is coming. Every incomplete
+       group has a button now, and a board where all of them say «טוען…» for
+       a page that is going to one says the wrong thing about the others. */
+    this._busyKey=(on&&key!=null)?String(key):null;
     // a cosmetic, and the harnesses run Paged with a stub document: never let
     // the label stop a page from being asked for
     try{ document.querySelectorAll('#view .grp-more').forEach(b=>{
+      if(this._busyKey!=null&&this.footerKey(b)!==this._busyKey)return;
       b.textContent=on?'טוען…':(b.dataset.label||'');
       b.setAttribute('aria-busy',on?'true':'false');
     }); }catch(_){}
@@ -6688,7 +6935,15 @@ const Paged = {
     // the group, and how many of its rows were in hand when it was pressed —
     // the first row past that is the one that arrived, see watchMore
     this._refocus=d.gid!=null?{gid:d.gid,held:+(String(d.key||'').split(':').pop())||0}:null;
-    this.load(false);
+    // ITS group's page, not whichever group happens to be first — see gNext
+    this.load(false,this.footerKey(btn));
+  },
+  // a footer's group as gNext/gMore key it: the «ללא קבוצה» bucket's footer
+  // carries an empty data-gid, the server's key for it is "null"
+  footerKey(btn){
+    const gid=btn&&btn.dataset?btn.dataset.gid:undefined;
+    if(gid==null)return undefined;
+    return gid===''?'null':String(gid);
   },
   /* Loading follows the end of the rows, not the bottom of the board.
 
@@ -6744,7 +6999,10 @@ const Paged = {
         const key=en.target.dataset.key;
         if(!this.on||!this.more||this.loading||this._autoAsked.has(key))continue;
         this._autoAsked.add(key);
-        this.load(false);
+        /* the footer's OWN group — see footerKey, spelled out here because
+           this method is lifted out and run on its own by a harness */
+        const gid=en.target.dataset.gid;
+        this.load(false,gid==null?undefined:(gid===''?'null':String(gid)));
         return;
       }
     },{root:view,rootMargin:'0px 0px 600px 0px'});
@@ -6803,7 +7061,11 @@ const Paged = {
      what keeps a large board from being pulled down whole. */
   fill(){
     if(!this.on || !this.more || this.loading) return;
-    if(this._filled >= this.FILL_MAX) return;
+    /* …counted in rows HELD, not only in what the last fill asked from: the
+       first answer is a head of every group, so the pages it climbs by no
+       longer land on FILL_MAX, and stopping only on the count before the last
+       request let the bound overshoot by a page. */
+    if(this._filled >= this.FILL_MAX || this.rows.length >= this.FILL_MAX) return;
     const el=document.getElementById('view'); if(!el) return;
     // +1 for the sub-pixel difference a fractional layout leaves behind, which
     // would otherwise read as "it scrolls" on a board that does not
@@ -6839,21 +7101,32 @@ const Paged = {
     this.loading=true; this.pending=true;
     const mine=++this.seq;
     try{
-      while(this.more){
+      /* Its own walk through the board, from the first row in board order.
+         The rows held are a head of every group (see gNext), not a prefix of
+         the board, so no offset in hand says where "the rest" starts; the
+         held-set below drops the rows already on screen, and each group's
+         remainder lands after its own head. */
+      let cursor=0, more=true;
+      while(more){
         const r=await api('/api/boards/'+boardId+'/items/query',
           {method:'POST',headers:{'Content-Type':'application/json'},
-           body:withMe(Object.assign(this.query(),{limit:200,offset:this.offset}))});
+           body:withMe(Object.assign(this.query(),{limit:200,offset:cursor}))});
         if(mine!==this.seq || !st.board || st.board.id!==boardId) return false;
+        const got=r.items||[];
         const held=new Set(this.rows.map(x=>x.id));   // see load: never a row twice
-        this.rows=this.rows.concat((r.items||[]).filter(x=>!held.has(x.id)));
+        this.rows=this.rows.concat(got.filter(x=>!held.has(x.id)));
         this.mergeLinkDisplay(r.link_display);
-        this.offset=r.next_offset||this.rows.length;
-        this.more=!!r.has_more && (r.items||[]).length>0;
-        this.keepTails();
+        cursor=r.next_offset||(cursor+got.length);
+        more=!!r.has_more && got.length>0;
         this.matched=r.matched||0; this.total=r.total||0;
         if(r.group_matched&&typeof r.group_matched==='object')this.group_matched=r.group_matched;
         if(onProgress)try{ onProgress(this.rows.length,this.matched); }catch(_){}
       }
+      // every matching row is in hand: no group has anything left to give
+      this.offset=cursor; this.more=false;
+      Object.keys(this.gMore).forEach(k=>{ this.gMore[k]=false; });
+      Object.keys(this.group_matched||{}).forEach(k=>{ this.gMore[k]=false; });
+      this.keepTails();
       return true;
     }catch(e){
       return false;
@@ -6873,8 +7146,35 @@ const Paged = {
     this._bound=true;
     el.addEventListener('scroll',()=>{
       if(!this.on||!this.more||this.loading)return;
-      if(el.scrollTop+el.clientHeight >= el.scrollHeight-400) this.load(false);
+      if(el.scrollTop+el.clientHeight >= el.scrollHeight-400){
+        // a board-order server has one place to load, and it is the bottom
+        if(this._legacy){ this.load(false); return; }
+        const k=this.scrollKey(el);
+        if(k!=null) this.load(false,k);
+      }
     },{passive:true});
+  },
+  /* Which group the near-bottom scroll may fill: the bottom-most open group
+     whose footer is still at or below the top of the screen — and if there is
+     none, nothing. This handler used to load "the next page" wherever it went,
+     which on H3 was always a group the reader had long scrolled past: the rows
+     arrived above her, the board grew over her head, the screen jumped, and
+     the bottom of the board moved away as fast as she scrolled towards it. A
+     footer above the screen is a group she has left; its button is still there
+     if she goes back to it. */
+  scrollKey(el){
+    let pick=null;
+    try{
+      const vt=el.getBoundingClientRect().top;
+      el.querySelectorAll('.grp-more').forEach(b=>{
+        const grp=b.closest('.group'), head=grp&&grp.querySelector('.group-head');
+        if(head&&head.classList.contains('collapsed'))return;
+        if(b.getBoundingClientRect().bottom<vt)return;
+        const k=this.footerKey(b);
+        if(k!=null&&this.gMore[k]===true)pick=k;      // the last one wins: bottom-most
+      });
+    }catch(_){ return null; }
+    return pick;
   },
 };
 
@@ -8435,7 +8735,8 @@ function renderView(){
   // rebuilding innerHTML drops the scroll offset — remember it first, and the
   // width it was an offset into, because the rebuilt board does not have that
   // width yet (see #view.restoring-x)
-  const top=same?el.scrollTop:0, left=same?el.scrollLeft:0, wide=same?el.scrollWidth:0;
+  let top=same?el.scrollTop:0;
+  const left=same?el.scrollLeft:0, wide=same?el.scrollWidth:0;
   // Hold on to the images already decoded on screen. A full render throws every
   // <img> away and builds new ones, and the avatars blink even though the files
   // are cached — most visibly when a status change moves a row between groups,
@@ -8466,6 +8767,36 @@ function renderView(){
   try{ syncItemColWidth(); }catch(e){}   // fresh colgroups start at the width the scroll position implies
   try{ fitLinkChips(el); }catch(e){}     // names per connect cell depend on the column width
   try{ Chat.markOpenRow(); }catch(e){}   // rows were rebuilt — re-mark the open item
+  /* A page that has just arrived on a paged board, held still under the
+     reader. Putting the old scrollTop back is right for an edit, and wrong
+     here: the page's rows go into a group, and when that group is above the
+     row she is reading — on H3 it always was, the scroll filled the first
+     unfinished group however far below it she had gone — everything she was
+     looking at moves down by the height of the page while the offset stays
+     put, so the screen jumped on every page. Paged.markAnchor noted the row at
+     the top of the screen and where it stood; the offset is moved by however
+     far that row has moved, before anything below applies it. Read once, and
+     only by a redraw of the same board and view. */
+  const anc=(typeof Paged!=='undefined')?Paged._anchor:null;
+  if(anc) Paged._anchor=null;
+  const anchorTop=(!anc||!same||!st.board||anc.board!==st.board.id)?null:()=>{
+    try{
+      let a=null;
+      /* One lookup rather than a walk over every row: this runs on each
+         frame of the settle loop below, on a board of thousands of rows. */
+      if(anc.tid!=null){
+        const t=String(anc.tid);
+        const q=(typeof CSS!=='undefined'&&CSS.escape)?CSS.escape(t):t.replace(/["\\]/g,'\\$&');
+        a=el.querySelector('tr[data-tid="'+q+'"]');
+      }
+      else a=[...el.querySelectorAll('.group-head')].find(x=>(x.dataset.gid||'')===anc.gid)||null;
+      if(!a)return null;
+      // where the row sits in the content, less where it stood on the screen
+      const t=a.getBoundingClientRect().top-el.getBoundingClientRect().top+el.scrollTop-anc.off;
+      return Math.max(0,Math.round(t));
+    }catch(_){ return null; }
+  };
+  if(anchorTop){ const t=anchorTop(); if(t!=null) top=t; }
   _viewScrollKey=key;
   if(!same){ el.scrollTop=0; el.scrollLeft=0; }   // a new place starts at the top, explicitly
   if(top||left){
@@ -8514,6 +8845,12 @@ function renderView(){
     let tries=0;
     const settle=()=>{
       if(held && roomOfItsOwn()>=need-1) hold(false);   // the columns carry it now
+      /* The groups above the anchor are drawn at their estimates until the
+         browser gets to them, and the anchor's own group only once it is on
+         screen — so where the row stands is asked again each frame, until it
+         is where it was. Through typeof: this loop is lifted out and run on
+         its own by tests/frontend/sort_keeps_scroll.mjs. */
+      if(typeof anchorTop==='function'){ const t=anchorTop(); if(t!=null) top=t; }
       want();
       if(!held && el.scrollTop===top && el.scrollLeft===left) return;
       if(++tries<12){ requestAnimationFrame(settle); return; }
@@ -18986,19 +19323,25 @@ function groupSlot(g){
    reserves the room for one on the same condition, so the two cannot drift. */
 function groupRowsMissing(g,known){
   if(typeof Paged==='undefined'||!Paged.on||!Paged.more)return 0;
+  /* The server's own word that this group is whole outranks the arithmetic:
+     a count taken at board open can drift from the rows (an item moved, a
+     sort that moves rows across groups), and a footer offering a page the
+     server has already said does not exist is a button that does nothing. */
+  if(Paged.gMore&&Paged.gMore[g.id==null?'null':String(g.id)]===false)return 0;
   if(known===undefined)known=(typeof groupCountKnown==='function')?groupCountKnown(g.id):null;
   if(known==null)return 0;
   return Math.max(0,known-(g.tasks||[]).length);
 }
-/* Which group the next page will go to: the first one, in the order the board
-   draws them, still missing rows. As its key ('null' for the «ללא קבוצה»
-   bucket), or null when every group is whole.
+/* The first group, in the order the board draws them, still missing rows. As
+   its key ('null' for the «ללא קבוצה» bucket), or null when every group is
+   whole.
 
-   The server fills the groups in that order, so only this group's footer can
-   honestly offer "the next page" — a button under a lower group asked for a
-   page that went somewhere else. Six short groups under one folded group of
-   300 each fired once and pulled 250 rows into the folded one, none of them
-   into the group whose footer had asked. */
+   This used to decide which footer got a button: the pages were cut at one
+   offset across the board, so only the first unfinished group could honestly
+   offer "the next page", and every group under it said "עוד N פריטים ממתינים
+   לטעינה" and offered nothing. On H3 that made the bottom group, «הסתיים»,
+   unreachable. Each page is now one group's own (see Paged.gNext), so every
+   footer has a button for its own group and this only answers the question. */
 function firstIncompleteGroupKey(groups){
   for(const g of (groups||[])){
     if(groupRowsMissing(g)>0) return g.id==null?'null':String(g.id);
@@ -19008,23 +19351,19 @@ function firstIncompleteGroupKey(groups){
 // the answer for the render in progress — vTable works it out once, over the
 // whole board, because groupHTML is also called for half a board at a time
 let _moreFirst;
+// `firstKey` is no longer read — see firstIncompleteGroupKey — and is kept so
+// the callers that pass it need not change
 function groupMoreRowHTML(g,known,firstKey){
   const missing=groupRowsMissing(g,known);
   if(!missing)return '';
   const held=g.tasks.length;
   if(known==null)known=held+missing;
   const key=g.id==null?'null':String(g.id);
-  if(firstKey===undefined)
-    firstKey=(typeof groupsOf==='function')?firstIncompleteGroupKey(groupsOf()):key;
-  /* A group further down than the one the next page goes to says how much is
-     still to come and offers nothing to press — see firstIncompleteGroupKey. */
-  if(key!==firstKey){
-    const wait=missing===1?'עוד פריט אחד ממתין לטעינה':`עוד ${missing} פריטים ממתינים לטעינה`;
-    return `<tr class="grp-more-row grp-more-wait"><td class="c-item"><span class="grp-wait">${esc(wait)}</span></td><td colspan="${totalCols()}"></td></tr>`;
-  }
   const gid=g.id===null?'':String(g.id);
   const label=`מוצגים ${held} מתוך ${known} · טען עוד`;
-  const busy=!!Paged._footerBusy;
+  // «טוען…» only on the footer whose page is on its way (or on all of them
+  // when the page has no group of its own)
+  const busy=!!Paged._footerBusy&&(Paged._busyKey==null||Paged._busyKey===key);
   // the same two cells as the add-row under it: the words in the pinned item
   // cell, so they stay in view while the board scrolls sideways
   return `<tr class="grp-more-row"><td class="c-item">

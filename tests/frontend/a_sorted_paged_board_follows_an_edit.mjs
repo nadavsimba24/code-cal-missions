@@ -114,8 +114,11 @@ const idsOf = rs => rs.map(r => r.id).join(',');
   const t = fire()[0]; h.timers.clear();
   await t.fn(); await drain();
   const last = h.calls.api[h.calls.api.length - 1];
+  // "from the top" is the head of every group (per_group) since the H3
+  // report, no longer board-order offset 0
   ck('…which asks the board again from the top', last && last.p === '/api/boards/7/items/query'
-     && last.body.offset === 0, JSON.stringify(last && last.body.offset));
+     && typeof last.body.per_group === 'number' && last.body.group_id == null,
+     JSON.stringify(last && last.body));
   ck('…with the sort in the question', last && last.body.col_sort && last.body.col_sort.key === 'item');
   ck('…and takes the server’s new order', idsOf(h.Paged.rows) === '3,2,1', idsOf(h.Paged.rows));
 }
@@ -140,8 +143,12 @@ const idsOf = rs => rs.map(r => r.id).join(',');
 // ── 2. never a row twice ─────────────────────────────────────────────────
 {
   const h = harness();
+  // a later page is one group's own now (gNext/gMore), so the held state
+  // says which group has more and where it goes on
   h.Paged.on = true; h.Paged.rows = rows(1, 2, 3); h.Paged.offset = 3; h.Paged.more = true;
-  h.setAnswer(() => ({items: rows(3, 4), next_offset: 5, has_more: false, matched: 4, total: 4}));
+  h.Paged.gNext = {'null': 3}; h.Paged.gMore = {'null': true};
+  h.setAnswer(() => ({items: rows(3, 4), next_offset: 5, has_more: false, matched: 4, total: 4,
+                      group_next: {'null': 5}, group_more: {'null': false}}));
   await h.Paged.load(false); await drain();
   ck('Paged.load drops an arriving row already held', idsOf(h.Paged.rows) === '1,2,3,4', idsOf(h.Paged.rows));
 }
@@ -162,6 +169,7 @@ const idsOf = rs => rs.map(r => r.id).join(',');
   const h = harness();
   const held = Array.from({length: 250}, (_, i) => ({id: i + 1, v: i + 1}));
   h.Paged.on = true; h.Paged.rows = held.slice(); h.Paged.offset = 250; h.Paged.more = true;
+  h.Paged.gNext = {'null': 250}; h.Paged.gMore = {'null': true};
   h.Paged.matched = 400; h.Paged.total = 400;
   h.Paged.question = JSON.stringify(h.Paged.query());
   // an edit moved row 240 (in the held tail) to the top of the server's order
@@ -170,19 +178,29 @@ const idsOf = rs => rs.map(r => r.id).join(',');
   // a time, so the stub has to honour offset like the server does.
   const order = [{id: 240, v: 0}].concat(held.filter(r => r.id !== 240),
     Array.from({length: 150}, (_, i) => ({id: 251 + i, v: 251 + i})));
+  /* …and, since the H3 report, the per-group shapes too: per_group is the
+     head of the (single) group, group_id + offset a page inside it. */
   h.setAnswer(body => {
-    const page = order.slice(body.offset, body.offset + body.limit);
-    return {items: page, next_offset: body.offset + page.length,
-            has_more: body.offset + page.length < order.length, matched: 400, total: 400};
+    const from = body.per_group != null ? 0 : body.offset;
+    const n = body.per_group != null ? body.per_group : body.limit;
+    const page = order.slice(from, from + n), next = from + page.length;
+    const more = next < order.length;
+    return {items: page, next_offset: next, has_more: more, matched: 400, total: 400,
+            ...(body.per_group != null || body.group_id != null
+                ? {group_next: {'null': next}, group_more: {'null': more}} : {})};
   });
   const before = h.calls.api.length;
   await h.revalidatePaged(7);
   const ids = h.Paged.rows.map(r => r.id);
   const asked = h.calls.api.slice(before).map(c => c.body);
+  /* The request shape moved from offset/limit to per_group/group_id; what
+     is still pinned is that every one of the 250 held rows is asked for, and
+     never more than the server's largest page (200) in one request. */
+  const covered = asked.reduce((m, b) => Math.max(m, b.per_group != null ? b.per_group
+                                           : (b.offset || 0) + (b.limit || 0)), 0);
   ck('revalidatePaged asked for every held row, a largest page at a time',
-     asked.length === 2 && asked[0].limit === 200 && asked[0].offset === 0
-     && asked[1].offset === 200 && asked[1].limit === 50,
-     JSON.stringify(asked.map(b => [b.offset, b.limit])));
+     covered >= 250 && asked.every(b => (b.per_group != null ? b.per_group : b.limit) <= 200),
+     JSON.stringify(asked.map(b => [b.per_group, b.group_id, b.offset, b.limit])));
   ck('revalidatePaged: a row the fresh head holds is dropped from the tail',
      ids.length === new Set(ids).size, (ids.length - new Set(ids).size) + ' duplicate(s)');
   ck('…the moved row is at the top', ids[0] === 240, String(ids[0]));
@@ -194,7 +212,9 @@ const idsOf = rs => rs.map(r => r.id).join(',');
   ck('…and no held row is lost (row 200 crossed from the head into the tail)',
      ids.length === 250 && ids.includes(200),
      ids.length + ' rows, row 200 ' + (ids.includes(200) ? 'held' : 'missing'));
-  ck('…and the next page still starts where it did', h.Paged.offset === 250, String(h.Paged.offset));
+  // was Paged.offset === 250: the next page is counted per group now
+  ck('…and the next page still starts where it did', h.Paged.gNext['null'] === 250,
+     JSON.stringify(h.Paged.gNext));
 }
 
 // ── 3. the server's order stands once it has answered ────────────────────

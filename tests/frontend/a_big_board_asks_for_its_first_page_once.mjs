@@ -79,8 +79,11 @@ function world({answer, fails}){
   ck('a board that arrived without its rows asks for the first page',
      w.ensurePagedRows()===true && w.seen.requests.length===1,
      `${w.seen.requests.length} requests`);
-  ck('...from offset zero, and fifty at a time',
-     w.seen.requests[0].offset===0 && w.seen.requests[0].limit===50,
+  // the first page is the head of every group (per_group) since the H3
+  // report, no longer board-order offset 0 / limit 50
+  ck('...as the head of every group, not a board-order page',
+     typeof w.seen.requests[0].per_group==='number' && w.seen.requests[0].per_group>0
+       && w.seen.requests[0].group_id==null,
      JSON.stringify(w.seen.requests[0]));
 
   for(let i=0;i<5;i++) w.ensurePagedRows();
