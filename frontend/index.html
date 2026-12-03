@@ -400,6 +400,17 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
 .sb-folder-head .sb-more:hover{background:rgba(0,0,0,.09);color:var(--text)}
 .sb-folder-boards{padding-inline-start:14px;min-height:2px}
 .sb-folder-boards:empty{min-height:8px}
+/* A folder can hold folders (up to MAX_FOLDER_DEPTH levels). Its subfolders
+   sit above its own boards and are indented the same step as the boards, so
+   each level reads one notch further in — on the start side, which in RTL is
+   the right. An empty list takes no room: a folder is dragged only among its
+   siblings, so it never needs a drop target it does not already have. */
+.sb-subfolders{padding-inline-start:14px}
+/* The head folds the folder and is reachable by Tab; the ring shows where the
+   keyboard is, and the hidden ⋮ shows up as soon as focus is anywhere in the
+   head, or a keyboard user would tab onto a button nobody can see. */
+.sb-folder-head:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.sb-folder-head:focus-within .sb-more{opacity:1}
 .rm-sub-label{font-size:10px;font-weight:700;color:var(--text-light);text-transform:uppercase;letter-spacing:.04em;padding:6px 11px 2px}
 /* environment (workspace) switcher */
 #ws-switch{position:relative}
@@ -5026,7 +5037,9 @@ const ITEM_DRAG_SEL='.tbl tbody[data-gid],.sub-body[data-parent],.kcol-body';
    starts its scroll on a board row drags the board instead of scrolling the
    list. Dragging is how a desktop reorders a sidebar; tapping is how a phone
    opens a board, and the phone's half is the one that cannot be given up. */
-const SB_DRAG_SEL='#sb-folders,#board-list .sb-folder-boards';
+/* A subfolder list is a sortable of its own (folders reorder among their
+   siblings), so it has to be switched off with the rest on a touch screen. */
+const SB_DRAG_SEL='#sb-folders,#board-list .sb-subfolders,#board-list .sb-folder-boards';
 function syncSidebarDrag(){
   if(!window.Sortable)return;
   const off=isTouch();
@@ -5190,7 +5203,7 @@ function renderSidebar(){
   if(!active){ el.innerHTML=`<div class="sb-empty">אין לוחות שהוזמנת אליהם</div>`; return; }
   if(!st._foldersCollapsed){ try{ st._foldersCollapsed=new Set(JSON.parse(localStorage.getItem('cc_folders_collapsed')||'[]')); }catch(e){ st._foldersCollapsed=new Set(); } }
   const collapsed=st._foldersCollapsed;
-  const envFolders=(st.folders||[]).filter(f=>f.environment_id===active.id).sort((a,b)=>(a.position-b.position)||a.id-b.id);
+  const tree=Folders.tree(active.id), envFolders=tree.list;
   const envBoards=(st.boards||[]).filter(b=>b.environment_id===active.id);
   // boards in the sidebar are always listed alphabetically (א-ב) by name,
   // including newly created ones (drag still moves a board between folders)
@@ -5201,17 +5214,28 @@ function renderSidebar(){
       ${b.visibility==='public'?'<i class="fa-solid fa-globe sb-vis" title="לוח ציבורי — כל מי שחבר בסביבה רואה אותו"></i>':''}
       <button class="sb-more" title="אפשרויות לוח" onclick="boardRowMenu(event,${b.id})" aria-label="אפשרויות לוח"><i class="fa-solid fa-ellipsis-vertical"></i></button>
     </div>`;
+  /* The number on a folder counts every board under it, its subfolders'
+     included: a collapsed folder that says 0 while two of its children hold
+     boards reads as empty, and someone deletes it. */
+  const countAll=fid=>inContainer(fid).length+tree.kids(fid).reduce((n,c)=>n+countAll(c.id),0);
+  /* A folder renders its subfolders first, then its own boards, each in a
+     container of its own: the boards list is what a board is dropped into and
+     what persist() reads for this folder, so it must never contain a nested
+     folder's boards. Both containers fold away with the head. */
   const folderHTML=f=>{
-    const boards=inContainer(f.id), isCol=collapsed.has(f.id);
+    const boards=inContainer(f.id), subs=tree.kids(f.id), isCol=collapsed.has(f.id);
+    const hide=isCol?'style="display:none"':'';
     return `<div class="sb-folder" data-fid="${f.id}">
-      <div class="sb-folder-head" onclick="Folders.toggle(${f.id})">
+      <div class="sb-folder-head" role="button" tabindex="0" aria-expanded="${isCol?'false':'true'}" onclick="Folders.toggle(${f.id})"
+        onkeydown="if((event.key==='Enter'||event.key===' ')&&event.target===this){event.preventDefault();Folders.toggle(${f.id});Folders.focusHead(${f.id});}">
         <i class="fa-solid fa-chevron-${isCol?'left':'down'} folder-caret"></i>
         <span class="ic"><i class="fa-solid fa-folder" style="color:var(--primary)"></i></span>
         <span class="folder-name">${esc(f.name)}</span>
-        <span class="folder-count">${boards.length}</span>
-        ${canManage?`<button class="sb-more" title="אפשרויות תיקייה" onclick="event.stopPropagation();Folders.menu(event,${f.id})"><i class="fa-solid fa-ellipsis-vertical"></i></button>`:''}
+        <span class="folder-count">${countAll(f.id)}</span>
+        ${canManage?`<button class="sb-more" title="אפשרויות תיקייה" aria-label="אפשרויות תיקייה" onclick="event.stopPropagation();Folders.menu(event,${f.id})"><i class="fa-solid fa-ellipsis-vertical"></i></button>`:''}
       </div>
-      <div class="sb-folder-boards" data-folder="${f.id}" ${isCol?'style="display:none"':''}>${boards.map(boardItem).join('')}</div>
+      <div class="sb-subfolders" data-parent="${f.id}" ${hide}>${subs.map(folderHTML).join('')}</div>
+      <div class="sb-folder-boards" data-folder="${f.id}" ${hide}>${boards.map(boardItem).join('')}</div>
     </div>`;
   };
   const root=inContainer(null);
@@ -5231,7 +5255,7 @@ function renderSidebar(){
       <span class="sb-item-name" title="${esc(x.name)}">${esc(x.name)}</span>
       ${x.visibility==='private'?'<i class="fa-solid fa-lock sb-vis" title="דשבורד פרטי — נגיש למוזמנים בלבד"></i>':''}
     </div>`;
-  el.innerHTML=`<div id="sb-folders">${envFolders.map(folderHTML).join('')}</div>`
+  el.innerHTML=`<div id="sb-folders">${tree.kids(null).map(folderHTML).join('')}</div>`
     +`<div id="sb-root" class="sb-folder-boards" data-folder="root">${root.map(boardItem).join('')}</div>`
     +(dashes.length?`<div class="sb-folder"><div class="sb-folder-head" style="cursor:default">
         <span class="ic"><i class="fa-solid fa-chart-simple" style="color:var(--primary)"></i></span>
@@ -5241,58 +5265,171 @@ function renderSidebar(){
     +((!envFolders.length&&!root.length&&!dashes.length)?`<div class="sb-empty">אין לוחות בסביבה זו</div>`:'');
   if(canManage) Folders.initSort();
 }
+/* How deep folders may nest — a top-level folder is depth 1. The server
+   enforces the same number and answers 400 past it; the client mirrors it only
+   so it never offers a "new folder inside" or a move target that would be
+   refused. Change both together. */
+const MAX_FOLDER_DEPTH=3;
 const Folders = {
-  folderModal(fid){
+  /* One environment's folders as a tree. A folder whose parent is missing
+     from the list (deleted under us, or in another environment) is shown at
+     the top level rather than vanishing with nowhere to find it. */
+  tree(envId){
+    const list=(st.folders||[]).filter(f=>f.environment_id===envId).sort((a,b)=>(a.position-b.position)||a.id-b.id);
+    const byId=new Map(list.map(f=>[f.id,f]));
+    const parentOf=f=>(f && f.parent_id!=null && f.parent_id!==f.id && byId.has(f.parent_id))?f.parent_id:null;
+    const kids=new Map();
+    list.forEach(f=>{ const p=parentOf(f); if(!kids.has(p))kids.set(p,[]); kids.get(p).push(f); });
+    return {list,byId,parentOf,kids:p=>kids.get(p)||[]};
+  },
+  // the chain from the top level down to fid, inclusive; bounded by the list
+  // length so a cycle in bad data cannot hang the sidebar
+  chain(t,fid){ const out=[]; let cur=t.byId.get(fid);
+    while(cur && out.length<=t.list.length){ out.unshift(cur); const p=t.parentOf(cur); cur=p==null?null:t.byId.get(p); }
+    return out; },
+  depth(t,fid){ return this.chain(t,fid).length; },
+  // levels in fid's subtree, itself included (a folder with no subfolders is 1)
+  height(t,fid,seen){ seen=seen||new Set(); if(seen.has(fid))return 0; seen.add(fid);
+    return 1+t.kids(fid).reduce((m,c)=>Math.max(m,this.height(t,c.id,seen)),0); },
+  path(t,fid){ return this.chain(t,fid).map(f=>f.name||'').join(' / '); },
+  // every folder in tree order with its depth, for the "move to" lists
+  ordered(t){ const out=[], seen=new Set();
+    const walk=(pid,d)=>t.kids(pid).forEach(f=>{ if(seen.has(f.id))return; seen.add(f.id); out.push({f,d}); walk(f.id,d+1); });
+    walk(null,1); return out; },
+  /* Where folder fid may be moved: not into itself or anything under it (a
+     cycle), not where it already is, and nowhere its deepest subfolder would
+     end up past MAX_FOLDER_DEPTH. null is the top level. */
+  moveTargets(t,fid){ const f=t.byId.get(fid); if(!f)return [];
+    const h=this.height(t,fid), cur=t.parentOf(f), out=[];
+    if(cur!=null) out.push(null);
+    this.ordered(t).forEach(({f:g})=>{
+      if(g.id===cur || g.id===fid) return;
+      if(this.chain(t,g.id).some(x=>x.id===fid)) return;
+      if(this.depth(t,g.id)+h>MAX_FOLDER_DEPTH) return;
+      out.push(g.id); });
+    return out; },
+  // one row of a "move to" list: indented by depth, labelled with the full
+  // path so two subfolders that share a name can still be told apart
+  optionHTML(t,f,d,onclick){
+    return `<button class="rm-item" style="padding-inline-start:${11+(d-1)*14}px" onclick="${onclick}" title="${esc(this.path(t,f.id))}"><i class="fa-solid fa-folder"></i> ${esc(this.path(t,f.id))}</button>`; },
+  // unfold fid and every folder above it, so whatever was just put there is on screen
+  reveal(t,fid){ if(fid==null)return;
+    st._foldersCollapsed=st._foldersCollapsed||new Set();
+    this.chain(t,fid).forEach(x=>st._foldersCollapsed.delete(x.id));
+    try{ localStorage.setItem('cc_folders_collapsed',JSON.stringify([...st._foldersCollapsed])); }catch(e){} },
+  folderModal(fid,parentId){
     const edit=!!fid, f=edit?(st.folders||[]).find(x=>x.id===fid):null, env=Env.active();
     if(!edit && !(env && (isSysAdmin()||env.can_manage))){ toast('רק מנהל מערכת או מנהל הסביבה'); return; }
-    showModal(`<h2><i class="fa-solid fa-folder-plus" style="color:var(--primary)"></i> ${edit?'שינוי שם תיקייה':'תיקייה חדשה'}</h2>
+    const parent=(!edit && parentId)?(st.folders||[]).find(x=>x.id===parentId):null;
+    const title=edit?'שינוי שם תיקייה':(parent?`תיקייה חדשה בתוך ${esc(parent.name)}`:'תיקייה חדשה');
+    const saveCall=`Folders.save(${edit?fid:'null'},${parent?parent.id:'null'})`;
+    showModal(`<h2><i class="fa-solid fa-folder-plus" style="color:var(--primary)"></i> ${title}</h2>
       <div class="mbody">
-        <div class="field"><label>שם התיקייה</label><input id="fld-name" value="${edit?esc(f?f.name:''):''}" placeholder="לדוגמה: פרויקטים אסטרטגיים" onkeydown="if(event.key==='Enter')Folders.save(${edit?fid:'null'})"></div>
+        <div class="field"><label>שם התיקייה</label><input id="fld-name" value="${edit?esc(f?f.name:''):''}" placeholder="לדוגמה: פרויקטים אסטרטגיים" onkeydown="if(event.key==='Enter')${saveCall}"></div>
         ${edit?'':`<div style="font-size:12.5px;color:var(--text-light);margin-top:4px"><i class="fa-solid fa-circle-info"></i> תיקיות מקבצות לוחות בתוך הסביבה. אפשר לגרור לוחות פנימה והחוצה.</div>`}
       </div>
-      <div class="mfoot"><button class="btn btn-primary" onclick="Folders.save(${edit?fid:'null'})"><i class="fa-solid fa-check"></i> ${edit?'שמור':'צור תיקייה'}</button><button class="btn btn-ghost" onclick="closeModals()">ביטול</button></div>`);
+      <div class="mfoot"><button class="btn btn-primary" onclick="${saveCall}"><i class="fa-solid fa-check"></i> ${edit?'שמור':'צור תיקייה'}</button><button class="btn btn-ghost" onclick="closeModals()">ביטול</button></div>`);
     setTimeout(()=>{const n=document.getElementById('fld-name');if(n){n.focus();n.select&&n.select();}},40); },
   create(){ if(mobileBlocked('ניהול תיקיות'))return; this.folderModal(null); },
-  async save(fid){
+  createIn(pid){ if(mobileBlocked('ניהול תיקיות'))return; this.folderModal(null,pid); },
+  async save(fid,parentId){
     const name=(document.getElementById('fld-name').value||'').trim(); if(!name){toast('צריך שם לתיקייה');return;}
     const env=Env.active();
     try{
       if(fid) await api('/api/folders/'+fid,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),name})});
-      else{ if(!env){toast('בחר סביבה');return;} await api('/api/folders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),environment_id:env.id,name})}); }
+      else{ if(!env){toast('בחר סביבה');return;}
+        const body={actor_id:meId(),environment_id:env.id,name};
+        if(parentId) body.parent_id=parentId;
+        await api('/api/folders',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+        // a subfolder made inside a folded folder would be created out of sight
+        if(parentId) this.reveal(this.tree(env.id),parentId); }
       closeModals(); toast(fid?'התיקייה עודכנה':'התיקייה נוצרה'); loadBoards();
-    }catch(err){ toast(err&&err.detail?err.detail:'שגיאה בשמירת התיקייה'); } },
+    }catch(err){ toast((err&&typeof err.detail==='string'&&err.detail)||'שגיאה בשמירת התיקייה'); } },
   toggle(fid){ st._foldersCollapsed=st._foldersCollapsed||new Set();
     if(st._foldersCollapsed.has(fid))st._foldersCollapsed.delete(fid); else st._foldersCollapsed.add(fid);
     try{ localStorage.setItem('cc_folders_collapsed',JSON.stringify([...st._foldersCollapsed])); }catch(e){}
     renderSidebar(); },
+  // toggle() re-renders the sidebar, which drops keyboard focus on the floor;
+  // a keyboard fold puts it back on the same head so the next key still works
+  focusHead(fid){ const h=document.querySelector(`#board-list .sb-folder[data-fid="${fid}"] > .sb-folder-head`); if(h)h.focus(); },
+  /* "העבר לתיקייה" flies its targets out sideways, the .pop-sub / .pop-subm
+     pair every other nested menu here uses, opened by click as well as hover
+     so a keyboard and a finger reach it. On a phone the drawer is the whole
+     screen and a flyout has nowhere to fly, so there the targets are listed
+     in the menu itself under a label, the way the board menu lists folders. */
   menu(e,fid){ e.stopPropagation();
+    const f=(st.folders||[]).find(x=>x.id===fid); if(!f)return;
+    const t=this.tree(f.environment_id);
+    const canNest=this.depth(t,fid)<MAX_FOLDER_DEPTH;
+    const ok=new Set(this.moveTargets(t,fid));
+    const rows=[];
+    if(ok.has(null)) rows.push(`<button class="rm-item" onclick="closeCellPops();Folders.moveFolder(${fid},null)"><i class="fa-solid fa-inbox"></i> ללא תיקייה אב</button>`);
+    this.ordered(t).forEach(({f:g,d})=>{ if(ok.has(g.id)) rows.push(this.optionHTML(t,g,d,`closeCellPops();Folders.moveFolder(${fid},${g.id})`)); });
+    const move=!rows.length?'':isMobile()
+      ? `<div class="rm-sub-label">העבר לתיקייה</div>${rows.join('')}`
+      : `<div class="pop-sub">
+          <button class="rm-item" onclick="togglePopSub(event)"><i class="fa-solid fa-folder-tree"></i> העבר לתיקייה
+            <i class="fa-solid fa-chevron-left pop-sub-caret"></i></button>
+          <div class="pop-subm">${rows.join('')}</div>
+        </div>`;
     openCellPop(e.currentTarget,`<div class="row-menu" onclick="event.stopPropagation()">
+      ${canNest?`<button class="rm-item" onclick="closeCellPops();Folders.createIn(${fid})"><i class="fa-solid fa-folder-plus"></i> תיקייה חדשה בתוכה</button>`:''}
+      ${move}
       <button class="rm-item" onclick="closeCellPops();Folders.rename(${fid})"><i class="fa-solid fa-pen"></i> שנה שם</button>
       <button class="rm-item danger" onclick="closeCellPops();Folders.del(${fid})"><i class="fa-solid fa-trash"></i> מחק תיקייה</button>
     </div>`,'row-menu-pop'); },
+  async moveFolder(fid,pid){
+    const f=(st.folders||[]).find(x=>x.id===fid); if(!f)return;
+    try{
+      await api('/api/folders/'+fid,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),parent_id:pid})});
+      this.reveal(this.tree(f.environment_id),pid);
+      toast('התיקייה הועברה'); loadBoards();
+    }catch(err){ toast((err&&typeof err.detail==='string'&&err.detail)||'שגיאה בהעברת התיקייה'); } },
   rename(fid){ this.folderModal(fid); },
   del(fid){ const f=(st.folders||[]).find(x=>x.id===fid);
+    // the server lifts the folder's boards and subfolders one level up, so the
+    // note names where that is: the parent folder, or the main list
+    const t=f?this.tree(f.environment_id):null, pid=t?t.parentOf(f):null, parent=pid!=null?t.byId.get(pid):null;
+    const note=parent?`הלוחות והתיקיות שבתוכה יעברו לתיקייה "${parent.name}" — לא יימחקו.`
+                     :'הלוחות והתיקיות שבתוכה יעברו לרשימה הראשית — לא יימחקו.';
     askConfirm(`למחוק את התיקייה "${f?f.name:''}"?`,async()=>{
       try{ await api('/api/folders/'+fid+'?actor_id='+meId(),{method:'DELETE'}); toast('התיקייה נמחקה'); loadBoards(); }
       catch(e){ toast('שגיאה במחיקה'); }
-    },{title:'מחיקת תיקייה',confirmText:'מחק',note:'הלוחות שבתיקייה יעברו לרשימה הראשית — לא יימחקו.'}); },
+    },{title:'מחיקת תיקייה',confirmText:'מחק',note}); },
   moveBoard(bid,fid){ const b=(st.boards||[]).find(x=>x.id===bid); if(!b)return; const env=b.environment_id;
     const pos=(st.boards||[]).filter(x=>x.environment_id===env && (x.folder_id||null)===(fid||null)).length;
     api('/api/environments/'+env+'/reorder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),boards:[{id:bid,folder_id:fid,position:pos}]})})
       .then(()=>{ toast('הלוח הועבר'); loadBoards(); }).catch(()=>toast('שגיאה')); },
+  /* Folders drag only among their siblings: every folder list (the top level
+     and each .sb-subfolders) has a group of its own, so Sortable will not let
+     a folder leave the list it started in — changing a folder's parent is the
+     menu's "העבר לתיקייה", which can check depth and cycles first. The '>'
+     in draggable keeps a list from picking up a folder nested further down.
+     Boards share one group across every folder at every level, as before. */
   initSort(){ if(!window.Sortable)return;
     const fwrap=document.getElementById('sb-folders');
-    if(fwrap) sortableOn(fwrap,{group:'sb-folders',handle:'.sb-folder-head',draggable:'.sb-folder',animation:150,onEnd:()=>Folders.persist()});
+    if(fwrap) sortableOn(fwrap,{group:'sb-folders',handle:'.sb-folder-head',draggable:'>.sb-folder',animation:150,onEnd:()=>Folders.persist()});
+    document.querySelectorAll('#board-list .sb-subfolders').forEach(c=>{
+      sortableOn(c,{group:'sb-folders-'+c.dataset.parent,handle:'.sb-folder-head',draggable:'>.sb-folder',animation:150,onEnd:()=>Folders.persist()});
+    });
     document.querySelectorAll('#board-list .sb-folder-boards').forEach(c=>{
       sortableOn(c,{group:'sb-boards',draggable:'.sb-item',animation:150,onEnd:()=>Folders.persist()});
     });
     syncSidebarDrag(); },
+  /* Positions are per container, read from each container's DIRECT children.
+     Reading `.sb-folder-boards .sb-item` under a folder used to be right when
+     folders were flat; with nesting it would sweep a subfolder's boards into
+     the outer folder and move them there on the next drag. */
   persist(){ const env=Env.active(); if(!env)return;
-    const folders=[...document.querySelectorAll('#sb-folders .sb-folder')].map((el,i)=>({id:+el.dataset.fid,position:i}));
+    const direct=(c,cls)=>[...c.children].filter(el=>el.classList.contains(cls));
+    const folders=[];
+    document.querySelectorAll('#sb-folders,#board-list .sb-subfolders').forEach(c=>{
+      direct(c,'sb-folder').forEach((el,i)=>folders.push({id:+el.dataset.fid,position:i})); });
     const boards=[];
-    document.querySelectorAll('#sb-root .sb-item').forEach((el,i)=>boards.push({id:+el.dataset.bid,folder_id:null,position:i}));
-    document.querySelectorAll('#sb-folders .sb-folder').forEach(fel=>{ const fid=+fel.dataset.fid;
-      fel.querySelectorAll('.sb-folder-boards .sb-item').forEach((el,i)=>boards.push({id:+el.dataset.bid,folder_id:fid,position:i})); });
+    const rootEl=document.getElementById('sb-root');
+    if(rootEl) direct(rootEl,'sb-item').forEach((el,i)=>boards.push({id:+el.dataset.bid,folder_id:null,position:i}));
+    document.querySelectorAll('#sb-folders .sb-folder-boards[data-folder]').forEach(c=>{ const fid=+c.dataset.folder;
+      direct(c,'sb-item').forEach((el,i)=>boards.push({id:+el.dataset.bid,folder_id:fid,position:i})); });
     api('/api/environments/'+env.id+'/reorder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),folders,boards})})
       .then(()=>loadBoards()).catch(()=>{ toast('שגיאה בשמירת הסדר'); loadBoards(); }); },
 };
@@ -5304,10 +5441,12 @@ function boardRowMenu(e,id){
   const items=[];
   items.push(`<button class="rm-item" onclick="openBoard(${id})"><i class="fa-solid fa-arrow-up-right-from-square"></i> פתח לוח</button>`);
   if(canManageEnv){
-    const folders=(st.folders||[]).filter(f=>f.environment_id===b.environment_id);
+    // every folder of the environment at any depth, in tree order and indented,
+    // since a board may live in a subfolder as well as at the top
+    const tree=Folders.tree(b.environment_id), folders=tree.list;
     items.push(`<div class="rm-sub-label">העבר לתיקייה</div>`);
     if((b.folder_id||null)!==null) items.push(`<button class="rm-item" onclick="closeCellPops();Folders.moveBoard(${id},null)"><i class="fa-solid fa-inbox"></i> ללא תיקייה</button>`);
-    folders.forEach(f=>{ if(f.id!==b.folder_id) items.push(`<button class="rm-item" onclick="closeCellPops();Folders.moveBoard(${id},${f.id})"><i class="fa-solid fa-folder"></i> ${esc(f.name)}</button>`); });
+    Folders.ordered(tree).forEach(({f,d})=>{ if(f.id!==b.folder_id) items.push(Folders.optionHTML(tree,f,d,`closeCellPops();Folders.moveBoard(${id},${f.id})`)); });
     if(!folders.length) items.push(`<div class="rm-note">אין תיקיות — צור תיקייה חדשה</div>`);
   }
   if(canDelete) items.push(`<button class="rm-item danger" onclick="closeCellPops();deleteBoardById(${id})"><i class="fa-solid fa-trash"></i> מחק לוח</button>`);

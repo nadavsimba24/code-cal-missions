@@ -178,10 +178,15 @@ class Environment(Base):
 
 class Folder(Base):
     """A folder groups boards within an environment. Managed by the environment's
-    manager (or a system admin). Deleting a folder detaches its boards, never deletes them."""
+    manager (or a system admin). Folders nest: a folder may sit inside another
+    folder of the same environment. Deleting a folder hands its boards and its
+    subfolders up to its own parent, never deletes them."""
     __tablename__ = "folders"
     id = Column(Integer, primary_key=True)
     environment_id = Column(Integer, ForeignKey("environments.id"), nullable=False)
+    # NULL is the top level of the environment. The depth cap and the no-cycle
+    # rule are enforced by the routes (MAX_FOLDER_DEPTH in main.py), not here.
+    parent_id = Column(Integer, ForeignKey("folders.id"), nullable=True)
     name = Column(String(200), nullable=False)
     position = Column(Integer, default=0)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

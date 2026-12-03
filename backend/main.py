@@ -441,6 +441,11 @@ def _migrate():
             conn.execute(text("ALTER TABLE boards ADD COLUMN folder_id INTEGER"))
         if "position" not in bcols:
             conn.execute(text("ALTER TABLE boards ADD COLUMN position INTEGER DEFAULT 0"))
+        # folders: nesting. NULL parent_id is the top level, which is exactly
+        # what every folder made before nesting existed already is.
+        fcols = {r[1] for r in conn.execute(text("PRAGMA table_info(folders)"))}
+        if fcols and "parent_id" not in fcols:
+            conn.execute(text("ALTER TABLE folders ADD COLUMN parent_id INTEGER"))
         # saved views: lock, pin, and a recycle bin of their own
         vcols = {r[1] for r in conn.execute(text("PRAGMA table_info(saved_views)"))}
         if vcols:                      # absent on a database being created fresh
@@ -792,6 +797,7 @@ else:
         "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS task_id INTEGER",
         "ALTER TABLE boards ADD COLUMN IF NOT EXISTS environment_id INTEGER",
         "ALTER TABLE boards ADD COLUMN IF NOT EXISTS folder_id INTEGER",
+        "ALTER TABLE folders ADD COLUMN IF NOT EXISTS parent_id INTEGER",
         "ALTER TABLE boards ADD COLUMN IF NOT EXISTS position INTEGER DEFAULT 0",
         "ALTER TABLE boards ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP",
         "ALTER TABLE boards ADD COLUMN IF NOT EXISTS deleted_by INTEGER",
@@ -17632,8 +17638,15 @@ def delete_environment(env_id: int, actor_id: int = Depends(current_user_id)):
             raise HTTPException(400, "לא ניתן למחוק את סביבת ברירת המחדל")
         # move boards to the primary workspace (don't delete them) so nothing disappears
         primary = db.query(Environment).filter(Environment.is_primary == True).first()
+        # The boards leave their folders too, and the folders go with the
+        # environment. They used to stay behind: SQLite hands a freed id to the
+        # next environment created, so a new environment inherited the dead
+        # one's folders, names and all, and its managers saw them — while the
+        # moved boards still pointed at folders of an environment that was gone.
         db.query(Board).filter(Board.environment_id == env_id).update(
-            {Board.environment_id: primary.id if primary else None})
+            {Board.environment_id: primary.id if primary else None,
+             Board.folder_id: None})
+        db.query(Folder).filter(Folder.environment_id == env_id).delete()
         db.query(EnvironmentMember).filter(EnvironmentMember.environment_id == env_id).delete()
         db.delete(e); db.commit()
         return {"status": "deleted"}
@@ -17761,8 +17774,67 @@ def environment_remove_member(env_id: int, uid: int, actor_id: int = Depends(cur
         return {"status": "removed"}
 
 # ── Folders (group boards inside an environment) — env managers + sysadmins ──
+# How deep folders may nest, counting a top-level folder as depth 1. Three is
+# what monday allows, and it is also where a sidebar tree stops being a way of
+# finding a board: past it the names are indented off the panel and the reader
+# is clicking open chevrons instead of reading. Enforced on create and on move.
+MAX_FOLDER_DEPTH = 3
+
+def _folder_depth(db, folder_id):
+    """Depth of a folder, top level = 1. Walks parent links; the `seen` guard
+    keeps a cycle that somehow reached the table from looping forever."""
+    depth, seen, fid = 0, set(), folder_id
+    while fid is not None and fid not in seen:
+        seen.add(fid)
+        depth += 1
+        fid = db.query(Folder.parent_id).filter(Folder.id == fid).scalar()
+    return depth
+
+def _folder_subtree(db, folder_id):
+    """{folder_id: depth below folder_id} for the folder and every descendant,
+    the folder itself at 0. Used to refuse a move into one's own subtree and to
+    measure how deep the moved subtree reaches."""
+    out, frontier = {folder_id: 0}, [folder_id]
+    while frontier:
+        kids = db.query(Folder.id, Folder.parent_id).filter(Folder.parent_id.in_(frontier)).all()
+        frontier = []
+        for kid, par in kids:
+            if kid not in out:
+                out[kid] = out[par] + 1
+                frontier.append(kid)
+    return out
+
+def _folder_parent_id_arg(raw):
+    """parent_id from a request body as an int (or None). A string or a bool
+    would compare unequal to the integer ids the cycle check walks, so it is
+    refused here as a bad argument instead of slipping past that check."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise HTTPException(400, "parent_id לא תקין")
+    return raw
+
+def _folder_parent_or_raise(db, parent_id, env_id):
+    """The parent a folder is being put under, checked: it exists (404) and it
+    is in the same environment (400) — a folder in another environment would
+    drag the child into a tree whose managers may be other people."""
+    parent = db.query(Folder).filter(Folder.id == parent_id).first()
+    if not parent:
+        raise HTTPException(404, "תיקיית האב לא נמצאה")
+    if parent.environment_id != env_id:
+        raise HTTPException(400, "תיקיית האב שייכת לסביבה אחרת")
+    return parent
+
+def _next_folder_position(db, env_id, parent_id):
+    # Positions are ordered among siblings — same environment AND same parent —
+    # so a new or moved folder lands last where it now lives.
+    maxpos = db.query(func.max(Folder.position)).filter(
+        Folder.environment_id == env_id, Folder.parent_id == parent_id).scalar()
+    return (maxpos + 1) if maxpos is not None else 0
+
 def _folder_out(db, f, user_id):
     return {"id": f.id, "environment_id": f.environment_id, "name": f.name,
+            "parent_id": f.parent_id,
             "position": f.position or 0,
             "can_manage": _can_manage_env(db, f.environment_id, user_id)}
 
@@ -17781,9 +17853,20 @@ def list_folders(user_id: int = Depends(current_user_id)):
             # the same rule the board list uses. The environment's managers are
             # the exception: arranging boards into folders is their job, and an
             # empty folder they just made has to be there to drop a board into.
+            # Folders nest, so "holds a board they can see" is about the whole
+            # subtree: the ancestors of such a folder are shown too, or the
+            # folder with the board would hang under a parent the sidebar never
+            # draws. Only ancestors — a sibling subfolder with nothing visible
+            # in it stays hidden, by the same reasoning as above.
             visible = _visible_board_ids(db, user_id)
             holding = {fid for (fid,) in db.query(Board.folder_id).filter(
                 Board.id.in_(visible), Board.folder_id != None).distinct()} if visible else set()
+            parent_of = {f.id: f.parent_id for f in folders}
+            for fid in list(holding):
+                p = parent_of.get(fid)
+                while p is not None and p not in holding:
+                    holding.add(p)
+                    p = parent_of.get(p)
             folders = [f for f in folders
                        if f.id in holding or _can_manage_env(db, f.environment_id, user_id)]
         return {"folders": [_folder_out(db, f, user_id) for f in folders]}
@@ -17798,8 +17881,13 @@ def create_folder(data: dict, actor_id: int = Depends(current_user_id)):
         if not db.query(Environment).filter(Environment.id == env_id).first():
             raise HTTPException(404, "סביבה לא נמצאה")
         name = (data.get("name") or "").strip() or "תיקייה חדשה"
-        maxpos = db.query(func.max(Folder.position)).filter(Folder.environment_id == env_id).scalar()
-        f = Folder(environment_id=env_id, name=name, position=(maxpos + 1) if maxpos is not None else 0)
+        parent_id = _folder_parent_id_arg(data.get("parent_id"))
+        if parent_id is not None:
+            _folder_parent_or_raise(db, parent_id, env_id)
+            if _folder_depth(db, parent_id) + 1 > MAX_FOLDER_DEPTH:
+                raise HTTPException(400, f"לא ניתן ליצור תיקייה ביותר מ־{MAX_FOLDER_DEPTH} רמות")
+        f = Folder(environment_id=env_id, name=name, parent_id=parent_id,
+                   position=_next_folder_position(db, env_id, parent_id))
         db.add(f); db.commit(); db.refresh(f)
         return _folder_out(db, f, actor)
 
@@ -17813,19 +17901,58 @@ def update_folder(folder_id: int, data: dict, actor_id: int = Depends(current_us
             raise HTTPException(403, "רק מנהל מערכת או מנהל הסביבה")
         if (data.get("name") or "").strip():
             f.name = data["name"].strip()
+        # Only a body that names parent_id moves the folder — a rename sends
+        # just the name, and must not throw the folder back to the top level.
+        # An explicit null is the move to the top level.
+        if "parent_id" in data and _folder_parent_id_arg(data["parent_id"]) != f.parent_id:
+            new_parent = data["parent_id"]
+            if new_parent is not None:
+                _folder_parent_or_raise(db, new_parent, f.environment_id)
+                subtree = _folder_subtree(db, f.id)
+                if new_parent in subtree:
+                    raise HTTPException(400, "לא ניתן להעביר תיקייה לתוך עצמה או לתוך תת־תיקייה שלה")
+                # the deepest folder of the moved subtree ends up at the new
+                # parent's depth + 1 + however far below this folder it sat
+                if _folder_depth(db, new_parent) + 1 + max(subtree.values()) > MAX_FOLDER_DEPTH:
+                    raise HTTPException(400, f"לא ניתן לקנן תיקיות ביותר מ־{MAX_FOLDER_DEPTH} רמות")
+            # The position is counted before the folder joins its new siblings:
+            # assigning parent_id first lets the query's autoflush count the
+            # folder among them, and its old position (50 at the top level,
+            # say) then wins the max and it lands at 51 instead of last.
+            pos = _next_folder_position(db, f.environment_id, new_parent)
+            f.parent_id = new_parent
+            f.position = pos
         db.commit()
         return _folder_out(db, f, actor_id)
 
 @app.delete("/api/folders/{folder_id}")
 def delete_folder(folder_id: int, actor_id: int = Depends(current_user_id)):
-    """Delete a folder. Its boards are detached to the environment root — never deleted."""
+    """Delete a folder. Its boards and its direct subfolders move up to the
+    deleted folder's own parent (the environment root for a top-level folder) —
+    never deleted. Moving up one level cannot break MAX_FOLDER_DEPTH."""
     with Session(engine) as db:
         f = db.query(Folder).filter(Folder.id == folder_id).first()
         if not f:
             raise HTTPException(404, "תיקייה לא נמצאה")
         if not _can_manage_env(db, f.environment_id, actor_id):
             raise HTTPException(403, "רק מנהל מערכת או מנהל הסביבה")
-        db.query(Board).filter(Board.folder_id == folder_id).update({Board.folder_id: None})
+        db.query(Board).filter(Board.folder_id == folder_id).update({Board.folder_id: f.parent_id})
+        # The subfolders take the deleted folder's place among its siblings, in
+        # their own order. Moving them up with their old positions (0, 1, …)
+        # mixed them in with the siblings they joined, and the order the reader
+        # had came down to id tiebreaks — folders jumped around the sidebar.
+        orphans = (db.query(Folder).filter(Folder.parent_id == folder_id)
+                   .order_by(Folder.position, Folder.id).all())
+        siblings = (db.query(Folder).filter(Folder.environment_id == f.environment_id,
+                                            Folder.parent_id == f.parent_id,
+                                            Folder.id != folder_id)
+                    .order_by(Folder.position, Folder.id).all())
+        before = [s for s in siblings if ((s.position or 0), s.id) < ((f.position or 0), f.id)]
+        after = siblings[len(before):]
+        for i, s in enumerate(before + orphans + after):
+            s.position = i
+        for o in orphans:
+            o.parent_id = f.parent_id
         db.delete(f); db.commit()
         return {"status": "deleted", "id": folder_id}
 
@@ -17841,6 +17968,8 @@ def reorder_environment(env_id: int, data: dict, actor_id: int = Depends(current
         for row in (data.get("folders") or []):
             f = db.query(Folder).filter(Folder.id == row.get("id"),
                                         Folder.environment_id == env_id).first()
+            # position only: a drag that re-parents a folder goes through
+            # PATCH /api/folders, where the cycle and depth checks live
             if f:
                 f.position = int(row.get("position", 0))
         for row in (data.get("boards") or []):
