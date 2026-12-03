@@ -36449,6 +36449,298 @@ def reorder_groups_api(data: dict, actor_id: int = Depends(current_user_id)):
         bus.publish("board.changed", board_id=_bid, actor_id=actor_id)
         return {"status": "reordered", "order": order}
 
+
+# ── Duplicating a group (the group header's "⋯" → "שכפול קבוצה") ──
+#
+# A request_id the browser mints once per click, remembered for ten minutes
+# per (actor, group). A double click, or a retry after a dropped connection,
+# would otherwise put a second copy of a whole shelf on the board — hundreds
+# of rows that somebody then has to find and delete by hand. In-process and
+# not in the database: the promise is "the same click does not copy twice",
+# which only has to hold while the person is still looking at the toast, and
+# a table for it would be one more thing every deploy migrates and nobody
+# reads. A second request that arrives while the first is still copying waits
+# on the first one's Event and answers with its result, rather than racing it.
+GROUP_DUPLICATE_SUFFIX = " – עותק"
+GROUP_DUPLICATE_REPLAY_SECONDS = 600
+_GROUP_DUP_LOCK = threading.Lock()
+_GROUP_DUP_RUNS = {}        # (actor, group, request_id) → {"at", "done", "result"}
+
+
+def _group_dup_claim(key):
+    """(entry, mine): the run for this key, and whether this caller must do it.
+
+    Finished entries older than the replay window are dropped here, on the way
+    in, so the dict cannot grow past ten minutes' worth of clicks. A run still
+    in progress is never dropped, however long it takes — dropping it would let
+    a waiting duplicate start a second copy, which is the thing this prevents.
+    """
+    now = time.monotonic()
+    with _GROUP_DUP_LOCK:
+        for k in [k for k, e in _GROUP_DUP_RUNS.items()
+                  if e["done"].is_set() and now - e["at"] > GROUP_DUPLICATE_REPLAY_SECONDS]:
+            _GROUP_DUP_RUNS.pop(k, None)
+        e = _GROUP_DUP_RUNS.get(key)
+        if e is not None:
+            return e, False
+        e = {"at": now, "done": threading.Event(), "result": None}
+        _GROUP_DUP_RUNS[key] = e
+        return e, True
+
+
+def _group_copy_name(db, board_id, name):
+    """"{name} – עותק", or "– עותק 2", 3… when the board already has one.
+
+    Only live groups are asked: a copy name held by a group in the recycle bin
+    is not on the board, and the person reading the board would see "עותק 2"
+    beside nothing called "עותק". Cut from the END of the original name, so
+    the suffix — the part that says this is the copy — always survives the
+    column's 200 characters.
+    """
+    taken = {n for (n,) in db.query(Group.name).filter(Group.board_id == board_id).all()}
+    base = name or ""
+    n = 1
+    while True:
+        suffix = GROUP_DUPLICATE_SUFFIX if n == 1 else f"{GROUP_DUPLICATE_SUFFIX} {n}"
+        cand = base[:200 - len(suffix)] + suffix
+        if cand not in taken:
+            return cand
+        n += 1
+
+
+def _engine_comment(c, engine_uid):
+    """Was this update written by the automation engine rather than a person?
+
+    post_update signs with the engine's own account (_automation_identity —
+    the inactive automation@system.local user), so its user_id says so. The
+    one other way an engine update can look is unsigned: when that account
+    could not be read, the action writes user_id=None. A person's update always
+    has a user, and an imported one — the other kind with no user — always
+    carries `origin` naming its real author, so "no user and no origin" is
+    left meaning the engine and nothing else.
+    """
+    if engine_uid is not None and c.user_id == engine_uid:
+        return True
+    return c.user_id is None and not c.origin
+
+
+def _duplicate_group_rows(db, g, actor_id, with_updates):
+    """Copy a group, its items, their sub-items and — when asked — their
+    updates, inside the caller's transaction. Returns the route's answer.
+
+    Every row goes through _duplicate_task_row, the same helper the item
+    menu's "שכפול" and the duplicate_item automation use, so a copied shelf
+    carries exactly what a copied item does and leaves behind the same things
+    for the same reasons: logged hours, files, links, mirror and formula cells.
+    The titles are NOT suffixed "(עותק)" — the group's name already says this
+    is the copy, and two hundred rows each saying it again is noise.
+
+    Nothing here raises an automation event or a notification. A rule such as
+    "when an item is created, assign …" was written about an item somebody
+    made, not about a shelf being copied: firing it once per row would send
+    two hundred assignments and two hundred e-mails for one click. Mentions
+    inside a copied update are kept as text and as the list, but nobody is
+    told again about a conversation they were already told about.
+
+    Loaded level by level with one query per level (and per chunk of ids), not
+    one per item: a group here can hold thousands of items.
+    """
+    bid = g.board_id
+    new = Group(board_id=bid, name=_group_copy_name(db, bid, g.name),
+                color=g.color, task_status=g.task_status, position=0)
+    db.add(new)
+    db.flush()
+    # Directly after the original, and the whole board renumbered 0..n-1 the
+    # way the reorder route writes it. The bin's groups are renumbered too, in
+    # the place they held: restore_group puts a group back at its own number,
+    # and renumbering only the live ones would hand that number to a live
+    # group — the restored shelf would then tie with it and land wherever the
+    # id order put it, not where it stood.
+    shelves = (db.query(Group).execution_options(include_deleted=True)
+                 .filter(Group.board_id == bid, Group.id != new.id)
+                 .order_by(Group.position, Group.id).all())
+    at = next((i for i, s in enumerate(shelves) if s.id == g.id), len(shelves) - 1) + 1
+    for i, s in enumerate(shelves[:at] + [new] + shelves[at:]):
+        s.position = i
+
+    def _chunks(ids, size=500):
+        # under SQLite's bound-variable ceiling on old builds, and it keeps
+        # one IN list from turning into a plan Postgres refuses to cache
+        ids = list(ids)
+        for i in range(0, len(ids), size):
+            yield ids[i:i + size]
+
+    copied = {}                      # old task id → new task id
+    tops = (db.query(Task).options(selectinload(Task.assignees))
+              .filter(Task.group_id == g.id, Task.board_id == bid,
+                      Task.parent_id == None, Task.is_archived == False)  # noqa: E711,E712
+              .order_by(Task.position, Task.id).all())
+    for i, t in enumerate(tops):
+        made = _duplicate_task_row(db, t, actor_id, group_id=new.id, title=t.title,
+                                   position=i)
+        # the overrides travel, for the reason duplicate_task gives: a copy
+        # must not open an item to the people it was closed to
+        made.permissions = dict(t.permissions or {})
+        _audit(db, made.id, "create", field="item", old=None, new=made.title,
+               user_id=actor_id)
+        copied[t.id] = made.id
+    n_items, n_subs = len(tops), 0
+    # Sub-items by PARENT, not by group_id — delete_group gives the reason: a
+    # sub-item's group_id is stamped at creation and does not follow its
+    # parent, so it would both miss and over-catch. Archived sub-items stay
+    # behind for the same reason archived items do: _duplicate_task_row does
+    # not carry is_archived, so a copy would bring a row back to the board
+    # that somebody had put away. Each list keeps its order, renumbered 0..n-1
+    # under the new parent the way /subitems/reorder writes it.
+    frontier = [t.id for t in tops]
+    while frontier:
+        subs = []
+        for part in _chunks(frontier):
+            subs.extend(db.query(Task).options(selectinload(Task.assignees))
+                          .filter(Task.parent_id.in_(part),
+                                  Task.is_archived == False)       # noqa: E712
+                          .all())
+        subs = [s for s in subs if s.id not in copied]   # a cycle would never end
+        subs.sort(key=lambda s: (s.parent_id, s.position or 0, s.id))
+        slot = {}
+        for s in subs:
+            i = slot.get(s.parent_id, 0)
+            slot[s.parent_id] = i + 1
+            made = _duplicate_task_row(db, s, actor_id, group_id=new.id, title=s.title,
+                                       position=i, parent_id=copied[s.parent_id])
+            made.permissions = dict(s.permissions or {})
+            _audit(db, made.id, "create", field="subitem", old=None, new=made.title,
+                   user_id=actor_id)
+            copied[s.id] = made.id
+        n_subs += len(subs)
+        frontier = [s.id for s in subs]
+
+    n_updates = 0
+    if with_updates and copied:
+        # Only Comment rows: the activity log is AuditLog, a different table,
+        # and is never copied — the copy's history starts with its creation.
+        # The engine's own updates stay behind (_engine_comment): "הסטטוס
+        # שונה ל…" was true of the original when a rule wrote it, and on the
+        # copy it is a statement about something that never happened to it.
+        engine_uid = _automation_identity(db)
+        rows = []
+        for part in _chunks(copied):
+            rows.extend(db.query(Comment).filter(Comment.task_id.in_(part)).all())
+        rows.sort(key=lambda c: c.id)
+        rows = [c for c in rows if not _engine_comment(c, engine_uid)]
+        # Thread by thread, one level per flush, so a reply can point at its
+        # parent's NEW id. A reply whose parent did not travel — an engine
+        # update somebody answered, or a parent on another item — stays
+        # behind with it: a reply to nothing reads as a non sequitur.
+        remap = {}
+        level = [c for c in rows if c.parent_id is None]
+        pending = [c for c in rows if c.parent_id is not None]
+        while level:
+            fresh = []
+            for c in level:
+                nc = Comment(task_id=copied[c.task_id],
+                             user_id=c.user_id,
+                             parent_id=remap.get(c.parent_id) if c.parent_id else None,
+                             content=c.content,
+                             attachments=list(c.attachments or []),
+                             mentions=list(c.mentions or []),
+                             likes=[], seen_by=[],
+                             origin=(dict(c.origin) if isinstance(c.origin, dict)
+                                     else c.origin),
+                             created_at=c.created_at)
+                db.add(nc)
+                fresh.append((c.id, nc))
+            db.flush()
+            for old_id, nc in fresh:
+                remap[old_id] = nc.id
+            n_updates += len(fresh)
+            level = [c for c in pending if c.parent_id in remap]
+            pending = [c for c in pending if c.parent_id not in remap]
+
+    # One line in the board log, the line create_group_api writes: to the
+    # board, a shelf was added.
+    _log_board(db, bid, "create", field="group", new=new.name, actor=actor_id)
+    db.flush()
+    return {"group": _group_dict(new), "items": n_items, "subitems": n_subs,
+            "updates": n_updates}
+
+
+@app.post("/api/groups/{group_id}/duplicate")
+def duplicate_group_api(group_id: int, data: dict = None,
+                        actor_id: int = Depends(current_user_id)):
+    """"שכפול קבוצה": a copy of the group directly below it, with its items and
+    sub-items, and their updates only when with_updates is true.
+
+    Gated like creating a group (create_group_api), since a copy is a new
+    shelf: board admin. A group in the recycle bin is not found — the global
+    soft-delete criteria hide it from the lookup — and neither is one whose
+    board is in the bin.
+
+    One transaction: a copy that failed on item 900 of 1,200 would leave a
+    shelf that looks finished and is not, with nothing to say which rows are
+    missing. Any exception rolls back the group with everything in it.
+    """
+    data = data or {}
+    with Session(engine) as db:
+        g = db.query(Group).filter(Group.id == group_id).first()
+        if not g:
+            raise HTTPException(404, "group not found")
+        b = db.query(Board).filter(Board.id == g.board_id).first()
+        if not b or b.deleted_at:
+            raise HTTPException(404, "board not found")
+        _require_board_edit(db, g.board_id, actor_id, need="admin",
+                            msg="רק מנהל הלוח יכול לשכפל קבוצות")
+    with_updates = data.get("with_updates", False)
+    if not isinstance(with_updates, bool):
+        raise HTTPException(400, "with_updates must be true or false")
+    request_id = data.get("request_id")
+    if request_id is not None and (not isinstance(request_id, str)
+                                   or len(request_id) > 100):
+        raise HTTPException(400, "request_id must be a string of up to 100 characters")
+
+    entry = None
+    if request_id:
+        key = (actor_id, group_id, request_id)
+        while True:
+            entry, mine = _group_dup_claim(key)
+            if mine:
+                break
+            if not entry["done"].wait(timeout=GROUP_DUPLICATE_REPLAY_SECONDS):
+                raise HTTPException(409, "השכפול עדיין מתבצע")
+            if entry["result"] is not None:
+                return entry["result"]
+            # the first attempt failed and gave its claim back — this one is
+            # now the copy, and tries for itself
+
+    try:
+        with Session(engine) as db:
+            try:
+                # read again inside the session that writes: the group may have
+                # gone to the bin while this request waited its turn
+                g = db.query(Group).filter(Group.id == group_id).first()
+                if not g:
+                    raise HTTPException(404, "group not found")
+                result = _duplicate_group_rows(db, g, actor_id, with_updates)
+                _bid = g.board_id
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
+    except Exception:
+        if entry is not None:
+            with _GROUP_DUP_LOCK:
+                _GROUP_DUP_RUNS.pop((actor_id, group_id, request_id), None)
+            entry["done"].set()
+        raise
+    # Recorded before the announcement, not after: the copy is committed, and
+    # a hiccup in the bus must not release the claim and let a retry copy the
+    # shelf a second time.
+    if entry is not None:
+        entry["result"], entry["at"] = result, time.monotonic()
+        entry["done"].set()
+    bus.publish("board.changed", board_id=_bid, actor_id=actor_id)
+    return result
+
 @app.delete("/api/groups/{group_id}")
 def delete_group_api(group_id: int, actor_id: int = Depends(current_user_id)):
     """Put a group in the board's recycle bin, with every item in it.

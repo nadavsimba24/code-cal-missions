@@ -53,8 +53,16 @@ ck('"board admin" means what the server said the role is',
 /* the line between structure and content: editing a group that exists, and
    working the items in it, are not gated here — only bringing a new one into
    being. Renaming and deleting stay where they were, on purpose and on record. */
+/* The ⋯ opens a menu now (groupMenu) rather than the edit modal directly —
+   duplicating a group lives in it too. What this check protects is unchanged:
+   «עריכת קבוצה» is reached from that menu, and it is not behind the admin gate
+   the duplicate entry sits behind. */
+const gmenu = grab('groupMenu');
 ck('editing an existing group is still offered to whoever can open the menu',
-   /<button class="g-menu-btn" title="עריכת קבוצה" onclick="editGroup\(/.test(src));
+   /<button class="g-menu-btn"[^>]*onclick="groupMenu\(/.test(src)
+   && /onclick="[^"]*editGroup\([^"]*"[^>]*>[^<]*<i[^>]*><\/i> עריכת קבוצה/.test(gmenu)
+   && !/isBoardAdmin\(\)[^`]*`[^`]*editGroup\(/.test(gmenu),
+   gmenu.slice(0,200));
 ck('and adding an item is not gated on being an admin',
    !/isBoardAdmin\(\)[\s\S]{0,40}openNewItem/.test(src));
 
