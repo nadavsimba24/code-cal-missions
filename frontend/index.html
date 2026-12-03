@@ -493,6 +493,13 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
    toolbar above it belonged to whatever board was open before, and read as if
    the dashboard were that board's. Its own header is inside #view. */
 body.dash-standalone #boardhead,body.dash-standalone #toolbar{display:none}
+/* A dashboard TAB keeps the board around it, but not the controls that narrow
+   the table: the dashboard filters with its own "מסננים", and the board's
+   search and "סינון" beside it changed nothing on screen. "פריט חדש" stays —
+   it still adds to the board the dashboard reads. The separator goes with
+   them, or it would stand at the end of the strip next to nothing. */
+body.dash-on-board #toolbar .tb-search,body.dash-on-board #ctl-arrange,
+body.dash-on-board #tb-clear,body.dash-on-board #toolbar .tb-sep{display:none}
 #boardhead .bh-top{display:flex;align-items:center;gap:10px;margin-bottom:3px;min-height:30px}
 #boardhead h1{font-size:17px;font-weight:800;display:flex;align-items:center;gap:8px;min-width:0}
 #boardhead .bh-desc{color:var(--text-muted);font-size:13px;font-weight:400}
@@ -8858,6 +8865,15 @@ function renderView(){
      in the same place as a form: none of the table machinery below has
      anything to say about it, and the scroll bookkeeping exists to stop a
      re-rendered GRID from flickering. */
+  /* …and the board's own search and "סינון" step aside while it is up. They
+     narrow the TABLE — the dashboard never reads st.filters — so on a
+     dashboard tab the strip offered a filter that did nothing, one line above
+     the dashboard's own "מסננים" that does. Two filter buttons, one of them
+     dead, is what was reported. Settled on every render, because every way
+     on to or off the tab ends in one; through classList's own guard since a
+     couple of harnesses run renderView with a stub body. */
+  try{ document.body.classList.toggle('dash-on-board',
+         typeof Dash!=='undefined' && Dash.onBoard()); }catch(_){}
   if(typeof Dash!=='undefined' && Dash.onBoard()){
     Dash.paint(el);
     return;
