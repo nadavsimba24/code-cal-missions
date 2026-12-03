@@ -10929,6 +10929,13 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         for sub in subs_all:
             if _asked(sub):
                 kids_hit.setdefault(sub.parent_id, []).append(sub)
+        # How many sub-items each parent has that this reader may see — the
+        # "מתוך" of the "2/7" the browser prints beside a narrowed parent. Off
+        # subs_all, which is already held to the reader's permissions, so the
+        # number never counts a sub-item they cannot open.
+        sub_total = {}
+        for sub in subs_all:
+            sub_total[sub.parent_id] = sub_total.get(sub.parent_id, 0) + 1
         # a parent appears if it answered, or if one of its children did
         hits = [t for t in rows if t.id in own or t.id in kids_hit]
         # present only to say where the children are — see the rules above
@@ -11132,6 +11139,26 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         # everything behind it while it tries. Only the page is serialised —
         # the rows that did not make it onto it cost a comparison each and
         # nothing more.
+        def _kids_shown(parents):
+            """parent id → the sub-items drawn under it, for these parents.
+
+            The children that matched (kids_hit) — except for a parent the
+            SEARCH found by its own words, which shows the children that
+            answer everything else; see the comment where the page uses it."""
+            shown = dict(kids_hit)
+            if q:
+                subs_of = {}
+                for sub in subs_all:
+                    subs_of.setdefault(sub.parent_id, []).append(sub)
+                for t in parents:
+                    if t.id in own and not kids_hit.get(t.id) and subs_of.get(t.id):
+                        kept = [sub for sub in subs_of[t.id] if _asked(sub, search=False)]
+                        if want_sort in _SORTS:
+                            kept.sort(key=lambda x: (_SORTS[want_sort](x), x.position or 0, x.id))
+                        if kept:
+                            shown[t.id] = kept
+            return shown
+
         if isinstance(only, list):
             # the ids asked about that survive, and nothing else: a caller
             # asking about one row must not be handed a page of others
@@ -11142,6 +11169,17 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         if data.get("ids_only"):
             out["item_ids"] = [t.id for t in hits[:FILTER_CLIENT_MAX]]
             out["truncated"] = matched > FILTER_CLIENT_MAX
+            # …and, per parent in the answer that HAS sub-items, which of them
+            # it shows. The browser holds every sub-item of a small board and
+            # used to draw all of them under a parent the cut had narrowed, so
+            # a view filtered by אחראי showed the parent with its seven
+            # children where the large board showed the two that were the
+            # person's (reported 2026-12-03, with monday's "2/7" beside it).
+            # An empty list is an answer too: the parent matched, none of its
+            # children did. Keyed by the id as a string, as JSON keys are.
+            shown = _kids_shown(hits[:FILTER_CLIENT_MAX])
+            out["sub_ids"] = {str(t.id): [x.id for x in shown.get(t.id, [])]
+                              for t in hits[:FILTER_CLIENT_MAX] if sub_total.get(t.id)}
             return out
 
         try:
@@ -11254,18 +11292,7 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         # conditions and the toolbar still apply to a sub-item, the words
         # typed in the search box do not. Only for the page being sent; the
         # counts above stay counts of what matched.
-        kids_shown = dict(kids_hit)
-        if q:
-            subs_of = {}
-            for sub in subs_all:
-                subs_of.setdefault(sub.parent_id, []).append(sub)
-            for t in page:
-                if t.id in own and not kids_hit.get(t.id) and subs_of.get(t.id):
-                    kept = [sub for sub in subs_of[t.id] if _asked(sub, search=False)]
-                    if want_sort in _SORTS:
-                        kept.sort(key=lambda x: (_SORTS[want_sort](x), x.position or 0, x.id))
-                    if kept:
-                        kids_shown[t.id] = kept
+        kids_shown = _kids_shown(page)
         db.info["_kids_by"] = {t.id: kids_shown.get(t.id, []) for t in page}
         _subs = [s for t in page for s in kids_shown.get(t.id, [])]
         # Warmed from empty. _prefetch_links APPENDS each two-way link to the
@@ -11279,13 +11306,17 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         cols = (b.settings or {}).get("columns", [])
         shell_set = {t.id for t in shells}
 
+        # sub_total beside each row: its `subtasks` are only the ones shown, and
+        # the browser prints "shown/total" when the two differ (see itemRow)
         def _row_json(t):
             if t.id in shell_set:
-                return _context_shell(t, kids_hit.get(t.id, []), db,
-                                      user_id=user_id, board_role=my_role, columns=cols)
+                return dict(_context_shell(t, kids_hit.get(t.id, []), db,
+                                           user_id=user_id, board_role=my_role, columns=cols),
+                            sub_total=sub_total.get(t.id, 0))
             return dict(_serialize_task(t, db, user_id=user_id, board_role=my_role,
                                         columns=cols),
-                        context_only=(t.id in context_only), restricted=False)
+                        context_only=(t.id in context_only), restricted=False,
+                        sub_total=sub_total.get(t.id, 0))
 
         out["items"] = [_row_json(t) for t in page]
         # The same override map the board payload carries, for the rows on THIS
