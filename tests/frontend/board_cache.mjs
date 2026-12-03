@@ -32,7 +32,7 @@ const ck = (n, c, x = '') => { c ? (pass++, console.log('  OK   ' + n))
 
 const api = new Function(
   line(/const BOARD_CACHE_MAX=\d+;/) + '\nconst _boardCache=new Map();\n'
-  + grab('cacheBoard') + grab('dropCachedBoard') + grab('boardStamp')
+  + grab('cacheBoard') + grab('dropCachedBoard') + grab('boardStamp') + grab('borrowedStamp')
   + '\nreturn {cacheBoard, dropCachedBoard, boardStamp, cache:_boardCache, MAX:BOARD_CACHE_MAX};')();
 
 // ── what it remembers ──
@@ -102,6 +102,28 @@ for (const [what, mutate] of checks) {
   ck('it notices that ' + what, stamp(x) !== stamp(base),
      'the board would stay on screen out of date');
 }
+
+/* A mirror and a two-way link show cells this board does not own: they move
+   when the item on the OTHER board is edited, and nothing here moves with
+   them. The stamp ignored them, so coming back to the board kept the
+   remembered copy, and the mirror showed its old value until F5. */
+const borrowed = () => { const x = clone();
+  x.columns.push({id: 'm', type: 'mirror', mirror_of: {connect: 'k', field: 'status'}},
+                 {id: 'k', type: 'connect', connect: {board_ids: [7], two_way: true}});
+  x.tasks[0].custom_fields = {m: [{id: 70, text: 'בעבודה'}], k: [70]};
+  x.tasks[1].subtasks[0].custom_fields = {m: [{id: 71, text: 'תקוע'}]};
+  return x; };
+ck('borrowed cells that did not change leave the stamp alone',
+   stamp(borrowed()) === stamp(borrowed()));
+for (const [what, mutate] of [
+  ['a MIRROR now reads another value',        x => { x.tasks[0].custom_fields.m[0].text = 'הושלם'; }],
+  ['a sub-item\'s mirror now reads another value', x => { x.tasks[1].subtasks[0].custom_fields.m = []; }],
+  ['a two-way link was made from the other side', x => { x.tasks[1].custom_fields = {k: [72]}; }],
+]) { const x = borrowed(); mutate(x);
+  ck('it notices that ' + what, stamp(x) !== stamp(borrowed()),
+     'the mirror would show the old value until F5'); }
+ck('a column it does not borrow is not hashed — an ordinary cell is updated_at\'s job',
+   (() => { const x = borrowed(); x.tasks[0].custom_fields.a = 'שונה'; return stamp(x) === stamp(borrowed()); })());
 
 // ── the shape of the open path ──
 ck('a board she has seen is painted BEFORE the server is consulted',

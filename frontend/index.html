@@ -5755,7 +5755,28 @@ function boardStamp(b){
   return [t.length,JSON.stringify(b.groups||[]),JSON.stringify(b.columns||[]),
           t.reduce((n,x)=>n+((x.subtasks||[]).length),0),last,
           (typeof b.item_count==='number'?b.item_count:''),
-          b.name,b.icon||'',b.my_role].join('|');
+          b.name,b.icon||'',b.my_role,borrowedStamp(b)].join('|');
+}
+/* The cells this board shows but does not own. A mirror is read off the LINKED
+   item every time the board is fetched, and a two-way link is the shared
+   relationship rows; when somebody edits the source item on the other board,
+   or links from that side, nothing on THIS board moves — no updated_at, no
+   count — so the stamp above came out identical. revalidateBoard then judged
+   the fresh copy "unchanged" and kept the remembered one on screen, and a
+   mirror went on showing the old value until F5, every time she came back to
+   the board. Hashed rather than kept whole, because the stamp is only ever
+   compared and a board of 700 items with three mirrors is a lot of text to
+   carry for one ===. */
+function borrowedStamp(b){
+  const ids=(b.columns||[]).filter(c=>c&&(c.type==='mirror'
+    ||(c.type==='connect'&&c.connect&&c.connect.two_way))).map(c=>String(c.id));
+  if(!ids.length)return '';
+  let h=5381;
+  const feed=s=>{ for(let i=0;i<s.length;i++) h=((h<<5)+h+s.charCodeAt(i))|0; };
+  const one=x=>{ const cf=x.custom_fields||{};
+    feed(String(x.id)); for(const id of ids) feed(JSON.stringify(cf[id]===undefined?null:cf[id])); };
+  for(const x of (b.tasks||[])){ one(x); for(const s of (x.subtasks||[])) one(s); }
+  return String(h>>>0);
 }
 async function openBoard(id){
   // Whatever she is leaving is what gets remembered — including a board the app
