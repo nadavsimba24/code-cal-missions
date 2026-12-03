@@ -3518,7 +3518,15 @@ body.sb-collapsed .sb-toggle i{transform:rotate(180deg)}   /* flip arrow when th
   .mem-row .mem-del{width:38px;height:38px}
   .mem-role-ro{margin-inline-start:auto}
   .mem-add{flex-direction:column}
+  /* …and in a column every part keeps its own height. The picker carried the
+     desktop row's flex:1 — a zero basis, which in a ROW means "share the
+     width" and in a column means "start from no height at all". Safari on a
+     phone takes that literally: the picker, the role button and «הזמן» were
+     laid out from nothing and drawn over each other — "הזמנת אנשים ללוח עולה
+     אחד על השני". Each now stands at its natural height, full width. */
+  .mem-add>*{flex:0 0 auto;width:100%}
   .mem-add select{min-height:40px}
+  .mem-add .btn{justify-content:center;min-height:42px}
   .mem-search input{padding:11px 0}
   .mem-invite-bar .btn{width:100%;justify-content:center;min-height:42px}
   /* ── the dashboard on a phone ──
