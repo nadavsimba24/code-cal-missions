@@ -3618,7 +3618,15 @@ body, body *{ font-weight:400!important; }
    Inline SVG, so every element is focusable and the table beside it is the
    same numbers rather than a second copy of them. */
 .ch-wrap{width:100%;margin:6px 0}
-.ch-svg{width:100%;height:auto;display:block}
+/* The drawing places every label by PHYSICAL edge — a tick's number ends
+   just left of the axis, a tilted name hangs down-left from its bar — but an
+   SVG's text-anchor follows the inherited `direction`, and the page is RTL.
+   Under rtl "end" is the left edge, so every end-anchored label grew to the
+   right instead: the numbers ran over the axis line and the tilted names
+   climbed up across the bars. The chart is laid out ltr; a Hebrew name still
+   reads right to left by the bidi algorithm (the cut mark is pinned by
+   `fitW`). */
+.ch-svg{width:100%;height:auto;display:block;direction:ltr}
 /* Drawn INTO the chart, so the units are the viewBox's and the size is the
    one the box scales to — not a CSS px. */
 .ch-tick{font-size:9px;fill:var(--text-light)}
@@ -27596,7 +27604,7 @@ const Charts = {
     if(this.textW(t,size)<=width)return t;
     let n=t.length;
     while(n>1&&this.textW(t.slice(0,n-1)+'…',size)>width)n--;
-    return t.slice(0,Math.max(1,n-1))+'…';
+    return t.slice(0,Math.max(1,n-1))+this.CUT;
   },
 
   /* The value axis "יכלול אפס ויציג ערכים שליליים בצד המתאים" (DASH-23.2):
@@ -27693,7 +27701,13 @@ const Charts = {
      inside an SVG, where overflow does not clip — a long Hebrew name would
      otherwise run across the neighbouring bars. The whole name stays
      reachable: it is in the <title>, the aria-label and the data table. */
-  fit(t,n){ t=String(t==null?'':t); return t.length>n?t.slice(0,n-1)+'…':t; },
+  fit(t,n){ t=String(t==null?'':t); return t.length>n?t.slice(0,n-1)+this.CUT:t; },
+  /* The cut mark plus an RLM. The chart is laid out ltr (see .ch-svg), and
+     in an ltr line a trailing "…" after Hebrew settles on the RIGHT — the
+     start of the name, as a Hebrew reader sees it. The RLM after it makes
+     the mark sit between two right-to-left characters, so it stays at the
+     left, where the name was cut. After a Latin name it changes nothing. */
+  CUT:'…\u200F',
 
   cell(out,s,c,v,shape){
     return `<g role="button" tabindex="0" class="ch-el"
@@ -27819,7 +27833,7 @@ const Charts = {
     let body='', labels='';
     out.categories.forEach((c,i)=>{
       const y0=p.y0+i*step, bh=step*0.7/Math.max(1,k);
-      // RTL: the names sit at the start edge, which is the right
+      // the names stand in the gutter, ending just short of the axis line
       labels+=`<text x="${p.x0-7}" y="${y0+step/2+3.3}" class="ch-cat"
         text-anchor="end">${esc(this.fitW(names[i],gut-10))}<title>${esc(c.label)}</title></text>`;
       out.series.forEach((s,j)=>{
@@ -27845,7 +27859,12 @@ const Charts = {
             ?'יש ערכים שליליים':'סכום הערכים אינו חיובי'}.
           חלק מתוך סך אינו מוגדר כאן — עבור לתרשים עמודות.</div></div>`;
     }
-    const C={x:this.W/2, y:this.H/2}, R=Math.min(this.H,this.W)/2-16;
+    // A pie is drawn on a SQUARE box. It used to share the bars' 320×180, and
+    // since a pie now stands beside its legend in a column at most 230px
+    // wide, two fifths of that box was empty width on either side — the pie
+    // shrank to half the height of the widget.
+    const S=this.H;
+    const C={x:S/2, y:S/2}, R=S/2-10;
     const inner=donut?R*0.58:0;
     let a0=-Math.PI/2, body='';
     out.categories.forEach((c,i)=>{
@@ -27868,7 +27887,7 @@ const Charts = {
         <title>${esc(c.label+': '+pct.toFixed(1)+'%')}</title></g>`;
       a0=a1;
     });
-    return `<svg class="ch-svg" viewBox="0 0 ${this.W} ${this.H}" role="img"
+    return `<svg class="ch-svg" viewBox="0 0 ${S} ${S}" role="img"
       aria-label="${esc('תרשים '+(donut?'דונאט':'עוגה'))}">${body}</svg>`;
   },
 
