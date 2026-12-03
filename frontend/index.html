@@ -3641,19 +3641,27 @@ body, body *{ font-weight:400!important; }
 /* Drawn INTO the chart, so the units are the viewBox's and the size is the
    one the box scales to — not a CSS px. */
 .ch-tick{font-size:9px;fill:var(--text-light)}
-.ch-grid{stroke:var(--border);stroke-dasharray:2 3}
+/* monday's gridlines: solid and faint, so the bars carry the weight; the
+   zero line one step darker, because it is the floor the bars stand on. */
+.ch-grid{stroke:var(--border)}
+.ch-zero{stroke:var(--border-strong)}
+.ch-area{opacity:.12;pointer-events:none}
+.ch-total{font-weight:700;fill:var(--text);font-variant-numeric:tabular-nums}
+.ch-total-l{font-size:10px;fill:var(--text-muted)}
 .ch-seg{font-size:8.5px;font-weight:700;fill:#fff;pointer-events:none}
 .ch-cat{font-size:9.5px;fill:var(--text-muted)}
-.ch-val{font-size:9.5px;font-weight:700;fill:var(--text)}
-.ch-el{cursor:pointer}
-.ch-el:hover{opacity:.82}
+.ch-val{font-size:9.5px;font-weight:600;fill:var(--text);font-variant-numeric:tabular-nums}
+.ch-el{cursor:pointer;transition:opacity .15s}
+/* Pointing at one bar dims the rest, the way monday's charts answer a
+   hover — the one being read stands out instead of only changing shade. */
+.ch-svg:has(.ch-el:hover) .ch-el:not(:hover){opacity:.4}
 .ch-el:focus{outline:none}
 .ch-el:focus-visible rect,.ch-el:focus-visible path,.ch-el:focus-visible circle{
   stroke:var(--text);stroke-width:1.2;paint-order:stroke}
 .ch-legend{display:flex;flex-wrap:wrap;gap:6px 14px;list-style:none;padding:0;margin:6px 0 0;
   font-size:12px;color:var(--text-muted)}
-.ch-legend li{display:flex;align-items:center;gap:6px}
-.ch-dot{width:10px;height:10px;border-radius:3px;flex-shrink:0}
+.ch-legend li{display:flex;align-items:center;gap:6px;color:var(--text)}
+.ch-dot{width:10px;height:10px;border-radius:50%;flex-shrink:0}
 /* A pie or a donut sits beside its legend, and the legend carries each
    slice's share — the number a pie is drawn to tell. */
 .ch-pie-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
@@ -27674,6 +27682,17 @@ const Charts = {
      and the bars measured in the same units. */
   W:320, H:180,
   PAD:{start:40, end:10, top:14, bottom:30},
+  /* The widest a single bar is drawn, in viewBox units (~a tenth of the
+     surface) — see vbar. */
+  BAR_MAX:30,
+  /* One bar, rounded the way monday rounds them. Still exactly one <rect>
+     per value: the element IS the focusable thing, and the corner radius
+     shrinks with a bar too short or thin to carry it, so a bar of 1 stays a
+     line rather than becoming a dot. */
+  bar(x,y,w,h,fill){
+    const r=Math.max(0,Math.min(3,w/2,h/2));
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${+r.toFixed(2)}" fill="${fill}"/>`;
+  },
 
   plot(start,bottom){
     const s=start==null?this.PAD.start:start, b=bottom==null?this.PAD.bottom:bottom;
@@ -27852,10 +27871,10 @@ const Charts = {
           text-anchor="middle">${esc(this.tickText(sc,v))}</text>`).join('');
     }
     return `<line x1="${p.x0}" y1="${p.y0}" x2="${p.x0}" y2="${p.y0+p.h}"
-        stroke="var(--border)" stroke-width="1"/>`
+        class="ch-grid" stroke-width=".6"/>`
       + ticks.map(v=>`
       <line x1="${p.x0}" y1="${this.y(v,sc,p.h,p.y0)}" x2="${p.x0+p.w}"
-        y2="${this.y(v,sc,p.h,p.y0)}" ${v===0?'stroke="var(--border)" stroke-width="1"':'class="ch-grid" stroke-width=".5"'}/>
+        y2="${this.y(v,sc,p.h,p.y0)}" ${v===0?'class="ch-zero" stroke-width="1"':'class="ch-grid" stroke-width=".6"'}/>
       <text x="${p.x0-8}" y="${this.y(v,sc,p.h,p.y0)+3.3}" class="ch-tick"
         text-anchor="end">${esc(this.tickText(sc,v))}</text>`).join('');
   },
@@ -27873,8 +27892,11 @@ const Charts = {
     // 88% of the slot, so two neighbouring names have a gap between them and
     // the outermost one stops short of the gutter instead of leaning on it
     const cw=step*0.88;
-    // a bar's top softened by a unit — a rect still, one per value
-    const top=(x,y,w,h,fill)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1.5" fill="${fill}"/>`;
+    /* monday's bars: slim, rounded, and never wider than a bar ought to be.
+       A width that only followed the slot turned one category into a block
+       filling the plot; capped, a lone bar still reads as a bar. The group
+       is centred in its slot so the name under it stays under it. */
+    const top=(x,y,w,h,fill)=>this.bar(x,y,w,h,fill);
     let body='', labels='';
     out.categories.forEach((c,i)=>{
       const x0=p.x0+i*step;
@@ -27890,7 +27912,7 @@ const Charts = {
       }
       if(stacked){
         let up=0,down=0;
-        const bx=x0+step*0.15, bw=step*0.7;
+        const bw=Math.min(step*0.62,this.BAR_MAX), bx=x0+(step-bw)/2;
         const segs=out.series.map(s=>({s,v:s.points[i]})).filter(x=>x.v!=null&&x.v!==0);
         const lastUp=segs.map(x=>x.v>0).lastIndexOf(true);
         segs.forEach(({s,v},j)=>{
@@ -27902,9 +27924,12 @@ const Charts = {
           // enough to hold one — monday's stacked bars read this way
           const inner=(out.value_labels&&hgt>=11&&bw>=10)
             ?`<text x="${bx+bw/2}" y="${yTop+hgt/2+3}" class="ch-seg" text-anchor="middle">${esc(this.num(s,v))}</text>`:'';
+          // a hairline of the card's own colour between segments, as monday
+          // separates them — two neighbouring greens still read as two
           body+=this.cell(out,s,c,v,
             (j===lastUp?top(bx,yTop,bw,hgt,esc(s.color))
-              :`<rect x="${bx}" y="${yTop}" width="${bw}" height="${hgt}" fill="${esc(s.color)}"/>`)+inner);
+              :`<rect x="${bx}" y="${yTop}" width="${bw}" height="${hgt}" fill="${esc(s.color)}"
+                 stroke="var(--surface)" stroke-width=".8"/>`)+inner);
         });
         // and the bar's total above it
         if(out.value_labels&&segs.length){
@@ -27913,15 +27938,15 @@ const Charts = {
             text-anchor="middle">${esc(this.num(segs[0].s,tot))}</text>`;
         }
       }else{
-        const bw=step*0.7/Math.max(1,k);
+        const grp=Math.min(step*0.62,this.BAR_MAX*Math.max(1,k)*(k>1?0.8:1));
+        const bw=grp/Math.max(1,k), gx=x0+(step-grp)/2;
         out.series.forEach((s,j)=>{
           const v=s.points[i]; if(v==null)return;
           const yv=this.y(v,sc,p.h,p.y0);
           const yTop=Math.min(yv,zero), hgt=Math.max(Math.abs(zero-yv),1);
-          const fill=esc(k>1?s.color:c.color), x=x0+step*0.15+j*bw, w=bw*0.9;
+          const fill=esc(k>1?s.color:c.color), x=gx+j*bw, w=k>1?bw*0.88:bw;
           body+=this.cell(out,s,c,v,
-            (v>=0&&hgt>=3?top(x,yTop,w,hgt,fill)
-              :`<rect x="${x}" y="${yTop}" width="${w}" height="${hgt}" fill="${fill}"/>`)
+            top(x,yTop,w,hgt,fill)
             + (out.value_labels?`<text x="${x+w/2}" y="${v>=0?yTop-3:yTop+hgt+9}"
                  class="ch-val" text-anchor="middle">${esc(this.num(s,v))}</text>`:''));
         });
@@ -27946,16 +27971,24 @@ const Charts = {
     const zero=x(0);
     let body='', labels='';
     out.categories.forEach((c,i)=>{
-      const y0=p.y0+i*step, bh=step*0.7/Math.max(1,k);
+      const grp=Math.min(step*0.62,22*Math.max(1,k)*(k>1?0.8:1));
+      const y0=p.y0+i*step, bh=grp/Math.max(1,k), gy=y0+(step-grp)/2;
       // the names stand in the gutter, ending just short of the axis line
       labels+=`<text x="${p.x0-7}" y="${y0+step/2+3.3}" class="ch-cat"
         text-anchor="end">${esc(this.fitW(names[i],gut-10))}<title>${esc(c.label)}</title></text>`;
       out.series.forEach((s,j)=>{
         const v=s.points[i]; if(v==null)return;
         const xv=x(v), xs=Math.min(xv,zero), w=Math.max(Math.abs(xv-zero),1);
+        const by=gy+j*bh, h=k>1?bh*0.88:bh;
+        /* the value at the bar's far end, as on a vertical bar — clamped to
+           the surface, since the scale's headroom is a step and a long
+           number can still be wider than that */
+        const t=this.num(s,v), tw=this.textW(t,9.5);
+        const lx=v>=0?Math.min(xs+w+3,this.W-tw-1):Math.max(xs-3-tw,p.x0+1);
         body+=this.cell(out,s,c,v,
-          `<rect x="${xs}" y="${y0+step*0.15+j*bh}" width="${w}" height="${bh*0.9}"
-             fill="${esc(k>1?s.color:c.color)}"/>`);
+          this.bar(xs,by,w,h,esc(k>1?s.color:c.color))
+          + (out.value_labels?`<text x="${+lx.toFixed(2)}" y="${by+h/2+3.3}" class="ch-val"
+               text-anchor="start">${esc(t)}</text>`:''));
       });
     });
     return this.frame(out,this.axisY(out,sc,p,{horizontal:true})+body+labels);
@@ -27979,7 +28012,7 @@ const Charts = {
     // shrank to half the height of the widget.
     const S=this.H;
     const C={x:S/2, y:S/2}, R=S/2-10;
-    const inner=donut?R*0.58:0;
+    const inner=donut?R*0.64:0;
     let a0=-Math.PI/2, body='';
     out.categories.forEach((c,i)=>{
       const v=vals[i]||0; if(!v)return;
@@ -27995,12 +28028,20 @@ const Charts = {
         aria-label="${esc(c.label+' · '+this.num(s,v)+' — '+pct.toFixed(1)+'%')}"
         onclick="Dash.openDrill(${out.widget_id},'${esc(s.metric)}','${esc(c.key)}','${esc(s.key)}')"
         onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();Dash.openDrill(${out.widget_id},'${esc(s.metric)}','${esc(c.key)}','${esc(s.key)}');}"
-        ><path d="${d}" fill="${esc(c.color)}"/>
+        ><path d="${d}" fill="${esc(c.color)}" stroke="var(--surface)" stroke-width="1.5" stroke-linejoin="round"/>
         ${pct>=8?`<text x="${C.x+lr*Math.cos(mid)}" y="${C.y+lr*Math.sin(mid)+3.5}"
           class="ch-val" text-anchor="middle" fill="#fff">${pct.toFixed(0)}%</text>`:''}
         <title>${esc(c.label+': '+pct.toFixed(1)+'%')}</title></g>`;
       a0=a1;
     });
+    /* The hole of a donut holds the whole — monday's donut is read from the
+       middle out: the total, then what it is made of. */
+    if(donut){
+      const t=this.num(s,total);
+      body+=`<text x="${C.x}" y="${C.y+4}" class="ch-total" text-anchor="middle"
+          style="font-size:${t.length>6?16:22}px">${esc(t)}</text>
+        <text x="${C.x}" y="${C.y+19}" class="ch-total-l" text-anchor="middle">סה״כ</text>`;
+    }
     return `<svg class="ch-svg" viewBox="0 0 ${S} ${S}" role="img"
       aria-label="${esc('תרשים '+(donut?'דונאט':'עוגה'))}">${body}</svg>`;
   },
@@ -28022,22 +28063,34 @@ const Charts = {
         y="${p.y0+p.h+14}" class="ch-cat"
         text-anchor="middle">${esc(t)}<title>${esc(c.label)}</title></text>`;
     });
+    /* The floor the area fill drops to: zero when it is on the scale, the
+       bottom of the plot otherwise. */
+    const floor=this.y(Math.max(sc.lo,Math.min(0,sc.hi)),sc,p.h,p.y0);
     out.series.forEach(s=>{
-      let run=[];
-      const flush=()=>{ if(run.length>1)
+      let run=[], xs=[];
+      /* monday shades under a line, faintly — it is what makes a trend read
+         as an amount rather than as a wire. The shade is drawn per run, so a
+         gap is a gap in the fill as well as in the line; and only behind a
+         single series, where two overlapping shades would be a third colour
+         that means nothing. */
+      const flush=()=>{ if(run.length>1){
+          if(out.series.length===1)
+            body+=`<path class="ch-area" d="M ${xs[0]},${floor} L ${run.join(' L ')} L ${xs[xs.length-1]},${floor} Z"
+              fill="${esc(s.color)}"/>`;
           body+=`<polyline points="${run.join(' ')}" fill="none"
-            stroke="${esc(s.color)}" stroke-width="2" stroke-linejoin="round"/>`;
-        run=[]; };
+            stroke="${esc(s.color)}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+        }
+        run=[]; xs=[]; };
       s.points.forEach((v,i)=>{
         if(v==null){ flush(); return; }          // the gap is not bridged
-        run.push(`${X(i)},${this.y(v,sc,p.h,p.y0)}`);
+        run.push(`${X(i)},${this.y(v,sc,p.h,p.y0)}`); xs.push(X(i));
       });
       flush();
       s.points.forEach((v,i)=>{
         if(v==null)return;
         body+=this.cell(out,s,out.categories[i],v,
-          `<circle cx="${X(i)}" cy="${this.y(v,sc,p.h,p.y0)}" r="3"
-             fill="${esc(s.color)}"/>`);
+          `<circle cx="${X(i)}" cy="${this.y(v,sc,p.h,p.y0)}" r="3.2"
+             fill="var(--surface)" stroke="${esc(s.color)}" stroke-width="2"/>`);
       });
     });
     return this.frame(out,this.axisY(out,sc,p)+body+labels);
