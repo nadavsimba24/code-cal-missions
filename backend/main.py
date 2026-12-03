@@ -23484,6 +23484,74 @@ def _map_unheld(value, label):
     return f"'{shown}' אינו ערך מוכר בלוח היעד"
 
 
+def _map_range(value):
+    """A mapped value as a timeline cell — {"from", "to"} ISO days — or None.
+
+    A timeline carries as itself, a single day (a date column, the built-in
+    due date) as the one-day range. The ends are read the way a date cell is
+    (_cell_date_iso), and a range given backwards is put the right way round
+    rather than refused: both days are real, only their order is wrong."""
+    if isinstance(value, dict):
+        a = _cell_date_iso(str(value.get("from") or "")) if value.get("from") else None
+        b = _cell_date_iso(str(value.get("to") or "")) if value.get("to") else None
+        a, b = a or b, b or a
+        if not a:
+            return None
+        return {"from": min(a, b), "to": max(a, b)}
+    if isinstance(value, datetime):
+        value = value.date()
+    if isinstance(value, date):
+        iso = value.isoformat()
+    else:
+        iso = _cell_date_iso(str(value or "")) if value not in (None, "") else None
+    return {"from": iso, "to": iso} if iso else None
+
+
+def _map_range_end(value):
+    """A timeline written into ONE date gives its end; anything else as it is.
+
+    The end, because the dates a timeline is mapped into are deadlines —
+    תאריך יעד, «מועד סיום» — and the day a span ends is the day it is due."""
+    if isinstance(value, dict) and ("from" in value or "to" in value):
+        return value.get("to") or value.get("from")
+    return value
+
+
+_FILE_URL_RE = re.compile(r"^/api/files/([A-Za-z0-9_-]+)$")
+
+
+def _map_copy_files(db, value):
+    """(cell, error) — a files cell for ANOTHER item, its uploads copied.
+
+    Each attachment that is an upload of ours becomes a new upload with the
+    same name and bytes under a token of its own, so the new item's file lives
+    and dies with the new item. An entry that only names a file (an import
+    whose bytes stayed behind at monday) or points outside the system is
+    carried as it is: there is no upload to share. An upload that is gone is
+    left off, as a broken link would be all the new item got of it."""
+    if not isinstance(value, list):
+        return None, f"'{value}' אינו קובץ — לא נכתב"
+    out = []
+    for e in value:
+        if not isinstance(e, dict):
+            continue
+        m = _FILE_URL_RE.match(str(e.get("url") or ""))
+        if not m:
+            if e.get("name") or e.get("url"):
+                out.append(dict(e))
+            continue
+        f = db.query(UploadedFile).filter(UploadedFile.token == m.group(1)).first()
+        if f is None:
+            continue
+        tok = uuid.uuid4().hex
+        db.add(UploadedFile(token=tok, name=f.name, content_type=f.content_type,
+                            data=f.data, size=f.size))
+        out.append({**e, "url": f"/api/files/{tok}"})
+    if not out:
+        return None, "הקבצים אינם זמינים עוד — לא נכתב"
+    return out, None
+
+
 def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
     """(wrote anything, error) for one mapped value.
 
@@ -23526,6 +23594,10 @@ def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
         # date column's write reads it (_cell_date_iso); what is not one is
         # answered with the reason, as _coerce_cell does, rather than stored
         # as a guess — and the item is made without it (_copy_mapped_fields).
+        # A timeline offers itself into תאריך יעד (both are dates to the
+        # mapping dialog) and arrives as {from, to}; the range's END is the
+        # date a due date means — see _map_range_end.
+        value = _map_range_end(value)
         if isinstance(value, datetime):
             task.due_date = value
         elif isinstance(value, date):
@@ -23584,6 +23656,36 @@ def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
         col = _find_col(db, bid, str(name))
         if not col:
             return False, "העמודה אינה קיימת בלוח היעד"
+        ctype = col.get("type")
+        if ctype == "timeline":
+            # A timeline is two days, and _coerce_cell knows one: the range was
+            # str()ed and refused as "not a date", so a timeline mapped onto a
+            # timeline never arrived (reported 2026-12-03, «לא מתאכלסים כל
+            # הערכים שהוגדרו במיפוי»). A single date into a timeline is the
+            # one-day range, the way the timeline picker stores one.
+            stored = _map_range(value)
+            if stored is None:
+                return False, f"'{value}' אינו טווח תאריכים — לא נכתב"
+            cf = dict(task.custom_fields or {})
+            cf[str(name)] = stored
+            task.custom_fields = cf
+            return True, ""
+        if ctype in ("file", "files"):
+            # A files column is a "check" to the mapping's kind table, so its
+            # list went through _coerce_cell's yes/no and the new item's cell
+            # held `True` — no file at all. Each file is COPIED instead: the
+            # duplicate action refuses to let two cells name one upload, since
+            # that is one delete away from a broken link in the other (see
+            # DUPLICATE_SKIPS_COLUMNS), and the same holds across boards.
+            stored, err = _map_copy_files(db, value)
+            if err:
+                return False, err
+            cf = dict(task.custom_fields or {})
+            cf[str(name)] = stored
+            task.custom_fields = cf
+            return True, ""
+        if ctype == "date":
+            value = _map_range_end(value)       # a timeline into a date column
         if col.get("type") == "people":
             # A people cell is read off the source as a LIST — ids, and on a
             # board imported from monday also bare names and emails. It used
