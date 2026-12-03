@@ -1472,7 +1472,11 @@ tr:hover .row-grip{opacity:.55}
    it acts on once it opens, and without this nothing on the board said which
    one a rename or a delete was about to land on. */
 .tbl th.th-open,.tbl td.th-open{background:var(--primary-soft);box-shadow:inset 0 -2px 0 var(--primary)}
-.th-menu.on{opacity:1;background:var(--primary-soft);color:var(--primary)}
+/* The button itself is filled, as monday draws it: a soft tint on the button
+   beside a soft tint on the cell read as one pale strip, and "I don't see
+   which column" was the answer that got. */
+.th-menu.on{opacity:1;background:var(--primary);color:#fff}
+.th-menu.on:hover{background:var(--primary-hover);color:#fff}
 /* drag grip for reordering columns (board admin) — appears on header hover */
 /* dragging a column: its name follows the pointer and a line shows where it lands */
 .coldrag-ghost{position:fixed;z-index:400;pointer-events:none;transform:translate(-50%,-140%);white-space:nowrap;
@@ -19750,6 +19754,8 @@ function wireTable(el){
   syncGroupChecks();                 // indeterminate is a property, not an attribute
   // the group footers are new elements after every render — see Paged.watchMore
   if(typeof Paged!=='undefined'&&Paged.watchMore)try{ Paged.watchMore(el); }catch(_){}
+  // …and so are the column headers, one of which may carry an open menu's mark
+  if(typeof remarkOpenColumn==='function')try{ remarkOpenColumn(el); }catch(_){}
   el.querySelectorAll('.group-head').forEach(h=>h.onclick=(e)=>{
     if(!e.target.closest('.caret'))return;   // collapse/expand only from the arrow
     foldGroup(h,!h.classList.contains('collapsed'));   // remembered across re-renders
@@ -23704,6 +23710,19 @@ function openCellPop(anchor,html,extraClass,above){
   if(anchor&&anchor.classList&&anchor.classList.contains('th-menu')){
     anchor.classList.add('on');
     const head=anchor.closest('th,td'); if(head) head.classList.add('th-open');
+    /* Which column and which group's header, kept on the popover: the board
+       redraws under an open menu (a page of rows arriving on a big board, a
+       teammate's edit), the header it marked is replaced, and the mark went
+       with it — see remarkOpenColumn. And where #view stood, so a scroll can
+       be told from a redraw — see followCellPop. */
+    if(head&&head.dataset){
+      pop._colKey=head.dataset.colkey||head.dataset.subcol||null;
+      const tb=head.closest('.group');
+      const g=tb&&tb.querySelector('tbody[data-gid]');
+      pop._colGid=g?g.dataset.gid:null;
+    }
+    const v=document.getElementById('view');
+    if(v) pop._scroll={top:v.scrollTop,left:v.scrollLeft};
   }
   setTimeout(()=>document.addEventListener('click',closeCellPops,{once:true}),0);
   return pop;
@@ -23718,6 +23737,20 @@ function followCellPop(e){
   const pop=document.querySelector('.cell-pop.cell-pop-fixed');
   if(!pop||!pop._anchor||pop._dx==null) return;
   if(e&&e.target&&e.target.nodeType===1&&pop.contains(e.target)) return;
+  /* …except a COLUMN's menu, which closes the moment the board scrolls. Its
+     anchor is the column header, and the header is sticky: scrolling down,
+     the anchor never moves, so "follow the anchor" left the menu standing
+     over the middle of the screen while the rows ran underneath it — "התפריט
+     לא אמור לצוף על כל המסך תוך גלילה". A scroll means the reader has moved
+     on, which is what monday does with it too. Measured against where #view
+     stood when the menu opened, so a few pixels of trackpad jitter, or a
+     redraw that puts the offset back, is not taken for a scroll. */
+  if(pop._colKey!=null&&pop._scroll){
+    const v=document.getElementById('view');
+    if(v&&(Math.abs(v.scrollTop-pop._scroll.top)>4||Math.abs(v.scrollLeft-pop._scroll.left)>4)){
+      closeCellPops(); return;
+    }
+  }
   const a=pop._anchor;
   if(!a.isConnected){ closeCellPops(); return; }
   const r=a.getBoundingClientRect();
@@ -23726,6 +23759,31 @@ function followCellPop(e){
   pop.style.left=(r.left+pop._dx)+'px'; pop.style.top=(r.top+pop._dy)+'px';
 }
 document.addEventListener('scroll',followCellPop,true);
+/* The open column's mark, put back after the board redraws under its menu.
+
+   The mark lives on the header cell, and a render replaces every header cell
+   on the board. On a big board that happens while the menu is still open — a
+   page of rows arriving is a render — so the column was marked for a moment
+   and then not at all, and the menu went on standing with nothing on the
+   board saying which column it was about. The popover remembers the column
+   and the group (openCellPop); the same header in the new board takes the
+   mark and becomes the menu's anchor, so it is followed and closed like the
+   one it replaced. Called from wireTable, which every render ends in. */
+function remarkOpenColumn(root){
+  const pop=document.querySelector('.cell-pop.cell-pop-fixed');
+  if(!pop||pop._colKey==null||!root||!root.querySelectorAll)return;
+  if(pop._anchor&&pop._anchor.isConnected)return;          // nothing was replaced
+  const key=String(pop._colKey);
+  const heads=[...root.querySelectorAll('th[data-colkey]')].filter(th=>th.dataset.colkey===key);
+  const head=heads.find(th=>{
+    const g=th.closest('.group'), tb=g&&g.querySelector('tbody[data-gid]');
+    return (tb?tb.dataset.gid:null)===pop._colGid;
+  })||null;
+  const btn=head&&head.querySelector('.th-menu');
+  if(!btn)return;                    // its group is not drawn (yet) — the menu keeps its place
+  head.classList.add('th-open'); btn.classList.add('on');
+  pop._anchor=btn;
+}
 /* ===== קשרים בין לוחות — a report built from the links themselves =====
    Counted on the server and filtered per reader there, so the totals can never
    include items this reader may not see. A count is information too. */
