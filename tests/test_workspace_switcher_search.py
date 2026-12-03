@@ -52,6 +52,9 @@ def test_the_sidebar_search_field_is_live_and_searches_workspaces():
     assert "disabled" not in field and "בקרוב" not in field
     assert 'placeholder="חיפוש סביבה"' in field and 'aria-label="חיפוש סביבה"' in field
     assert 'oninput="Env.search(this.value)"' in field
+    # the list opens on entering the field, before anything is typed
+    assert 'onfocus="Env.search(this.value)"' in field
+    assert 'onclick="Env.search(this.value)"' in field
     assert 'onkeydown="Env.searchKey(event)"' in field
     r = _method("render")
     assert "לא נמצאו סביבות התואמות לחיפוש" in r

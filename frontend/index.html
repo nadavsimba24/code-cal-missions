@@ -3845,7 +3845,7 @@ span.dash-w-f{cursor:default}
   <aside id="sidebar">
     <div id="sb-resizer" title="גרור לשינוי רוחב התפריט" aria-hidden="true"></div>
     <div class="sb-logo" style="font-size:15px"><img class="brand-icon" src="/brand/icon-64.png" alt=""> Missions</div>
-    <div class="sb-search"><input id="sb-search" type="search" placeholder="חיפוש סביבה" aria-label="חיפוש סביבה" aria-controls="ws-dd-list" autocomplete="off" oninput="Env.search(this.value)" onkeydown="Env.searchKey(event)"></div>
+    <div class="sb-search"><input id="sb-search" type="search" placeholder="חיפוש סביבה" aria-label="חיפוש סביבה" aria-controls="ws-dd-list" autocomplete="off" onfocus="Env.search(this.value)" onclick="Env.search(this.value)" oninput="Env.search(this.value)" onkeydown="Env.searchKey(event)"></div>
     <div class="sb-section">סביבת עבודה <span class="sb-sec-acts"><i id="env-trash-btn" class="fa-solid fa-trash-can" title="לוחות שנמחקו — ניתנים לשחזור" style="display:none" onclick="Trash.open()"></i> <i id="env-manage-btn" class="fa-solid fa-user-gear" title="ניהול משתמשים והרשאות בסביבה" style="display:none" onclick="Env.manageActive()"></i></span></div>
     <div id="ws-switch"></div>
     <div class="sb-section">לוחות <span class="sb-sec-acts"><i id="new-board-btn" class="fa-solid fa-plus" title="לוח או תיקייה חדשה" onclick="newThingMenu(event)"></i></span></div>
@@ -16557,7 +16557,11 @@ const Env = {
   /* The sidebar's search field, which stood there reading "חיפוש… (בקרוב)"
      and disabled, is where she looks for it — "הכוונה הייתה שזה יהיה מפה". It
      sits right above the switcher, so typing opens the switcher's list under
-     it, already narrowed, and every keystroke narrows it again. */
+     it, already narrowed, and every keystroke narrows it again. Clicking or
+     tabbing into it opens the list too, whole, before a letter is typed —
+     "שהאופציות ייפתחו כבר בלחיצה על ה־input ללא צורך בהקלדה": the field is
+     the way in to the list, not only a filter over it. A click after Escape
+     closed it (focus still in the field) opens it again. */
   search(v){
     this.q=String(v||'');
     if(!this.open){ this.open=true; this.render();
