@@ -418,12 +418,6 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
 .ws-btn .ws-caret.up{transform:rotate(180deg)}
 .ws-dd{position:absolute;top:calc(100% + 4px);inset-inline:6px;z-index:140;background:var(--surface);border:1px solid var(--border-strong);border-radius:10px;box-shadow:var(--shadow);padding:6px;max-height:min(60vh,420px);overflow-y:auto}
 .ws-dd-list{display:flex;flex-direction:column;gap:1px}
-/* the search at the head of the switcher — sticky, so a long list scrolls
-   under it instead of carrying it away */
-.ws-dd-search{position:sticky;top:-6px;z-index:1;display:flex;align-items:center;gap:7px;margin:-6px -6px 6px;padding:8px 10px;background:var(--surface);border-bottom:1px solid var(--border)}
-.ws-dd-search i{flex-shrink:0;font-size:12px;color:var(--text-light)}
-.ws-dd-search input{flex:1;min-width:0;border:1px solid var(--border-strong);border-radius:7px;padding:6px 9px;font-family:inherit;font-size:13px;background:var(--surface);color:var(--text)}
-.ws-dd-search input:focus{outline:none;border-color:var(--primary)}
 /* a row the search left out — `hidden` alone loses to .ws-opt's display:flex */
 .ws-opt[hidden],.ws-dd-none[hidden]{display:none}
 .ws-dd-none{padding:10px 8px;font-size:12.5px;color:var(--text-light);text-align:center}
@@ -3851,7 +3845,7 @@ span.dash-w-f{cursor:default}
   <aside id="sidebar">
     <div id="sb-resizer" title="גרור לשינוי רוחב התפריט" aria-hidden="true"></div>
     <div class="sb-logo" style="font-size:15px"><img class="brand-icon" src="/brand/icon-64.png" alt=""> Missions</div>
-    <div class="sb-search"><input id="sb-search" placeholder="חיפוש… (בקרוב)" disabled title="בקרוב — לא פעיל"></div>
+    <div class="sb-search"><input id="sb-search" type="search" placeholder="חיפוש סביבה" aria-label="חיפוש סביבה" aria-controls="ws-dd-list" autocomplete="off" oninput="Env.search(this.value)" onkeydown="Env.searchKey(event)"></div>
     <div class="sb-section">סביבת עבודה <span class="sb-sec-acts"><i id="env-trash-btn" class="fa-solid fa-trash-can" title="לוחות שנמחקו — ניתנים לשחזור" style="display:none" onclick="Trash.open()"></i> <i id="env-manage-btn" class="fa-solid fa-user-gear" title="ניהול משתמשים והרשאות בסביבה" style="display:none" onclick="Env.manageActive()"></i></span></div>
     <div id="ws-switch"></div>
     <div class="sb-section">לוחות <span class="sb-sec-acts"><i id="new-board-btn" class="fa-solid fa-plus" title="לוח או תיקייה חדשה" onclick="newThingMenu(event)"></i></span></div>
@@ -16504,7 +16498,7 @@ const Env = {
     const admin=canAdminEnvs();
     if(!this.items.length){
       wrap.innerHTML=`<div class="sb-item" style="color:var(--text-light);cursor:default"><span class="ic">🏛️</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis">אין סביבות מורשות</span></div>`;
-      return;
+      this._searchable(false); return;
     }
     const a=this.active();
     // manageable = system admin (all envs) or an environment manager (their env)
@@ -16512,7 +16506,7 @@ const Env = {
     // a single environment with no management options needs no dropdown — show it statically
     if(this.items.length===1 && !manageAny && !hasCap('create_environment')){
       wrap.innerHTML=`<div class="sb-item active" style="cursor:default" title="${esc(a.name)}"><span class="ic">${envIconHTML(a)}</span><span style="flex:1;overflow:hidden;text-overflow:ellipsis" title="${esc(a?a.name:'')}">${esc(a?a.name:'')}</span></div>`;
-      return;
+      this._searchable(false); return;
     }
     const rows=this.items.map(e=>`
       <button class="ws-opt ${a&&a.id===e.id?'active':''}" data-name="${esc(String(e.name||'').toLocaleLowerCase())}"
@@ -16534,25 +16528,22 @@ const Env = {
         <i class="fa-solid fa-chevron-down ws-caret ${this.open?'up':''}"></i>
       </div>
       <div class="ws-dd" ${this.open?'':'hidden'}>
-        <div class="ws-dd-search"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
-          <input id="ws-q" type="search" placeholder="חיפוש סביבה" aria-label="חיפוש סביבה" aria-controls="ws-dd-list"
-            autocomplete="off" value="${esc(this.q||'')}" oninput="Env.filter(this.value)" onkeydown="Env.searchKey(event)"></div>
         <div class="ws-dd-list" id="ws-dd-list" role="group" aria-label="סביבות">${rows}</div>
         <div class="ws-dd-none" id="ws-dd-none" role="status" hidden>לא נמצאו סביבות התואמות לחיפוש</div>
         ${hasCap('create_environment')?`<div class="ws-dd-foot"><button class="ws-dd-item" onclick="Env.add()"><i class="fa-solid fa-plus"></i> סביבה חדשה</button></div>`:''}
       </div>`;
+    this._searchable(true);
     // a redraw while open (the list reloaded under her) keeps what she typed
     if(this.open&&this.q)this.filter(this.q);
   },
-  /* Every opening starts from the whole list: a search is a way of getting
-     somewhere, and once she has got there the next opening is a new question.
-     The field takes the focus so she can type at once — on a desktop. On a
-     phone that would throw the keyboard up over the list she opened to read. */
-  _set(v){ if(v&&!this.open)this.q=''; this.open=v; this.render();
+  /* Closing lets the search go: a search is a way of getting somewhere, and
+     once she has got there (or given up) the next opening is a new question.
+     The field is the sidebar's own, above the switcher — see search(). */
+  _set(v){ this.open=v;
+    if(!v&&this.q){ this.q=''; const f=document.getElementById('sb-search'); if(f)f.value=''; }
+    this.render();
     document.removeEventListener('mousedown',this._onDoc);
-    if(v) setTimeout(()=>document.addEventListener('mousedown',this._onDoc),0);
-    if(v&&!(typeof isMobile==='function'&&isMobile())){
-      const q=document.getElementById('ws-q'); if(q)try{ q.focus({preventScroll:true}); }catch(_){} } },
+    if(v) setTimeout(()=>document.addEventListener('mousedown',this._onDoc),0); },
   /* ---- searching the switcher ----
      "חיפוש סביבה": with a dozen workspaces the list is longer than the eye
      wants to run down, and the one she is after is usually one word away.
@@ -16563,6 +16554,24 @@ const Env = {
      server's answer for her), so the search cannot reach any other. Cleared,
      it is the list exactly as it was. */
   q:'',
+  /* The sidebar's search field, which stood there reading "חיפוש… (בקרוב)"
+     and disabled, is where she looks for it — "הכוונה הייתה שזה יהיה מפה". It
+     sits right above the switcher, so typing opens the switcher's list under
+     it, already narrowed, and every keystroke narrows it again. */
+  search(v){
+    this.q=String(v||'');
+    if(!this.open){ this.open=true; this.render();
+      document.removeEventListener('mousedown',this._onDoc);
+      setTimeout(()=>document.addEventListener('mousedown',this._onDoc),0); }
+    else this.filter(this.q);
+  },
+  // with nothing to switch between there is nothing to search: one workspace
+  // and no menu is drawn as a plain row, and the field says so rather than
+  // taking words that can find nothing
+  _searchable(on){
+    const f=document.getElementById('sb-search'); if(!f)return;
+    f.disabled=!on; f.title=on?'':'יש לך גישה לסביבה אחת בלבד';
+  },
   filter(v){
     this.q=String(v||'');
     const needle=this.q.trim().toLocaleLowerCase();
@@ -16580,7 +16589,7 @@ const Env = {
     if(e.key==='ArrowDown'){ const o=this._visibleOpts(); if(o.length){ e.preventDefault(); o[0].focus(); } }
     else if(e.key==='Enter'){ const o=this._visibleOpts(); e.preventDefault(); if(o.length)o[0].click(); }
     else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation();
-      if(this.q){ e.target.value=''; this.filter(''); } else this.close(); }
+      if(this.q){ e.target.value=''; this.filter(''); } else this._set(false); }
   },
   /* …and between the results with the arrows; up from the first goes back to
      the field. Enter and Space are the button's own. */
@@ -16588,12 +16597,14 @@ const Env = {
     const o=this._visibleOpts(), i=o.indexOf(e.currentTarget);
     if(e.key==='ArrowDown'){ e.preventDefault(); if(i<o.length-1)o[i+1].focus(); }
     else if(e.key==='ArrowUp'){ e.preventDefault();
-      if(i>0)o[i-1].focus(); else { const q=document.getElementById('ws-q'); if(q)q.focus(); } }
+      if(i>0)o[i-1].focus(); else { const q=document.getElementById('sb-search'); if(q&&!q.disabled)q.focus(); } }
     else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); this.close(); }
   },
   // closed from the keyboard, the focus goes back to the button that opened it
   close(){ this._set(false); const b=document.getElementById('ws-btn'); if(b)try{ b.focus(); }catch(_){} },
-  _onDoc(ev){ const sw=document.getElementById('ws-switch'); if(!sw||!sw.contains(ev.target)) Env._set(false); },
+  _onDoc(ev){ const sw=document.getElementById('ws-switch'), sf=document.querySelector('.sb-search');
+    if(sf&&sf.contains(ev.target))return;           // typing in the search is not leaving the list
+    if(!sw||!sw.contains(ev.target)) Env._set(false); },
   toggle(e){ e&&e.stopPropagation(); this._set(!this.open); },
   /* Switching workspace leaves the drawer OPEN on a phone. It used to close it,
      which read as "done" when nothing had been chosen yet: the point of picking
