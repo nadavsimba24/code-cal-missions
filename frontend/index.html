@@ -11326,6 +11326,8 @@ const Live = {
     // ...and for a like that is the whole of it: no row, no column, no group of
     // the board changed, so there is nothing to refetch
     if(ev.type==='comment.liked')return;
+    // asked before the "my own edit" test below on purpose — see mirrorEcho
+    if(this.mirrorEcho(ev))return;
     /* I already see the result of my own edit; re-applying it only causes
        flicker. An automation is the exception, and the important one: the
        rule wrote things I did not type and cannot predict — a status, a
@@ -11341,6 +11343,51 @@ const Live = {
     clearTimeout(this._flush);
     // coalesce: a bulk change of 200 rows should cost a handful of refetches
     this._flush=setTimeout(()=>this.apply(),150);
+  },
+
+  /* An item on ANOTHER board changed, and a mirror on this one reads it.
+
+     A mirror stores nothing: the server reads the linked item's field each
+     time this board's row is fetched. So when somebody changed the status of
+     a task on «משימות», the row on «פרויקטים» that mirrors it went on showing
+     the old status for as long as she stayed on the board — the event was
+     about the other board, and the test below drops every such event. Only a
+     reload, or leaving and coming back, showed the new value.
+
+     The stream already carries every board she may see, so the answer is
+     here: find the rows whose link cell — one a mirror reads through — points
+     at the item the event names, and queue THOSE rows as changed. apply()
+     then refetches each one, and the server hands back its mirror already
+     reading the new value.
+
+     Asked before the "my own edit" test, because my own edit on the other
+     board is exactly as invisible here: she opens the linked item from a
+     link chip, changes it, closes it, and is back on a board that never
+     heard. Returns true when it took the event, which was never this board's
+     to apply anyway. */
+  mirrorEcho(ev){
+    if(!st.board || ev.board_id==null || ev.board_id===st.board.id || !ev.task_id)return false;
+    if(!['task.changed','task.deleted','automation.ran'].includes(ev.type))return false;
+    const cols=st.board.columns||[];
+    const via=new Set(cols.filter(c=>c&&c.type==='mirror')
+      .map(c=>String((c.mirror_of||{}).connect||'')).filter(Boolean));
+    if(!via.size)return true;
+    const src=Number(ev.task_id), hit=[];
+    const reads=t=>{ const cf=t.custom_fields||{};
+      for(const id of via){ const v=cf[id]; if(Array.isArray(v)&&v.some(x=>Number(x)===src))return true; }
+      return false; };
+    for(const t of loadedRows()){
+      if(reads(t))hit.push(t.id);
+      for(const s of (t.subtasks||[])) if(reads(s))hit.push(s.id);
+    }
+    if(!hit.length)return true;
+    /* One row refetched per hit, so a source item that half the board points
+       at would be dozens of requests in a row — one board fetch is cheaper. */
+    if(hit.length>20) this._pending.set('board.changed:0',{type:'board.changed',board_id:st.board.id});
+    else hit.forEach(id=>this._pending.set('task.changed:'+id,{type:'task.changed',board_id:st.board.id,task_id:id}));
+    clearTimeout(this._flush);
+    this._flush=setTimeout(()=>this.apply(),150);
+    return true;
   },
 
   async apply(){
