@@ -22,8 +22,13 @@ Pinned here, and why each one matters:
   · its name — "<name> – עותק", then "<name> – עותק 2";
   · what it does not set off — no rule "when an item is created" runs and
     nobody is notified: a copy is the admin rearranging, not work arriving;
-  · that it is all-or-nothing — a failure part way leaves no half group;
-  · that a retried click (the same request_id) makes one copy, not two;
+  · whose update stays behind — only what the engine's own account signed. An
+    update whose author has since been purged (user_id NULL, no origin) is a
+    person's words and travels, with the replies under it;
+  · that it is all-or-nothing — a failure part way leaves no half group, and
+    a retry of the same click after a failure copies, once;
+  · that a retried click (the same request_id) makes one copy, not two — also
+    when the two requests arrive together;
   · that the bin and the archive stay where they are;
   · who may — the board's admin. An editor fills a board in but does not
     decide what groups it has (create_group_api says the same), and somebody
@@ -393,6 +398,46 @@ def test_without_updates_the_copies_start_silent(client, admin_id, board):
         assert r.json()["updates"] == 0
 
 
+def test_an_update_whose_author_was_purged_is_still_copied_with_its_replies(
+        client, admin_id, guinea_id, board):
+    """Removing a user leaves their updates in place with user_id NULL and no
+    origin (the purge in main.py) — the conversation is still the item's. Such
+    an update, and a live person's reply under it, travel with updates like
+    any other. Only what the engine's own account signed stays behind."""
+    orphan = _comment(client, guinea_id, board["b2"], "נכתב בידי מי שהוסר")
+    reply = _comment(client, admin_id, board["b2"], "תשובה למי שהוסר", parent=orphan)
+    with Session(cityos_main.engine) as db:
+        # exactly the state the user purge leaves behind
+        c = db.query(Comment).filter(Comment.id == orphan).first()
+        c.user_id, c.origin = None, None
+        db.commit()
+        engine_uid = cityos_main._automation_identity(db)
+        engine_rows = (db.query(Comment)
+                       .filter(Comment.task_id.in_([board[k] for k in ("a", "b", "b1", "b2")]),
+                               Comment.content == ENGINE_SAYS).all())
+        # the engine's updates on the original are signed with its account — so
+        # what tells them apart is the signature, not a missing author
+        assert engine_rows and all(x.user_id == engine_uid for x in engine_rows), (
+            engine_uid, [(x.id, x.user_id) for x in engine_rows])
+
+    r = _dup(client, board["src"], admin_id, with_updates=True)
+    assert r.status_code == 200, r.text
+    tree = _tree(r.json()["group"]["id"])
+    b2_copy = tree[1]["subs"][1]
+    assert b2_copy["title"] == "תת ב2"
+    on_copy = _comments([b2_copy["id"]])
+    by_text = {v[3]: (k, v) for k, v in on_copy.items()}
+    assert "נכתב בידי מי שהוסר" in by_text, (
+        "an update whose author was purged was left behind as if the engine wrote it", on_copy)
+    o_id, (_t, o_user, o_parent, _x) = by_text["נכתב בידי מי שהוסר"]
+    assert o_user is None and o_parent is None and o_id != orphan
+    assert "תשובה למי שהוסר" in by_text, ("the reply under it was left behind", on_copy)
+    r_id, (_t, r_user, r_parent, _x) = by_text["תשובה למי שהוסר"]
+    assert r_user == admin_id and r_parent == o_id and r_id != reply, (
+        "the reply is not threaded under the copied update", on_copy)
+    assert ENGINE_SAYS not in by_text, "the engine's own update was copied"
+
+
 def test_the_activity_log_of_the_originals_is_not_copied(client, admin_id, board):
     r = _dup(client, board["src"], admin_id, with_updates=True)
     assert r.status_code == 200, r.text
@@ -457,34 +502,114 @@ def test_the_same_request_id_twice_makes_one_copy_and_answers_the_same(
     assert _groups(bid) == groups_after_first, "a retried request made a second copy"
 
 
-def test_a_failure_part_way_leaves_nothing_behind(client, admin_id, board, monkeypatch):
-    """The copy is made in one transaction. Making the update copy fail — after
-    the group and its items have been written and flushed — must leave the
-    board exactly as it was: no group, no items, no updates.
+def _fail_at_the_end(monkeypatch, times=1, delay=0.0):
+    """Make the copy fail at its very last step, `times` times, then behave.
 
-    The failure is forced in _engine_comment, which the route asks about each
-    update only once the group and every item are already in the session; a
-    failure any earlier would prove nothing about a half-made copy."""
+    _log_board writes the board-log line once the new group, every item and
+    every update are already in the session, so a failure there is a failure
+    of a copy that is otherwise complete — the half-made shelf the transaction
+    must take back. `delay` slows a successful call down, holding the request
+    open long enough for a second one to arrive while it runs."""
+    import time
+    real = cityos_main._log_board
+    calls = {"failed": 0, "ok": 0}
+
+    def wrapped(*a, **kw):
+        if calls["failed"] < times:
+            calls["failed"] += 1
+            raise RuntimeError("forced failure at the end of the copy")
+        calls["ok"] += 1
+        if delay:
+            time.sleep(delay)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(cityos_main, "_log_board", wrapped)
+    return calls
+
+
+def _attempt(client, gid, uid, **body):
+    """(status, json) — a forced RuntimeError surfaces as an exception through
+    TestClient, or as a 500 if the app turns it into one; both read as 500."""
+    try:
+        r = _dup(client, gid, uid, **body)
+        return r.status_code, (r.json() if r.headers.get("content-type", "").startswith("application/json") else None)
+    except RuntimeError:
+        return 500, None
+
+
+def test_a_failure_part_way_leaves_nothing_behind(client, admin_id, board, monkeypatch):
+    """The copy is made in one transaction. A failure after the group, its
+    items and its updates have been written must leave the board exactly as it
+    was: no group, no items, no updates."""
     bid = board["id"]
     was = _everything(bid)
-    asked = []
-
-    def boom(*a, **kw):
-        asked.append(1)
-        raise RuntimeError("forced failure while copying updates")
-
-    monkeypatch.setattr(cityos_main, "_engine_comment", boom)
-    try:
-        r = _dup(client, board["src"], admin_id, with_updates=True)
-        failed = r.status_code >= 500
-    except RuntimeError:
-        failed = True
+    calls = _fail_at_the_end(monkeypatch)
+    status, _ = _attempt(client, board["src"], admin_id, with_updates=True)
     monkeypatch.undo()
-    assert asked and failed, "the forced failure did not reach the copy — the test proves nothing"
+    assert calls["failed"] == 1 and status >= 500, (
+        "the forced failure did not reach the copy — the test proves nothing", calls, status)
     assert _everything(bid) == was, "a failed duplicate left part of a copy on the board"
-    # and the same click can then succeed: a failed attempt keeps no claim on its request_id
-    r = _dup(client, board["src"], admin_id, with_updates=True, request_id="after-a-failure")
-    assert r.status_code == 200, r.text
+
+
+def test_a_retry_after_a_failure_with_the_same_request_id_makes_exactly_one_copy(
+        client, admin_id, board, monkeypatch):
+    """The browser mints the request_id once per click, so a retry after a
+    failure carries the same one. The failed attempt must not have claimed it:
+    the retry copies, and copies once."""
+    bid = board["id"]
+    groups_was = {g[0] for g in _groups(bid)}
+    calls = _fail_at_the_end(monkeypatch, times=1)
+    status, _ = _attempt(client, board["src"], admin_id, request_id="dup-after-failure")
+    assert calls["failed"] == 1 and status >= 500, (calls, status)
+    assert {g[0] for g in _groups(bid)} == groups_was, "the failed attempt left a group"
+
+    r = _dup(client, board["src"], admin_id, request_id="dup-after-failure")
+    assert r.status_code == 200, (
+        "a retry after a failure was refused or replayed the failure", r.status_code, r.text)
+    monkeypatch.undo()
+    made = {g[0] for g in _groups(bid)} - groups_was
+    assert made == {r.json()["group"]["id"]}, made
+    assert r.json()["items"] == 2
+
+    again = _dup(client, board["src"], admin_id, request_id="dup-after-failure")
+    assert again.status_code == 200 and again.json() == r.json()
+    assert {g[0] for g in _groups(bid)} - groups_was == made, "a third send made a second copy"
+
+
+def test_two_requests_racing_with_the_same_request_id_make_one_copy_and_answer_alike(
+        client, admin_id, board, monkeypatch):
+    """A double click, or a retry fired while the first is still copying: both
+    arrive together. One of them copies; the other waits for it and answers
+    with the same result — it does not race it into a second copy."""
+    import threading
+    bid = board["id"]
+    groups_was = {g[0] for g in _groups(bid)}
+    # hold whichever request copies open for a while, so the second one
+    # arrives while the first is still running
+    _fail_at_the_end(monkeypatch, times=0, delay=1.0)
+    gate = threading.Barrier(2)
+    out = [None, None]
+
+    def go(i):
+        gate.wait()
+        try:
+            r = _dup(client, board["src"], admin_id, with_updates=True,
+                     request_id="dup-race-1")
+            out[i] = (r.status_code, r.json())
+        except Exception as e:                       # noqa: BLE001
+            out[i] = ("raised", repr(e))
+
+    ts = [threading.Thread(target=go, args=(i,)) for i in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout=120)
+    monkeypatch.undo()
+    assert all(o is not None for o in out), ("a request never answered", out)
+    assert out[0][0] == 200 and out[1][0] == 200, out
+    assert out[0][1] == out[1][1], ("the two answers differ", out)
+    made = {g[0] for g in _groups(bid)} - groups_was
+    assert made == {out[0][1]["group"]["id"]}, ("racing requests made more than one copy", made)
 
 
 # ── refusals ────────────────────────────────────────────────────────────────

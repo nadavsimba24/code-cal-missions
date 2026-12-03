@@ -25750,24 +25750,30 @@ def _cross_board_refusal(db, board, target_board_id, col=None):
 DUPLICATE_SKIPS_COLUMNS = ("mirror", "formula", "connect", "file", "files")
 
 
-def _duplicable_cells(db, task):
+def _duplicable_cells(db, task, columns=None):
     """The item's column values as the copy of it should hold them.
 
     Verbatim, with no mapping, and that is only safe because the copy lands on
     the SAME board: the two rows share a column list, so a cell means on one
     of them exactly what it means on the other. The cross-board actions beside
     this one cannot assume that and ask for a mapping instead.
+
+    `columns` is the board's column list when the caller already holds it —
+    a group copy asks once for the whole shelf instead of once per row.
     """
     cells = dict(task.custom_fields or {})
     if not cells:
         return {}
-    skip = {c.get("id") for c in (_board_columns(db, task.board_id) or [])
+    if columns is None:
+        columns = _board_columns(db, task.board_id)
+    skip = {c.get("id") for c in (columns or [])
             if str(c.get("type") or "") in DUPLICATE_SKIPS_COLUMNS}
     return {k: v for k, v in cells.items() if k not in skip}
 
 
 def _duplicate_task_row(db, task, actor_id, *, group_id, title, position,
-                        parent_id=None):
+                        parent_id=None, columns=None, can_assign=None, uid=None,
+                        permissions=None):
     """Make the copy of an item on its own board, flushed and with its own uid.
 
     Shared by the duplicate_item automation action and the row menu's
@@ -25785,6 +25791,16 @@ def _duplicate_task_row(db, task, actor_id, *, group_id, title, position,
     belongs to the item it was had on. Assignees are re-checked with
     _can_be_assigned, since a member who has since left the board cannot be
     handed a new item.
+
+    The four keyword arguments after parent_id exist for a caller copying a
+    whole group (_duplicate_group_rows), where the same answers would
+    otherwise be asked for again on every row — about eleven statements a row,
+    eleven thousand for a shelf of a thousand. They change how the answer is
+    reached, never what is copied: `columns` is the board's column list read
+    once, `can_assign(user_id)` a memo of _can_be_assigned, `uid` an
+    identifier the caller minted against the board's existing ones, and
+    `permissions` the overrides, set in the INSERT rather than in an UPDATE
+    after it. Left out, each is asked here exactly as before.
     """
     made = Task(board_id=task.board_id, group_id=group_id, parent_id=parent_id,
                 title=title,
@@ -25795,12 +25811,21 @@ def _duplicate_task_row(db, task, actor_id, *, group_id, title, position,
                 location_lat=task.location_lat, location_lng=task.location_lng,
                 address=task.address, created_by=actor_id,
                 position=position)
+    if uid is not None:
+        made.item_uid, made.item_uid_board = uid, task.board_id
+    if columns is not None:
+        made.custom_fields = _duplicable_cells(db, task, columns)
+    if permissions is not None:
+        made.permissions = permissions
     db.add(made)
     db.flush()
-    _ensure_item_uid(db, made)
-    made.custom_fields = _duplicable_cells(db, task)
+    if uid is None:
+        _ensure_item_uid(db, made)
+    if columns is None:
+        made.custom_fields = _duplicable_cells(db, task)
+    ok = can_assign or (lambda uid_: _can_be_assigned(db, made.board_id, uid_))
     for u in list(task.assignees):
-        if _can_be_assigned(db, made.board_id, u.id):
+        if ok(u.id):
             made.assignees.append(u)
     return made
 
@@ -36512,16 +36537,18 @@ def _engine_comment(c, engine_uid):
     """Was this update written by the automation engine rather than a person?
 
     post_update signs with the engine's own account (_automation_identity —
-    the inactive automation@system.local user), so its user_id says so. The
-    one other way an engine update can look is unsigned: when that account
-    could not be read, the action writes user_id=None. A person's update always
-    has a user, and an imported one — the other kind with no user — always
-    carries `origin` naming its real author, so "no user and no origin" is
-    left meaning the engine and nothing else.
+    the inactive automation@system.local user), so its user_id says so — and
+    that is the only thing taken as proof.
+
+    "No user and no origin" is NOT read as the engine, although an engine
+    update written while its account could not be read looks exactly like
+    that. Removing a user (the purge in the users screen) blanks user_id on
+    every update they ever wrote, so the same shape is also every word said by
+    somebody who has since left — and treating it as the engine dropped those
+    updates, and every reply under them, from the copy. A rare unsigned engine
+    line copied by mistake is the cheaper error than a colleague's words lost.
     """
-    if engine_uid is not None and c.user_id == engine_uid:
-        return True
-    return c.user_id is None and not c.origin
+    return engine_uid is not None and c.user_id == engine_uid
 
 
 def _duplicate_group_rows(db, g, actor_id, with_updates):
@@ -36542,8 +36569,13 @@ def _duplicate_group_rows(db, g, actor_id, with_updates):
     inside a copied update are kept as text and as the list, but nobody is
     told again about a conversation they were already told about.
 
-    Loaded level by level with one query per level (and per chunk of ids), not
-    one per item: a group here can hold thousands of items.
+    A group here can hold thousands of items, so what can be asked once is
+    asked once: the items, each level of sub-items and the updates are one
+    query per level and per chunk of 500 ids; the board's columns, its taken
+    item identifiers and each assignee's standing are read once for the whole
+    copy and handed to _duplicate_task_row. What is left per row is the row's
+    own writes — its INSERT (flushed, because its id is what its sub-items,
+    audit line and updates point at), its assignees and its audit line.
     """
     bid = g.board_id
     new = Group(board_id=bid, name=_group_copy_name(db, bid, g.name),
@@ -36570,17 +36602,41 @@ def _duplicate_group_rows(db, g, actor_id, with_updates):
         for i in range(0, len(ids), size):
             yield ids[i:i + size]
 
+    # Asked once for the shelf instead of once a row — see the docstring.
+    columns = _board_columns(db, bid)
+    standing = {}
+
+    def can_assign(uid_):
+        if uid_ not in standing:
+            standing[uid_] = _can_be_assigned(db, bid, uid_)
+        return standing[uid_]
+
+    # Identifiers minted against one read of the board's taken ones, the way
+    # _mint_item_uids mints for a fresh board — and the bin's included, unlike
+    # _new_item_uid's look-up, since a binned item comes back with its own.
+    taken = {u for (u,) in db.query(Task.item_uid).execution_options(include_deleted=True)
+                              .filter(Task.board_id == bid, Task.item_uid.isnot(None)).all()}
+
+    def mint():
+        while True:
+            c = str(secrets.randbelow(ITEM_UID_MAX - ITEM_UID_MIN + 1) + ITEM_UID_MIN)
+            if c not in taken:
+                taken.add(c)
+                return c
+
     copied = {}                      # old task id → new task id
     tops = (db.query(Task).options(selectinload(Task.assignees))
               .filter(Task.group_id == g.id, Task.board_id == bid,
                       Task.parent_id == None, Task.is_archived == False)  # noqa: E711,E712
               .order_by(Task.position, Task.id).all())
     for i, t in enumerate(tops):
+        # The overrides travel, for the reason duplicate_task gives: a copy
+        # must not open an item to the people it was closed to. Intended, too,
+        # that an item closed to the copier ("none") is copied — overrides and
+        # all, so it stays closed to them — where duplicate_task answers 404.
         made = _duplicate_task_row(db, t, actor_id, group_id=new.id, title=t.title,
-                                   position=i)
-        # the overrides travel, for the reason duplicate_task gives: a copy
-        # must not open an item to the people it was closed to
-        made.permissions = dict(t.permissions or {})
+                                   position=i, columns=columns, can_assign=can_assign,
+                                   uid=mint(), permissions=dict(t.permissions or {}))
         _audit(db, made.id, "create", field="item", old=None, new=made.title,
                user_id=actor_id)
         copied[t.id] = made.id
@@ -36607,8 +36663,9 @@ def _duplicate_group_rows(db, g, actor_id, with_updates):
             i = slot.get(s.parent_id, 0)
             slot[s.parent_id] = i + 1
             made = _duplicate_task_row(db, s, actor_id, group_id=new.id, title=s.title,
-                                       position=i, parent_id=copied[s.parent_id])
-            made.permissions = dict(s.permissions or {})
+                                       position=i, parent_id=copied[s.parent_id],
+                                       columns=columns, can_assign=can_assign,
+                                       uid=mint(), permissions=dict(s.permissions or {}))
             _audit(db, made.id, "create", field="subitem", old=None, new=made.title,
                    user_id=actor_id)
             copied[s.id] = made.id
@@ -36705,7 +36762,10 @@ def duplicate_group_api(group_id: int, data: dict = None,
             entry, mine = _group_dup_claim(key)
             if mine:
                 break
-            if not entry["done"].wait(timeout=GROUP_DUPLICATE_REPLAY_SECONDS):
+            # 90 seconds, not the replay window: a waiter holds one of the
+            # threadpool's workers, and ten minutes of that per double click
+            # would starve the server long before the copy finished
+            if not entry["done"].wait(timeout=90):
                 raise HTTPException(409, "השכפול עדיין מתבצע")
             if entry["result"] is not None:
                 return entry["result"]
