@@ -7906,7 +7906,19 @@ function renderTabs(){
      you stop needing it to. */
   const openV=Views.openView(), changed=Views.dirty();
   let saveBtn='';
-  if(st.board&&openV&&changed){
+  /* On a dashboard tab the cut on screen is the DASHBOARD's filter, not the
+     board's: the table's search and "סינון" are hidden there (see
+     body.dash-on-board). The button below used to read the board's
+     filters anyway — left over from the table the reader came from — and
+     offered to freeze them as a new TABLE view, which was the only save the
+     dashboard tab showed. What it saves here is the dashboard's own filter,
+     into the dashboard that is open. */
+  const onDash=(typeof Dash!=='undefined')&&Dash.onBoard();
+  if(onDash){
+    if(Dash.temp&&Dash.isEditor())
+      saveBtn=`<button class="tab-save tab-save-on" title="שמירת הסינון בדשבורד הפתוח — לכל מי שצופה בו" onclick="Dash.saveTemp()">
+           <i class="fa-solid fa-floppy-disk"></i> שמירה בתצוגה זו</button>`;
+  } else if(st.board&&openV&&changed){
     saveBtn=(openV.can_edit
       ? `<button class="tab-save tab-save-on" title="עדכון התצוגה הפתוחה" onclick="Views.update()">
            <i class="fa-solid fa-floppy-disk"></i> עדכן תצוגה</button>` : '')
@@ -27021,6 +27033,8 @@ const Dash = {
             <i class="fa-solid fa-filter"></i> מסננים${conds?' ('+conds+')':''}</button>
           ${this.temp?`<button class="dash-chip on" onclick="Dash.resetTemp()"
              aria-label="איפוס הסינון הזמני"><i class="fa-solid fa-rotate-left"></i> סינון זמני</button>`:''}
+          ${this.temp&&this.isEditor()?`<button class="dash-chip on" onclick="Dash.saveTemp()"
+             aria-label="שמירת הסינון בתצוגה זו"><i class="fa-solid fa-floppy-disk"></i> שמירה בתצוגה זו</button>`:''}
           ${stamp?`<span class="dash-chip"><i class="fa-regular fa-clock"></i> עודכן ${stamp}</span>`:''}
         </div>
         <div class="dash-acts">
@@ -27359,7 +27373,33 @@ const Dash = {
   },
 
   /* ---- the visitor's own filter ---- */
-  setTemp(tree){ this.temp=tree; renderView(); this.computeAll(); if(this.drill)this.reopenDrill(); },
+  /* renderTabs too: on a board the strip carries the dashboard's save
+     button, which exists only while there is a temporary filter to keep. */
+  setTemp(tree){
+    this.temp=tree; if(this.onBoard())renderTabs(); renderView(); this.computeAll();
+    if(this.drill)this.reopenDrill();
+  },
+  /* The visit's filter becomes the dashboard's own — the current view, not
+     a new one. Saved conditions apply to everybody who opens it, so the
+     temporary filter is let go once the server has them. `tree` null
+     clears the saved filter. */
+  async saveTemp(tree){
+    const d=this.d; if(!d)return false;
+    if(tree===undefined)tree=this.temp;
+    try{
+      const out=await api('/api/dashboards/'+d.id,{method:'PATCH',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({config_version:d.config_version, filters:tree||{}})});
+      /* the PATCH answer is the dashboard; view_id is the tab it was opened
+         through and is not something the server echoes for a board one */
+      out.view_id=out.view_id||d.view_id;
+      this.d=out; this.temp=null;
+      if(this.onBoard())renderTabs();
+      renderView(); this.computeAll();
+      toast('הסינון נשמר בתצוגה');
+      return true;
+    }catch(e){ this.conflict(e,'הסינון לא נשמר'); return false; }
+  },
   resetTemp(){ this.setTemp(null); toast('הסינון הזמני אופס'); },
 
   /* The panel used to SAY that filtering here is temporary and offer no way
@@ -28827,14 +28867,14 @@ Dash.TempFilter = Object.assign(Object.create(Dash.Editor), {
     const body=document.getElementById('dtf-body'), foot=document.getElementById('dtf-foot');
     if(!body||!foot)return;
     setHTML(body, `<p style="font-size:12.5px;color:var(--text-muted);line-height:1.7;margin:0 0 12px">
-        הסינון כאן הוא <b>זמני</b> — הוא חל על הביקור הנוכחי בלבד, על כל הווידג׳טים,
-        אינו משפיע על משתמשים אחרים ואינו נשמר.</p>
+        <b>החל</b> מסנן את כל הווידג׳טים לביקור הנוכחי בלבד, בלי להשפיע על משתמשים אחרים.
+        ${Dash.isEditor()?'<b>שמירה בתצוגה זו</b> שומרת את התנאים בדשבורד הפתוח — לכל מי שצופה בו.':''}</p>
       ${this.conditionsHTML()}`);
     setHTML(foot, `<button class="btn btn-primary" onclick="Dash.TempFilter.apply()">
         <i class="fa-solid fa-check"></i> החל</button>
       ${Dash.isEditor()?`<button class="btn btn-ghost" onclick="Dash.TempFilter.save()"
           title="שמירת התנאים בדשבורד הזה — לכל מי שצופה בו">
-        <i class="fa-solid fa-floppy-disk"></i> שמירה בדשבורד</button>`:''}
+        <i class="fa-solid fa-floppy-disk"></i> שמירה בתצוגה זו</button>`:''}
       ${Dash.temp?'<button class="btn btn-ghost" onclick="Dash.resetTemp();closeModals()">איפוס סינון זמני</button>':''}
       <button class="btn btn-ghost" onclick="closeModals()">סגור</button>`);
   },
@@ -28855,15 +28895,9 @@ Dash.TempFilter = Object.assign(Object.create(Dash.Editor), {
      opens it, so this visit's temporary filter is let go: it is now the
      dashboard's own. Removing every row and saving clears the saved filter. */
   async save(){
-    const d=Dash.d; if(!d)return;
-    try{
-      const out=await api('/api/dashboards/'+d.id,{method:'PATCH',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({config_version:d.config_version, filters:this.built()||{}})});
-      Dash.d=out; Dash.temp=null;
-      closeModals(); renderView(); Dash.computeAll();
-      toast('המסננים נשמרו בדשבורד');
-    }catch(e){ Dash.conflict(e,'המסננים לא נשמרו'); }
+    if(!Dash.d)return;
+    closeModals();
+    await Dash.saveTemp(this.built()||null);
   },
 });
 

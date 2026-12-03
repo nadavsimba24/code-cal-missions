@@ -125,5 +125,17 @@ def test_a_saved_filter_without_a_mapping_for_its_column_is_still_refused(client
 
 def test_the_panel_offers_to_save_into_the_open_dashboard():
     src = INDEX.read_text(encoding="utf-8")
-    assert "Dash.TempFilter.save()" in src and "שמירה בדשבורד" in src
-    assert "filters:this.built()||{}" in src
+    assert "Dash.TempFilter.save()" in src and "שמירה בתצוגה זו" in src
+    assert "Dash.saveTemp(this.built()||null)" in src
+    assert "filters:tree||{}" in src
+
+
+# On a dashboard TAB the strip's save button was the board's: it froze the
+# table's filter as a new TABLE view, and that was the only save the tab
+# offered. It now writes the dashboard's own filter into the open dashboard.
+def test_the_tab_strip_on_a_dashboard_saves_into_that_dashboard_not_a_new_table():
+    src = INDEX.read_text(encoding="utf-8")
+    i = src.index("const onDash=(typeof Dash!=='undefined')&&Dash.onBoard();")
+    branch = src[i:src.index("} else if(st.board&&openV&&changed){", i)]
+    assert 'onclick="Dash.saveTemp()"' in branch
+    assert "Views.saveNew()" not in branch
