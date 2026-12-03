@@ -418,9 +418,18 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
 .ws-btn .ws-caret.up{transform:rotate(180deg)}
 .ws-dd{position:absolute;top:calc(100% + 4px);inset-inline:6px;z-index:140;background:var(--surface);border:1px solid var(--border-strong);border-radius:10px;box-shadow:var(--shadow);padding:6px;max-height:min(60vh,420px);overflow-y:auto}
 .ws-dd-list{display:flex;flex-direction:column;gap:1px}
-/* a row the search left out — `hidden` alone loses to .ws-opt's display:flex */
-.ws-opt[hidden],.ws-dd-none[hidden]{display:none}
-.ws-dd-none{padding:10px 8px;font-size:12.5px;color:var(--text-light);text-align:center}
+/* חיפוש סביבה — the list hangs from the sidebar's search field itself */
+.sb-search{position:relative}
+.sb-search-list{position:absolute;top:calc(100% - 6px);inset-inline:12px;z-index:150;background:var(--surface);border:1px solid var(--border-strong);border-radius:8px;box-shadow:var(--shadow);padding:4px;max-height:min(50vh,320px);overflow-y:auto}
+.sb-search-list[hidden]{display:none}
+.sb-sopt{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:6px;cursor:pointer;font-size:13px;color:var(--text)}
+.sb-sopt:hover,.sb-sopt.on{background:var(--row-hover)}
+.sb-sopt.on{box-shadow:inset 0 0 0 1px var(--primary)}
+.sb-sopt.cur{font-weight:600}
+.sb-sopt .ic{flex-shrink:0}
+.sb-sopt-n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb-sopt i{flex-shrink:0;font-size:11px;color:var(--primary)}
+.sb-snone{padding:10px 8px;font-size:12.5px;color:var(--text-light);text-align:center}
 .ws-opt:focus-visible,.ws-btn:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
 .ws-opt{display:flex;align-items:center;gap:8px;width:100%;border:none;background:none;padding:7px 8px;border-radius:7px;cursor:pointer;color:var(--text);font-size:13px;font-family:inherit;text-align:start}
 .ws-opt:hover{background:var(--row-hover)}
@@ -3845,7 +3854,7 @@ span.dash-w-f{cursor:default}
   <aside id="sidebar">
     <div id="sb-resizer" title="גרור לשינוי רוחב התפריט" aria-hidden="true"></div>
     <div class="sb-logo" style="font-size:15px"><img class="brand-icon" src="/brand/icon-64.png" alt=""> Missions</div>
-    <div class="sb-search"><input id="sb-search" type="search" placeholder="חיפוש סביבה" aria-label="חיפוש סביבה" aria-controls="ws-dd-list" autocomplete="off" onfocus="Env.search(this.value)" onclick="Env.search(this.value)" oninput="Env.search(this.value)" onkeydown="Env.searchKey(event)"></div>
+    <div class="sb-search"><input id="sb-search" type="search" role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="sb-search-list" placeholder="חיפוש סביבה" aria-label="חיפוש סביבה" autocomplete="off" onfocus="Env.comboOpen()" onclick="Env.comboOpen()" oninput="Env.comboType(this.value)" onkeydown="Env.comboKey(event)" onblur="Env.comboBlur()"><div id="sb-search-list" class="sb-search-list" role="listbox" aria-label="סביבות" hidden></div></div>
     <div class="sb-section">סביבת עבודה <span class="sb-sec-acts"><i id="env-trash-btn" class="fa-solid fa-trash-can" title="לוחות שנמחקו — ניתנים לשחזור" style="display:none" onclick="Trash.open()"></i> <i id="env-manage-btn" class="fa-solid fa-user-gear" title="ניהול משתמשים והרשאות בסביבה" style="display:none" onclick="Env.manageActive()"></i></span></div>
     <div id="ws-switch"></div>
     <div class="sb-section">לוחות <span class="sb-sec-acts"><i id="new-board-btn" class="fa-solid fa-plus" title="לוח או תיקייה חדשה" onclick="newThingMenu(event)"></i></span></div>
@@ -16509,7 +16518,7 @@ const Env = {
       this._searchable(false); return;
     }
     const rows=this.items.map(e=>`
-      <button class="ws-opt ${a&&a.id===e.id?'active':''}" data-name="${esc(String(e.name||'').toLocaleLowerCase())}"
+      <button class="ws-opt ${a&&a.id===e.id?'active':''}"
         onclick="Env.select(${e.id})" onkeydown="Env.optKey(event)">
         <span class="ic">${envIconHTML(e)}</span>
         <span class="ws-opt-name" title="${esc(e.name)}">${esc(e.name)}${e.my_role==='manager'?' <span class="ws-opt-badge">מנהל</span>':''}</span>
@@ -16528,46 +16537,85 @@ const Env = {
         <i class="fa-solid fa-chevron-down ws-caret ${this.open?'up':''}"></i>
       </div>
       <div class="ws-dd" ${this.open?'':'hidden'}>
-        <div class="ws-dd-list" id="ws-dd-list" role="group" aria-label="סביבות">${rows}</div>
-        <div class="ws-dd-none" id="ws-dd-none" role="status" hidden>לא נמצאו סביבות התואמות לחיפוש</div>
+        <div class="ws-dd-list" role="group" aria-label="סביבות">${rows}</div>
         ${hasCap('create_environment')?`<div class="ws-dd-foot"><button class="ws-dd-item" onclick="Env.add()"><i class="fa-solid fa-plus"></i> סביבה חדשה</button></div>`:''}
       </div>`;
     this._searchable(true);
-    // a redraw while open (the list reloaded under her) keeps what she typed
-    if(this.open&&this.q)this.filter(this.q);
   },
-  /* Closing lets the search go: a search is a way of getting somewhere, and
-     once she has got there (or given up) the next opening is a new question.
-     The field is the sidebar's own, above the switcher — see search(). */
-  _set(v){ this.open=v;
-    if(!v&&this.q){ this.q=''; const f=document.getElementById('sb-search'); if(f)f.value=''; }
-    this.render();
+  _set(v){ this.open=v; this.render();
     document.removeEventListener('mousedown',this._onDoc);
     if(v) setTimeout(()=>document.addEventListener('mousedown',this._onDoc),0); },
-  /* ---- searching the switcher ----
-     "חיפוש סביבה": with a dozen workspaces the list is longer than the eye
-     wants to run down, and the one she is after is usually one word away.
-     Matched as she types, anywhere in the name, with case folded (Hebrew has
-     none; the Latin names do). The rows are only hidden and shown — never
-     rebuilt — so the field keeps its focus and its caret through every
-     keystroke. The list only ever holds workspaces she may open (it is the
-     server's answer for her), so the search cannot reach any other. Cleared,
-     it is the list exactly as it was. */
-  q:'',
-  /* The sidebar's search field, which stood there reading "חיפוש… (בקרוב)"
-     and disabled, is where she looks for it — "הכוונה הייתה שזה יהיה מפה". It
-     sits right above the switcher, so typing opens the switcher's list under
-     it, already narrowed, and every keystroke narrows it again. Clicking or
-     tabbing into it opens the list too, whole, before a letter is typed —
-     "שהאופציות ייפתחו כבר בלחיצה על ה־input ללא צורך בהקלדה": the field is
-     the way in to the list, not only a filter over it. A click after Escape
-     closed it (focus still in the field) opens it again. */
-  search(v){
-    this.q=String(v||'');
-    if(!this.open){ this.open=true; this.render();
-      document.removeEventListener('mousedown',this._onDoc);
-      setTimeout(()=>document.addEventListener('mousedown',this._onDoc),0); }
-    else this.filter(this.q);
+  /* ---- חיפוש סביבה: the sidebar's search field ----
+     "בשורת החיפוש יש אופציה לחיפוש חופשי ובחירה מהרשימה" — one field that is
+     both: type freely, or pick. Its list hangs from the field itself, not from
+     the switcher below it — "אין צורך בחלון נוסף" was the answer to a first
+     version that typed here and opened the switcher's own dropdown further
+     down. The field stood there for months reading "חיפוש… (בקרוב)" and
+     disabled; it is where she looks for it.
+
+     A combobox in the ARIA sense: focus never leaves the field, the arrows move
+     a highlight through the list (aria-activedescendant names it to a screen
+     reader), Enter takes the highlighted workspace — or the first match when
+     nothing is highlighted, so typing a word and pressing Enter is enough —
+     and Escape clears what was typed, then closes. Entering the field opens
+     the whole list at once, before a letter is typed.
+
+     Matched anywhere in the name with case folded (Hebrew has none; the Latin
+     names do). The list is `this.items`, the server's answer for her, so it
+     can only ever offer workspaces she may open. */
+  cq:'', cOpen:false, cActive:-1,
+  comboMatches(){
+    const n=this.cq.trim().toLocaleLowerCase();
+    return this.items.filter(e=>!n||String(e.name||'').toLocaleLowerCase().includes(n));
+  },
+  comboOpen(){
+    const f=document.getElementById('sb-search'); if(!f||f.disabled)return;
+    if(this.open)this._set(false);              // one list on screen at a time
+    this.cOpen=true; this.comboPaint();
+  },
+  comboType(v){ this.cq=String(v||''); this.cActive=-1; this.cOpen=true; this.comboPaint(); },
+  comboPaint(){
+    const f=document.getElementById('sb-search'), list=document.getElementById('sb-search-list');
+    if(!f||!list)return;
+    if(!this.cOpen){ list.hidden=true; f.setAttribute('aria-expanded','false');
+                     f.removeAttribute('aria-activedescendant'); return; }
+    const m=this.comboMatches(), a=this.active();
+    list.innerHTML=m.length
+      ? m.map((e,i)=>`<div class="sb-sopt${i===this.cActive?' on':''}${a&&a.id===e.id?' cur':''}" id="sb-sopt-${e.id}"
+          role="option" aria-selected="${i===this.cActive?'true':'false'}"
+          onmousedown="event.preventDefault()" onclick="Env.comboPick(${e.id})">
+          <span class="ic">${envIconHTML(e)}</span><span class="sb-sopt-n" title="${esc(e.name)}">${esc(e.name)}</span>
+          ${a&&a.id===e.id?'<i class="fa-solid fa-check" aria-hidden="true"></i>':''}</div>`).join('')
+      : '<div class="sb-snone" role="status">לא נמצאו סביבות התואמות לחיפוש</div>';
+    list.hidden=false; f.setAttribute('aria-expanded','true');
+    const on=m[this.cActive];
+    if(on){ f.setAttribute('aria-activedescendant','sb-sopt-'+on.id);
+            const el=document.getElementById('sb-sopt-'+on.id); if(el)try{ el.scrollIntoView({block:'nearest'}); }catch(_){} }
+    else f.removeAttribute('aria-activedescendant');
+  },
+  comboKey(e){
+    const m=this.comboMatches();
+    if(e.key==='ArrowDown'){ e.preventDefault();
+      if(!this.cOpen){ this.comboOpen(); return; }
+      if(m.length)this.cActive=Math.min(m.length-1,this.cActive+1); this.comboPaint(); }
+    else if(e.key==='ArrowUp'){ e.preventDefault();
+      if(m.length)this.cActive=Math.max(0,this.cActive-1); this.comboPaint(); }
+    else if(e.key==='Enter'){ e.preventDefault();
+      const pick=m[this.cActive>=0?this.cActive:0]; if(pick)this.comboPick(pick.id); }
+    else if(e.key==='Escape'){
+      if(!this.cOpen&&!this.cq)return;
+      e.preventDefault(); e.stopPropagation();
+      if(this.cq){ e.target.value=''; this.comboType(''); } else this.comboClose(); }
+  },
+  comboClose(){ this.cOpen=false; this.cActive=-1; this.comboPaint(); },
+  // leaving the field closes the list — after a beat, so a click on an option
+  // (whose mousedown keeps the focus here) lands first
+  comboBlur(){ setTimeout(()=>{ if(document.activeElement===document.getElementById('sb-search'))return;
+    this.comboClose(); },150); },
+  comboPick(id){
+    const f=document.getElementById('sb-search');
+    this.cq=''; if(f){ f.value=''; f.blur(); }
+    this.comboClose(); this.select(id);
   },
   // with nothing to switch between there is nothing to search: one workspace
   // and no menu is drawn as a plain row, and the field says so rather than
@@ -16576,39 +16624,17 @@ const Env = {
     const f=document.getElementById('sb-search'); if(!f)return;
     f.disabled=!on; f.title=on?'':'יש לך גישה לסביבה אחת בלבד';
   },
-  filter(v){
-    this.q=String(v||'');
-    const needle=this.q.trim().toLocaleLowerCase();
-    let shown=0;
-    document.querySelectorAll('#ws-dd-list .ws-opt').forEach(b=>{
-      const hit=!needle||(b.dataset.name||'').includes(needle);
-      b.hidden=!hit; if(hit)shown++;
-    });
-    const none=document.getElementById('ws-dd-none'); if(none)none.hidden=shown>0;
-  },
-  _visibleOpts(){ return [...document.querySelectorAll('#ws-dd-list .ws-opt')].filter(b=>!b.hidden); },
-  /* Down from the field into the results, Enter to take the first match,
-     Escape to clear the search and then, a second time, to close. */
-  searchKey(e){
-    if(e.key==='ArrowDown'){ const o=this._visibleOpts(); if(o.length){ e.preventDefault(); o[0].focus(); } }
-    else if(e.key==='Enter'){ const o=this._visibleOpts(); e.preventDefault(); if(o.length)o[0].click(); }
-    else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation();
-      if(this.q){ e.target.value=''; this.filter(''); } else this._set(false); }
-  },
-  /* …and between the results with the arrows; up from the first goes back to
-     the field. Enter and Space are the button's own. */
+  _visibleOpts(){ return [...document.querySelectorAll('#ws-switch .ws-opt')]; },
+  // the switcher's own rows, walked with the arrows
   optKey(e){
     const o=this._visibleOpts(), i=o.indexOf(e.currentTarget);
     if(e.key==='ArrowDown'){ e.preventDefault(); if(i<o.length-1)o[i+1].focus(); }
-    else if(e.key==='ArrowUp'){ e.preventDefault();
-      if(i>0)o[i-1].focus(); else { const q=document.getElementById('sb-search'); if(q&&!q.disabled)q.focus(); } }
+    else if(e.key==='ArrowUp'){ e.preventDefault(); if(i>0)o[i-1].focus(); }
     else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); this.close(); }
   },
   // closed from the keyboard, the focus goes back to the button that opened it
   close(){ this._set(false); const b=document.getElementById('ws-btn'); if(b)try{ b.focus(); }catch(_){} },
-  _onDoc(ev){ const sw=document.getElementById('ws-switch'), sf=document.querySelector('.sb-search');
-    if(sf&&sf.contains(ev.target))return;           // typing in the search is not leaving the list
-    if(!sw||!sw.contains(ev.target)) Env._set(false); },
+  _onDoc(ev){ const sw=document.getElementById('ws-switch'); if(!sw||!sw.contains(ev.target)) Env._set(false); },
   toggle(e){ e&&e.stopPropagation(); this._set(!this.open); },
   /* Switching workspace leaves the drawer OPEN on a phone. It used to close it,
      which read as "done" when nothing had been chosen yet: the point of picking
