@@ -3093,6 +3093,11 @@ a[aria-disabled="true"]{opacity:.6;cursor:not-allowed}
 .mem-row:last-child{border-bottom:0}
 .mem-row .av{width:32px;height:32px;font-size:12px;margin:0;flex-shrink:0}
 .mem-row select{border:1px solid var(--border-strong);border-radius:6px;padding:5px 8px;font-family:inherit;font-size:12.5px}
+/* An address is Latin read left to right inside a right-to-left row: laid out
+   as RTL text it overflowed off the START of the line, so a phone showed
+   "to@mashcal.co.il" with the name half cut away. It is its own LTR run now,
+   aligned to the row's start, and cut with an ellipsis at its end. */
+.mem-mail{text-align:end;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mem-del{width:30px;height:30px;border-radius:6px;color:var(--text-light)}
 .mem-del:hover{background:#fdebed;color:var(--red)}
 .mem-add{display:flex;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
@@ -3497,8 +3502,16 @@ body.sb-collapsed .sb-toggle i{transform:rotate(180deg)}   /* flip arrow when th
      under the name and take the width instead of crushing it. Same for the
      invitation, whose two pickers and button were a single flex line. */
   .mem-row{flex-wrap:wrap;padding:10px 2px}
+  /* flex-wrap alone never wrapped anything: the name block is flex:1 with a
+     zero basis, so it asked for no width at all, the picker and the remove
+     button always "fitted" beside it, and it was the name, the address and
+     the role's description that got crushed into a column four lines tall.
+     Asking for the whole line beside the 32px avatar (+10px gap) is what
+     pushes the controls under it. */
+  .mem-row .mem-info{flex:1 1 calc(100% - 42px)}
   .mem-row select{flex:1 1 auto;min-height:38px}
-  .mem-row .brole-btn{flex:1 1 auto;max-width:none;min-height:38px}
+  /* the controls line up under the name, not under the avatar */
+  .mem-row .brole-btn{flex:1 1 auto;max-width:none;min-height:38px;margin-inline-start:42px}
   .mem-add .brole-btn{min-height:40px;max-width:none}
   .mem-perm select{flex:1 1 100%;min-height:38px}
   .brole-opt{padding:11px 10px}
@@ -17895,8 +17908,8 @@ const Members = {
     const can=!!(this.data&&this.data.can_manage);
     return this.data.members.map(m=>`<div class="mem-row">
       <span class="av" style="background:var(--primary)">${avatarInner(m)}</span>
-      <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13.5px">${esc(m.name)}${m.user_id===meId()?' <span style="color:var(--text-light);font-weight:400">(אתה)</span>':''}${m.is_active===false?' <span class="sa-badge off">לא פעיל</span>':''}</div>
-      <div style="font-size:11px;color:var(--text-light)">${esc(m.email||'')}</div>
+      <div class="mem-info" style="flex:1;min-width:0"><div style="font-weight:600;font-size:13.5px">${esc(m.name)}${m.user_id===meId()?' <span style="color:var(--text-light);font-weight:400">(אתה)</span>':''}${m.is_active===false?' <span class="sa-badge off">לא פעיל</span>':''}</div>
+      <div class="mem-mail" dir="ltr" style="font-size:11px;color:var(--text-light)">${esc(m.email||'')}</div>
       <div style="font-size:11px;color:var(--text-muted);margin-top:2px">${esc(BROLE_WHAT[m.role]||BROLE_HE[m.role]||m.role)}</div></div>
       ${can
         ? `${this.roleBtnHTML('mem-role-'+m.user_id,m.role,'הרשאת '+(m.name||''),'r=>Members.setRole('+m.user_id+',r)')}
