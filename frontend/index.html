@@ -22715,16 +22715,40 @@ async function removeFileFromList(e,taskId,colId,idx){
   // popover holding only its own upload button
   if(left.length) buildFilesPop(pop,taskId,colId); else closeCellPops();
 }
+/* More than one file at a time. The picker used to take one — "בלחיצה על
+   הוספת קובץ ... כרגע ניתן להוסיף רק אחד" — so a cell that needed five
+   documents was five trips through the same dialog.
+
+   The files go up one after another under the one cover, which names each in
+   turn, and the cell is written ONCE with all of them: five writes would be
+   five audit lines and five automation runs for what somebody did in one
+   gesture. A file too large is skipped by name (fileTooBig says why) rather
+   than ending the batch; one that fails to upload is counted and said, and the
+   ones that made it are still kept. */
 function uploadFileCell(taskId,colId){
-  const inp=document.createElement('input');inp.type='file';
-  inp.onchange=async()=>{const f=inp.files[0];if(!f)return;
-    if(fileTooBig(f))return;
-    busyCover('מעלה את '+(f.name||'הקובץ')+'…');
+  const inp=document.createElement('input');inp.type='file';inp.multiple=true;
+  inp.onchange=async()=>{
+    const files=[...(inp.files||[])].filter(f=>!fileTooBig(f));
+    if(!files.length)return;
+    const many=files.length>1;
+    busyCover('מעלה את '+(many?`${files.length} הקבצים`:(files[0].name||'הקובץ'))+'…');
     await paintFirst();                      // or the cover is never drawn
-    const fd=new FormData();fd.append('file',f);
-    try{const r=await fetch('/api/upload',{method:'POST',body:fd,headers:authHeaders()});if(!r.ok)throw 0;const data=await r.json();
-      const t=findAnyTask(taskId);const arr=((t.custom_fields||{})[colId]||[]).slice();arr.push(data);
-      await setCell(taskId,colId,arr);refreshRow(taskId,false,colId);toast('הקובץ הועלה');
+    const up=[]; let failed=0;
+    try{
+      for(let i=0;i<files.length;i++){
+        const f=files[i];
+        if(many)busyCover(`מעלה ${i+1} מתוך ${files.length}: ${f.name||'קובץ'}…`);
+        const fd=new FormData();fd.append('file',f);
+        try{const r=await fetch('/api/upload',{method:'POST',body:fd,headers:authHeaders()});if(!r.ok)throw 0;up.push(await r.json());}
+        catch(e){failed++;}
+      }
+      if(up.length){
+        const t=findAnyTask(taskId);const arr=((t.custom_fields||{})[colId]||[]).slice().concat(up);
+        await setCell(taskId,colId,arr);refreshRow(taskId,false,colId);
+      }
+      if(!failed) toast(many?`${up.length} קבצים הועלו`:'הקובץ הועלה');
+      else if(up.length) toast(`הועלו ${up.length} קבצים · ${failed} לא הועלו`);
+      else toast(many?'שגיאה בהעלאת הקבצים':'שגיאה בהעלאת הקובץ');
     }catch(e){toast('שגיאה בהעלאת הקובץ');}
     finally{ busyCoverDone(); }              // a failed upload must not leave the page covered
   };
@@ -32601,7 +32625,13 @@ const Chat = {
       setTimeout(()=>{ this._uploading=null; this.renderAtts(); }, wait);
     }
   },
-  attach(){ const inp=document.createElement('input'); inp.type='file'; inp.onchange=()=>{ this._upload(inp.files[0]); }; inp.click(); },
+  /* Several at once, one after another — the way a drop into the composer has
+     always taken them (onDrop). The button used to hand on files[0] alone, so
+     choosing four files in the picker attached the first and dropped the rest
+     without a word. In turn rather than together: _upload shows one file's
+     name at a time, and a fifth request racing four others is no faster. */
+  attach(){ const inp=document.createElement('input'); inp.type='file'; inp.multiple=true;
+    inp.onchange=async()=>{ for(const f of [...(inp.files||[])]) await this._upload(f); }; inp.click(); },
   // ---- drag & drop import (files + Outlook emails) ----
   /* Is this drag something we should take? Anything that did not start inside
      this app.
