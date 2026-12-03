@@ -1213,6 +1213,9 @@ body.dash-on-board #tb-clear,body.dash-on-board #toolbar .tb-sep{display:none}
 .group-head.collapsed .caret,.group-head.collapsed .g-drag{margin-top:2px}
 .group-head .g-menu-btn{margin-inline-start:4px;width:26px;height:26px;border-radius:6px;color:var(--text-light);opacity:0;transition:.12s;display:grid;place-items:center;font-size:14px}
 .group:hover .g-menu-btn{opacity:1}
+/* the ⋯ is invisible until the group is hovered, which a keyboard never does —
+   tabbing onto it, or being handed back to it when its menu closes, must show it */
+.group-head .g-menu-btn:focus-visible{opacity:1}
 .group-head .g-menu-btn:hover{background:var(--row-hover);color:var(--text)}
 /* ===== where the group will land, while it is still in the air =====
    Sortable leaves the group itself in the list as the placeholder, so the slot
@@ -9309,6 +9312,30 @@ async function togglePersonPop(e,taskId,uid){
   refreshRow(taskId,false,'assignees');
 }
 async function togglePerson(taskId,userId,add){
+  /* Several items ticked and this is one of them: they all get the people
+     this one ends up with, as one batch with one undo — the way a people
+     COLUMN is written in bulk (see BulkEdit). The circles were the one
+     column a bulk edit skipped, since they write through a route of their
+     own, one person at a time. */
+  if(typeof BulkEdit!=='undefined'&&BulkEdit.targets(taskId)){
+    const t=findAnyTask(taskId);
+    const prev=((t&&t.assignees)||[]).slice();
+    const cur=prev.map(a=>a.id);
+    const want=add?[...new Set(cur.concat(userId))]:cur.filter(x=>x!==userId);
+    /* The edited item shows the change at once, as setCell does for a
+       column. The bulk write is held while the picker is open and answered
+       later, so without this a quick second click read the circles from
+       before the first one — and sent a set without the person just added,
+       taking them off every ticked item again. Refused as a whole, the
+       rollback puts the circles back. */
+    if(t){
+      const named=id=>prev.find(a=>a.id===id)
+        ||((typeof boardPeople==='function'?boardPeople([]):[]).find(u=>u.id===id))||{id};
+      t.assignees=want.map(named);
+    }
+    await BulkEdit.run(taskId,'assignees',want,'assignees',()=>{ if(t)t.assignees=prev; });
+    return;
+  }
   try{const r=await api('/api/tasks/'+taskId+'/assignees',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id:userId,action:add?'add':'remove',actor_id:meId()})});
     const t=findAnyTask(taskId); if(t)t.assignees=r.assignees; toast(add?'נוסף אחראי':'הוסר אחראי');
   }catch(e){toast('שגיאה בשיוך');}
@@ -19617,7 +19644,7 @@ function groupHTML(g){
           <i class="fa-solid fa-caret-down caret" style="color:${col}" title="כיווץ/הרחבה"></i>
           <span class="g-nm"><span class="g-name${mayDrag?' g-handle':''}" style="color:${col}" ${mayDrag?'title="גרור לשינוי סדר"':''}>${esc(g.name)}</span>${sum}</span>
           <span class="g-count">${esc(count)}</span>
-          <button class="g-menu-btn" title="עריכת קבוצה" onclick="editGroup(${g.id})"><i class="fa-solid fa-ellipsis"></i></button>
+          <button class="g-menu-btn" title="פעולות קבוצה" aria-label="פעולות קבוצה" aria-haspopup="true" onclick="groupMenu(event,${g.id})"><i class="fa-solid fa-ellipsis"></i></button>
         </span></div>`
       : `<div class="group-head${shut?' collapsed':''}" data-gid=""><span class="gh-in">
           <i class="fa-solid fa-caret-down caret" style="color:${col}" title="כיווץ/הרחבה"></i>
@@ -29655,6 +29682,99 @@ async function addGroup(atTop){
     toast(said);await openBoard(st.board.id);
   }catch(e){ toast((e&&e.detail)||'שגיאה ביצירת קבוצה'); }
 }
+/* ===== תפריט הקבוצה — the group header's ⋯ =====
+   The ⋯ used to open the edit dialog straight away, which left nowhere to put
+   a second action. It opens a menu now, drawn like the board's own (rm-item
+   rows, a separator, the destructive entry last and red), with editing first
+   so the old single click is still one more click away and no further.
+
+   Duplicating is offered only to a board admin: it brings a new group into
+   being, which is the same line addGroup draws, and the server refuses
+   anyone else with 403 — so it is not shown to someone who would only be
+   told no. The «ללא קבוצה» bucket has no ⋯ at all, so it never gets here.
+
+   The popover infra does not answer Escape by itself (there is exactly one
+   document keydown listener, and it belongs to the modal), so the menu takes
+   its keys the way the dropdown pop does — a property on the pop — and hands
+   focus back to the ⋯ it came from, rather than leaving it on a node that is
+   about to be removed. */
+function groupMenu(e,gid){
+  e.stopPropagation();
+  if(!st.board)return;
+  const g=(st.board.groups||[]).find(x=>x.id===gid); if(!g)return;
+  const anchor=e.currentTarget;
+  const dup=isBoardAdmin()?`<div class="pop-sub">
+      <button class="rm-item" aria-haspopup="true" onclick="togglePopSub(event)"><i class="fa-regular fa-copy"></i> שכפול קבוצה<i class="fa-solid fa-chevron-left pop-sub-caret"></i></button>
+      <div class="pop-subm">
+        <button class="rm-item" onclick="closeCellPops();duplicateGroup(${+gid},false)"><i class="fa-solid fa-list-check"></i> שכפול משימות</button>
+        <button class="rm-item" onclick="closeCellPops();duplicateGroup(${+gid},true)"><i class="fa-regular fa-comments"></i> שכפול משימות ועדכונים</button>
+      </div>
+    </div>`:'';
+  const html=`<div class="row-menu" onclick="event.stopPropagation()">
+    <button class="rm-item" onclick="closeCellPops();editGroup(${+gid})"><i class="fa-solid fa-pen"></i> עריכת קבוצה</button>
+    ${dup}
+    <div class="rm-sep"></div>
+    <button class="rm-item danger" onclick="closeCellPops();deleteGroup(${+gid})"><i class="fa-solid fa-trash"></i> מחיקת קבוצה</button>
+  </div>`;
+  const pop=openCellPop(anchor,html,'row-menu-pop');
+  if(!pop)return;
+  pop.onkeydown=ev=>{
+    if(ev.key!=='Escape')return;
+    ev.preventDefault(); ev.stopPropagation();
+    // an open flyout closes first, the way a second-level menu is expected to
+    const open=ev.target.closest&&ev.target.closest('.pop-sub.open');
+    if(open){ open.classList.remove('open'); const b=open.querySelector(':scope > .rm-item'); if(b)b.focus(); return; }
+    closeCellPops(); if(anchor&&anchor.isConnected&&anchor.focus)anchor.focus();
+  };
+  // opened from the keyboard, the next Tab would otherwise go on down the page
+  // and never reach a menu appended at the end of <body>
+  const first=pop.querySelector('.rm-item'); if(first)first.focus();
+}
+/* Duplicating a group can take a while on a big one (every item, sub-item
+   and, when asked, every update is copied on the server), which is exactly
+   when a second click happens. Two guards, for two different repeats:
+   _groupDupBusy ignores a click on a group whose copy is still running, and
+   the request_id — minted once per click, never per attempt — lets the
+   server recognise a retried request as the same click rather than make a
+   second copy of it. */
+const _groupDupBusy=new Set();
+function _groupDupRequestId(){
+  try{ if(window.crypto&&typeof crypto.randomUUID==='function')return crypto.randomUUID(); }catch(_){}
+  // an older browser, or a page served over plain http where randomUUID is
+  // withheld: still unique enough to name one click
+  return 'gd-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12)+Math.random().toString(36).slice(2,12);
+}
+async function duplicateGroup(gid,withUpdates){
+  if(!st.board||_groupDupBusy.has(gid))return;
+  const boardId=st.board.id;
+  const request_id=_groupDupRequestId();
+  _groupDupBusy.add(gid);
+  toast('משכפל את הקבוצה…');
+  try{
+    const r=await api('/api/groups/'+gid+'/duplicate',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({with_updates:!!withUpdates,request_id})});
+    /* The counts, in words, and only those that are not zero — "0 עדכונים"
+       after choosing to copy without updates would read as something lost. */
+    const n=k=>+((r&&r[k])||0);
+    const parts=[];
+    if(n('items')) parts.push(n('items')===1?'משימה אחת':n('items')+' משימות');
+    if(n('subitems')) parts.push(n('subitems')===1?'תת־משימה אחת':n('subitems')+' תתי־משימות');
+    if(n('updates')) parts.push(n('updates')===1?'עדכון אחד':n('updates')+' עדכונים');
+    const name=r&&r.group&&r.group.name;
+    toast((name?`הקבוצה "${name}" נוצרה`:'הקבוצה שוכפלה')+(parts.length?' · '+parts.join(', '):''));
+    /* The whole board is asked for again, as saveGroup does, rather than the
+       group being spliced in here: the server decides where the copy sits
+       (right under the original, the groups after it shifted down) and how
+       many rows it holds, and on a paged board group_counts is the only
+       honest count of a group whose rows have not all arrived. Skipped if
+       the user has moved to another board in the meantime. */
+    if(st.board&&st.board.id===boardId) await openBoard(boardId);
+  }catch(e){
+    toast((e&&typeof e.detail==='string'&&e.detail)||'שכפול הקבוצה נכשל');
+  }finally{
+    _groupDupBusy.delete(gid);
+  }
+}
 function editGroup(gid){
   const g=(st.board.groups||[]).find(x=>x.id===gid); if(!g)return;
   const groups=(st.board.groups||[]).slice().sort((a,b)=>a.position-b.position);
@@ -32723,7 +32843,7 @@ const Chat = {
     if(a.action==='undo')return 'ביטל/ה שינוי ב'+this.fieldHe(a.field);
     return `שינה/תה ${this.fieldHe(a.field)}: <span class="log-old">${esc(this.transVal(a.field,a.old))}</span> ← <span class="log-new">${esc(this.transVal(a.field,a.new))}</span>`;
   },
-  fieldHe(f){ if(!f)return ''; const m={title:'כותרת',status:'סטטוס',priority:'עדיפות',due_date:'תאריך יעד',group:'קבוצה'}; if(m[f])return m[f]; if(f.startsWith('col:')){const c=customColumns().find(x=>x.id===f.slice(4));return 'עמודה '+(c?'"'+c.title+'"':'');} return f; },
+  fieldHe(f){ if(!f)return ''; const m={title:'כותרת',status:'סטטוס',priority:'עדיפות',due_date:'תאריך יעד',group:'קבוצה',assignees:'אחראים'}; if(m[f])return m[f]; if(f.startsWith('col:')){const c=customColumns().find(x=>x.id===f.slice(4));return 'עמודה '+(c?'"'+c.title+'"':'');} return f; },
   /* A custom column's history is stored as JSON, so "empty" arrives as the
      STRING "null" and a text value arrives wrapped in quotes. Comparing against
      null never matched the string, which is why cells that were cleared showed

@@ -98,6 +98,7 @@ const stubs = {
   renderView: () => {}, advAnswerStale: () => {}, pagedSortStale: () => {},
   Chat: {markOpenRow: () => {}, fieldHe: f => f},
   fdatetime: v => String(v), avatarInner: () => 'A',
+  boardPeople: () => [{id: 5, name: 'א'}, {id: 6, name: 'ב'}, {id: 7, name: 'ג'}],
 };
 const names = Object.keys(stubs);
 const BULK = liftLine('const BULK_UNWRITABLE_TYPES=') + '\n' + lift('const BulkEdit={');
@@ -247,6 +248,50 @@ const u2 = calls.find(x => /\/undo$/.test(x.url));
 ck('"בטל הכל" sends the undo for its own batch',
    !!u2 && u2.url === '/api/boards/7/bulk-update/' + encodeURIComponent(weird) + '/undo', u2 && u2.url);
 ck('…and reads the log again', BoardLog.rendered >= 1);
+
+/* ── the built-in אחראים goes through the same door ──
+   Its circles write through a route of their own, one person at a time, and
+   were the one column a bulk edit skipped (asked for 2026-12-03, "בכל סוג
+   עמודה"). With several ticked, the toggle sends the whole set the edited
+   item ends up with; with one ticked it is the single route, as before. */
+reset();
+const fnSrc = name => { const m = new RegExp(`\\nasync function ${name}\\(([^)]*)\\)\\{[\\s\\S]*?\\n\\}`).exec(src);
+                        if (!m) throw new Error(name + ' not found'); return m[0]; };
+const togglePerson = new Function(...names, 'BulkEdit', 'meId', fnSrc('togglePerson') + '\nreturn togglePerson;')
+  (...names.map(k => stubs[k]), BulkEdit, () => 1);
+tasks.set(1, {id: 1, parent_id: null, assignees: [{id: 5}]});
+st.selected = new Set([1, 2]);
+await togglePerson(1, 6, true);
+let ab = bulkCalls().find(c => c.body.field === 'assignees');
+ck('adding a person on a ticked item sends one bulk edit for all of them',
+   !!ab && JSON.stringify(ab.body.task_ids) === '[1,2]', ab && JSON.stringify(ab.body));
+ck('…carrying the whole set the edited item ends up with', ab && JSON.stringify(ab.body.value) === '[5,6]',
+   ab && JSON.stringify(ab.body.value));
+reset();
+await togglePerson(1, 5, false);
+ab = bulkCalls().find(c => c.body.field === 'assignees');
+// the item already shows the 6 the click above added, so taking 5 off leaves 6
+ck('removing one sends the set without them', ab && JSON.stringify(ab.body.value) === '[6]', ab && JSON.stringify(ab.body));
+/* two quick clicks while the picker is open: the second builds on the
+   first, so both people go, in one request */
+reset();
+tasks.set(1, {id: 1, parent_id: null, assignees: [{id: 5}]});
+st.selected = new Set([1, 2]);
+pops = [{_anchor: {tid: 1}}];
+await togglePerson(1, 6, true);
+await togglePerson(1, 7, true);
+ck('the edited item shows both at once', JSON.stringify(tasks.get(1).assignees.map(a => a.id)) === '[5,6,7]',
+   JSON.stringify(tasks.get(1).assignees));
+pops = [];
+await sleep(900);
+ab = bulkCalls().filter(c => c.body.field === 'assignees');
+ck('…and one request carries both people', ab.length === 1 && JSON.stringify(ab[0].body.value) === '[5,6,7]',
+   JSON.stringify(ab.map(c => c.body.value)));
+reset();
+st.selected = new Set([1]);
+await togglePerson(1, 6, true);
+ck('one item ticked: the single route, and no bulk edit',
+   bulkCalls().length === 0 && calls.some(c => c.url === '/api/tasks/1/assignees'), JSON.stringify(calls.map(c => c.url)));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

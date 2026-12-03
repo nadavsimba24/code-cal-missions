@@ -35146,6 +35146,17 @@ def _revert_field(db, task, field, old):
         return _restore_choice(db, task, field, old)
     if field == "due_date":
         task.due_date = datetime.fromisoformat(old) if old else None; return True
+    if field == "assignees":
+        # Back to the people the row names — those who may still be put on
+        # it. Somebody removed from the board since is not put back onto an
+        # item of a board they no longer belong to.
+        # …nor onto an item they can no longer open (unless the circles are
+        # the board's permission column, where being in them IS the access)
+        board = db.query(Board).filter(Board.id == task.board_id).first()
+        ids = [u for u in _assignee_ids_logged(old) if _can_be_assigned(db, task.board_id, u)
+               and (_board_perm_col(board) == "assignees" or _item_visible_to(db, task, u))]
+        task.assignees = db.query(User).filter(User.id.in_(ids)).all() if ids else []
+        return True
     if field and field.startswith("col:"):
         cid = field[4:]; cf = dict(task.custom_fields or {})
         val = json.loads(old) if old not in (None, "", "null") else None
@@ -35254,6 +35265,13 @@ def undo_activity(log_id: int, data: dict, actor_id: int = Depends(current_user_
                 _cf[_col["id"]] = _merge_link_ids(db, _old, _cf.get(_col["id"]) or [],
                                                   None, _is_multi(_col))
                 task.custom_fields = _cf
+        elif (log.field_name == "assignees"
+              and _bulk_current(task, "assignees") != _bulk_logged("assignees", log.new_value)):
+            # The circles route writes no log line, so a person added to the
+            # item since this row is invisible in the log — and putting the
+            # row's old set back would take them off without a word. Refused,
+            # as the bulk undo refuses it.
+            raise HTTPException(409, "האחראים שונו מאז השינוי הזה — הביטול היה דורס את השינוי המאוחר")
         elif not _revert_field(db, task, log.field_name, log.old_value):
             raise HTTPException(400, "שדה לא נתמך לביטול")
         _audit(db, task.id, "undo", field=log.field_name, old=log.new_value, new=log.old_value, user_id=user.id)
@@ -35376,6 +35394,18 @@ def _bulk_body(board, field, value):
         except ValueError:
             raise HTTPException(400, "התאריך אינו תקין")
         return {"due_date": str(value)}, None
+    if field == "assignees":
+        # The whole set, the way a people COLUMN is written in bulk: the
+        # ticked items end up with exactly the people the edited one has.
+        # Whether each person may be put on each item is the item's question
+        # and is answered per item (_bulk_assign); what is wrong for every
+        # item alike is answered here.
+        if value in (None, ""):
+            value = []
+        if not isinstance(value, list) or any(isinstance(u, bool) or not isinstance(u, int)
+                                               for u in value):
+            raise HTTPException(400, "רשימת האחראים אינה תקינה")
+        return {"assignee_ids": list(dict.fromkeys(value))}, None
     if field.startswith("col:") and len(field) > 4:
         cid = field[4:]
         col = next((c for c in ((board.settings or {}).get("columns") or [])
@@ -35390,6 +35420,84 @@ def _bulk_body(board, field, value):
     raise HTTPException(400, "שדה לא נתמך בעדכון מרובה")
 
 
+def _bulk_assign(tid, want, request=None, background=None, actor_id=None):
+    """Give one item exactly the people `want`, as one bulk edit's step.
+
+    update_task writes no assignees — the circles have always gone through
+    POST /api/tasks/{id}/assignees one person at a time — so the bulk edit
+    does here, for one item, what that route does: the same edit permission,
+    the same two refusals for a person who may not be put on this item, the
+    same notification and mail to whoever is newly on it, the same rules set
+    off. And one audit row, which that route does not write and an undo
+    needs. Raises HTTPException to skip the item, as update_task does."""
+    with Session(engine) as db:
+        task = db.query(Task).filter(Task.id == tid).first()
+        if not task:
+            raise HTTPException(404, "task not found")
+        _require_item_edit(db, task, actor_id)
+        before = {u.id for u in task.assignees}
+        if before == set(want):
+            return
+        added = [u for u in want if u not in before]
+        removed = sorted(before - set(want))
+        users = {u.id: u for u in db.query(User).filter(User.id.in_(want)).all()} if want else {}
+        board = db.query(Board).filter(Board.id == task.board_id).first()
+        for uid in added:
+            u = users.get(uid)
+            if u is None:
+                raise HTTPException(404, "המשתמש לא נמצא")
+            # the reason in the words _not_taggable_reason tells apart — a
+            # deactivated member is not "not on the board"
+            why = _not_taggable_reason(db, task.board_id, uid)
+            if why:
+                raise HTTPException(403, f"{u.name} — {why}")
+            if (_board_perm_col(board) != "assignees"
+                    and not _item_visible_to(db, task, uid)):
+                raise HTTPException(403, f"ל{u.name} אין גישה לפריט זה")
+        # For the two assigned roles the circles ARE the hold on an item:
+        # assigned_only sees it through them, assigned_editor edits it through
+        # them. Taking yourself out loses that. One at a time it is a choice
+        # made on one item; in bulk it is thirty items lost in one click, with
+        # an undo the actor can no longer run (it re-checks their edit right).
+        # So a bulk edit does not do it — the single route still does. A
+        # per-item override that grants edit outright keeps them in, as
+        # _item_perm reads it.
+        if (actor_id in removed and _board_perm_col(board) == "assignees"
+                and _board_role(db, task.board_id, actor_id) in ("assigned_only", "assigned_editor")
+                and (task.permissions or {}).get(str(actor_id)) not in ("edit", "delete")):
+            raise HTTPException(403, "הסרת עצמך מהאחראים תסתיר או תנעל ממך את הפריט — "
+                                     "אפשר לעשות זאת בכל פריט בנפרד")
+        old_rows = [{"id": u.id, "name": u.name} for u in sorted(task.assignees, key=lambda x: x.id)]
+        task.assignees = [users[u] for u in want if u in users]
+        new_rows = [{"id": u.id, "name": u.name} for u in sorted(task.assignees, key=lambda x: x.id)]
+        _audit(db, task.id, "update", "assignees", json.dumps(old_rows, ensure_ascii=False),
+               json.dumps(new_rows, ensure_ascii=False), actor_id)
+        _mail = []
+        if added and _board_notify_on(board):
+            actor_u = db.query(User).filter(User.id == actor_id).first()
+            for uid in added:
+                if uid == actor_id:
+                    continue
+                _notify(db, uid, "assign", "שויכת למשימה",
+                        f"{(actor_u.name + ' ') if actor_u else ''}שייך/ה אותך למשימה '{task.title}'.",
+                        board_id=task.board_id, task_id=task.id)
+                _mail.append(_item_mail(db, uid, task, board, actor_id, "assign",
+                                        _app_base_url(request)))
+        # one event per person, as the single route fires them: a rule "when
+        # דנה is assigned" reads the event's user_id, and one event for three
+        # people would answer it for the first of them only
+        for uid in added:
+            _run_automations(db, task, _event("person_assigned", "item", user_id=uid,
+                                              user_ids=[uid]), actor_id)
+        for uid in removed:
+            _run_automations(db, task, _event("person_unassigned", "item", user_id=uid,
+                                              user_ids=[uid]), actor_id)
+        _bid = task.board_id
+        db.commit()
+        _queue_item_mails(background, _mail)
+        bus.publish("task.changed", board_id=_bid, task_id=tid, actor_id=actor_id)
+
+
 def _bulk_current(task, field):
     """What an item's `field` holds now, in the words its audit row uses —
     so "is it still what the batch wrote" is a comparison of like with like."""
@@ -35400,11 +35508,27 @@ def _bulk_current(task, field):
     if field == "due_date":
         d = _naive_utc(task.due_date)
         return d.isoformat() if d else None
+    if field == "assignees":
+        return json.dumps(sorted(u.id for u in task.assignees))
     return json.dumps((task.custom_fields or {}).get(field[4:]), ensure_ascii=False)
+
+
+def _assignee_ids_logged(value):
+    """The ids an "assignees" audit row names. The row keeps {id, name} so the
+    log can print names (Chat.transVal reads `name`), and a person renamed
+    since is still the same person — so they are compared by id alone."""
+    try:
+        d = json.loads(value) if value not in (None, "") else []
+    except (TypeError, ValueError):
+        return []
+    return sorted({x.get("id") if isinstance(x, dict) else x for x in (d or [])
+                   if isinstance(x, int) or (isinstance(x, dict) and isinstance(x.get("id"), int))})
 
 
 def _bulk_logged(field, value):
     """An audit row's value read the way _bulk_current reads the item."""
+    if field == "assignees":
+        return json.dumps(_assignee_ids_logged(value))
     if field in ("status", "priority"):
         return value or ""
     if field == "due_date":
@@ -35518,8 +35642,12 @@ def bulk_update(board_id: int, data: dict, request: Request = None,
         marker = {"batch": batch_id, "task_id": tid, "field": field, "rows": []}
         tok = _BULK_AUDIT.set(marker)
         try:
-            update_task(tid, one, request=request, background=background,
-                        actor_id=actor_id)
+            if field == "assignees":
+                _bulk_assign(tid, body["assignee_ids"], request=request,
+                             background=background, actor_id=actor_id)
+            else:
+                update_task(tid, one, request=request, background=background,
+                            actor_id=actor_id)
         except HTTPException as e:
             skipped.append({"id": tid, "reason": _http_reason(e)})
             continue
