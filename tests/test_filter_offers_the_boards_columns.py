@@ -86,7 +86,9 @@ def test_a_column_taken_off_the_board_is_not_offered():
     fn = fn[:fn.index("\nfunction ")]
     # the built-ins are filtered, and "שם הפריט" is deliberately exempt
     assert "advColGone" in fn, fn
-    assert "f.id==='title'||!gone(f.id)" in fn, fn
+    # …and, since a built-in can carry a per-user permission too, one the
+    # reader may not see is dropped beside the one taken off the board
+    assert "f.id==='title'||(!gone(f.id)&&!advColHidden(f.id))" in fn, fn
     # a custom column is dropped for permission only: it cannot be hidden
     # (see HIDEABLE_BUILTIN_COLS), it is removed from the board's own list,
     # so a second guard here would be a line that can never run

@@ -1558,14 +1558,20 @@ def dashboard(user_id: int = Depends(current_user_id)):
         overdue = 0
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         for t in tasks:
+            # a board that keeps a built-in from this person keeps it out of
+            # their totals too — a count by status is the status, summed
+            _un = _unseen_builtins_on(db, t.board_id, user_id)
             s = t.status.value if hasattr(t.status, 'value') else t.status
             p = t.priority.value if hasattr(t.priority, 'value') else t.priority
-            by_status[s] = by_status.get(s, 0) + 1
-            by_priority[p] = by_priority.get(p, 0) + 1
+            if "status" not in _un:
+                by_status[s] = by_status.get(s, 0) + 1
+            if "priority" not in _un:
+                by_priority[p] = by_priority.get(p, 0) + 1
             due = t.due_date
             if due and hasattr(due, 'tzinfo') and due.tzinfo:
                 due = due.replace(tzinfo=None)
-            if due and due < now and s not in ("done", "cancelled"):
+            if (due and due < now and s not in ("done", "cancelled")
+                    and not _un & {"due", "status"}):
                 overdue += 1
         citizen_open = db.query(CitizenRequest).filter(
             CitizenRequest.status.in_(["new", "assigned", "in_progress"])
@@ -2947,6 +2953,93 @@ def _col_perm(col, user_id, board_role):
     caps = _board_caps(board_role)
     return "edit" if "edit" in caps else ("view" if "view" in caps else "none")
 
+
+# The four built-in columns are Task fields rather than custom_fields, so they
+# have no column dict to carry a "perms" map. Their per-user overrides live
+# beside the columns instead, in settings["builtin_perms"] —
+# {"status": {"<user_id>": "none"|"view"|"edit"}, ...} — and are answered here
+# by handing _col_perm a stand-in dict, so the role default (the ASSIGNED_ROLES
+# rule included) is the same code for a built-in as for a custom column. Two
+# copies of that default would drift, and the first one to drift is a leak.
+# The keys are HIDEABLE_BUILTIN_COLS (defined with מחק עמודה, further down —
+# read at call time): "item" (שם הפריט) is deliberately not one of them, as it
+# is the item itself and a row with its title withheld is not a row anybody can
+# work with.
+
+
+# The custom_fields keys a built-in keeps beside its Task field: what a
+# board-defined status or priority is called and coloured, and the "nobody has
+# chosen yet" flag. They ARE the built-in's value as the cell draws it, so they
+# are withheld and write-protected with it.
+_BUILTIN_CF_KEYS = {
+    "status": ("status_key", "status_label", "status_color", "status_unset"),
+    "priority": ("priority_key", "priority_label", "priority_color", "priority_unset"),
+}
+
+
+def _builtin_col_perm(settings, key, user_id, board_role):
+    """Effective permission on built-in column `key` for a user: none|view|edit.
+
+    `settings` may be the board or its settings dict — call sites have one or
+    the other in hand, and making them fetch the other is a query for nothing.
+    """
+    if hasattr(settings, "settings"):
+        settings = settings.settings
+    perms = ((settings or {}).get("builtin_perms") or {}).get(key) or {}
+    return _col_perm({"perms": perms if isinstance(perms, dict) else {}},
+                     user_id, board_role)
+
+
+def _unseen_builtins(settings, user_id, board_role):
+    """The built-in keys this reader may not see at all — empty for the system
+    (user_id None), which reads everything, as it does for custom columns."""
+    if user_id is None:
+        return set()
+    return {k for k in sorted(HIDEABLE_BUILTIN_COLS)
+            if _builtin_col_perm(settings, k, user_id, board_role) == "none"}
+
+
+def _builtin_write_refused(settings, fields, user_id, board_role):
+    """The first built-in among `fields` this writer may not change, or None.
+
+    `fields` is what the request is about to write, named by built-in key
+    ("due", not "due_date"). Automations call the write paths with no user and
+    are not limited — a rule is the board admin's decision, not the person
+    whose change happened to fire it.
+    """
+    if user_id is None:
+        return None
+    for k in sorted(HIDEABLE_BUILTIN_COLS):
+        if k in fields and _builtin_col_perm(settings, k, user_id, board_role) != "edit":
+            return k
+    return None
+
+
+def _redact_builtins(d, unseen):
+    """Blank the built-in fields of a serialized item the reader may not see.
+
+    Blanked rather than dropped: the browser reads every one of these keys on
+    every row, and a missing key reads as undefined where an empty value reads
+    as "nothing set" — which is what the reader is meant to believe they know.
+    """
+    if not unseen:
+        return d
+    # only the keys this shape carries — a picker row has no due date, and
+    # must not grow one because it was redacted
+    for k, blank in (("status", None), ("priority", None),
+                     ("assignees", []), ("due_date", None)):
+        if (k if k != "due_date" else "due") in unseen and k in d:
+            d[k] = blank
+    # A board-defined status or priority keeps its key, label and colour in
+    # custom_fields (see _apply_status_key / _resolve_priority), so blanking
+    # the field alone would leave "מאושר" readable one key over.
+    cf = d.get("custom_fields")
+    if isinstance(cf, dict):
+        for k in unseen:
+            for ck in _BUILTIN_CF_KEYS.get(k, ()):
+                cf.pop(ck, None)
+    return d
+
 def _filter_columns(b, user_id, role, known=None, fields=None):
     """(known, fields) — every filterable column on the board, and the subset
     this reader may ask about.
@@ -2973,15 +3066,24 @@ def _filter_columns(b, user_id, role, known=None, fields=None):
         known[cid] = kind
         if user_id is None or _col_perm(c, user_id, role) != "none":
             fields[cid] = kind
+    # The built-ins arrive in the caller's base, and one this reader may not
+    # see leaves `fields` while staying in `known` — so a rule about it is
+    # reported as "you may not see it", not as "the column is gone", exactly
+    # as a hidden custom column is.
+    for k in _unseen_builtins(b, user_id, role):
+        fields.pop(k, None)
     return known, fields
 
 
 def _unseen_col_ids(b, user_id, role):
-    """Column ids on this board that this reader may not see at all."""
+    """Column ids on this board that this reader may not see at all — the
+    built-in keys included, so a saved view's sort, layout and filter about a
+    withheld built-in are redacted by the same code as a custom column's."""
     if user_id is None:
         return set()
-    return {str(c.get("id")) for c in ((b.settings or {}).get("columns") or [])
-            if _col_perm(c, user_id, role) == "none"}
+    return ({str(c.get("id")) for c in ((b.settings or {}).get("columns") or [])
+             if _col_perm(c, user_id, role) == "none"}
+            | _unseen_builtins(b, user_id, role))
 
 
 @app.get("/api/boards")
@@ -3344,6 +3446,19 @@ def _serialize_task(t, db, with_subs=True, user_id=None, board_role=None, column
         # whose status somebody flipped has not been answered.
         "last_comment_at": last_comment_at,
     }
+    # The built-in half of the same rule: a built-in this viewer may not see
+    # (settings["builtin_perms"]) is blanked here, in the one serializer every
+    # board read, item read, paged row and write response goes through. Worked
+    # out once per board, viewer and role, like the plan above — and read off
+    # the item's OWN board, since a far item carries its own board's overrides.
+    if user_id is not None:
+        _bk = ("_builtin_unseen", t.board_id, user_id, board_role)
+        _bu = _pre.get(_bk)
+        if _bu is None:
+            _bb = db.get(Board, t.board_id) if t.board_id is not None else None
+            _bu = _unseen_builtins(_bb, user_id, board_role) if _bb is not None else set()
+            _pre[_bk] = _bu
+        _redact_builtins(d, _bu)
     # A cell whose words nobody could match to a record is not an empty cell:
     # the value is still there, on the conversion, waiting for somebody to say
     # what it meant. It is carried beside custom_fields rather than inside it
@@ -7287,7 +7402,39 @@ def _widget_state(db, d, w, user_id, *, visible=None):
             continue
         if _col_perm(col, user_id, roles.get(bid)) == "none":
             return "blocked"
+    # The built-ins the widget reads are not in `cols` — they need no mapping
+    # (_DASH_BUILTIN_FIELDS) — but a board can still keep one from this reader
+    # (settings["builtin_perms"]), and a count by סטטוס over a board that
+    # withholds סטטוס is that status, summed. Same answer as a custom column:
+    # the whole widget goes dark.
+    if user_id is not None:
+        want = _widget_builtins(d, w)
+        if want:
+            for bid in boards:
+                fb = db.query(Board).filter(Board.id == bid).first()
+                if fb is not None and want & _unseen_builtins(fb, user_id, roles.get(bid)):
+                    return "blocked"
     return "needs_fix" if (missing or unmapped) else "ok"
+
+
+def _widget_builtins(d, w):
+    """The built-in columns a widget reads: named outright by a measure or a
+    filter, or through a chart's dimension or split (person → assignees,
+    date → due — see _DIM_BUILTIN_FIELD). A MIRROR of a built-in is not here:
+    a measure refuses one as not a number (_dash_mirror_numbers), and a list
+    cell reads it through _mirror_cells, which drops a withheld one per item.
+
+    The date dimension counts even where a board maps `__date__` to a column
+    of its own: the answer is the stricter one, and a widget a reader may
+    not open is a smaller harm than a figure drawn from a field they were
+    refused.
+    """
+    keys = _widget_field_keys(d, w)
+    out = {k for k in keys if k in HIDEABLE_BUILTIN_COLS}
+    for k in keys:
+        if k in _DIM_BUILTIN_FIELD:
+            out.add(_DIM_BUILTIN_FIELD[k][0])
+    return out
 
 
 
@@ -10382,6 +10529,9 @@ def _col_sort_values(db, b, key, rows, user_id, role, today):
     off = {str(k) for k in (settings.get("col_hidden") or [])}
     if key in ("assignees", "status", "priority", "due") and key in off:
         return None
+    # …and a built-in this reader is kept from (settings["builtin_perms"])
+    if key in _unseen_builtins(b, user_id, role):
+        return None
     if key == "item":
         return {t.id: (t.title or "").lower() for t in rows}
     if key == "assignees":
@@ -10748,6 +10898,18 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         want_people = {int(x) for x in (data.get("people") or []) if str(x).isdigit()}
         want_status = str(data.get("status") or "")
         want_prio = str(data.get("priority") or "")
+        # A built-in this reader may not see is not one the toolbar may narrow
+        # by either — the rows that come back would answer the question the
+        # cell was withheld to keep from them. Ignored rather than refused, as
+        # FILTER_COLUMN_POLICY's default skips a hidden column in the tree:
+        # the reader gets MORE rows, and learns nothing.
+        _bunseen = _unseen_builtins(b, user_id, my_role)
+        if "status" in _bunseen:
+            want_status = ""
+        if "priority" in _bunseen:
+            want_prio = ""
+        if "assignees" in _bunseen:
+            want_people = set()
 
         # ── what the free-text box actually searches ─────────────────────
         # "רשות" is a column on the board, and somebody typing a municipality
@@ -10811,7 +10973,8 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
             somebody could be typing, and see _searchable_words for why a tick
             is the one that is matched whole."""
             hay = [(t.title or ""), (t.description or ""), str(t.item_uid or "")]
-            hay += [u.name or "" for u in t.assignees]
+            if "assignees" not in _bunseen:
+                hay += [u.name or "" for u in t.assignees]
             exact = []
             cf = t.custom_fields or {}
             cells = [(cf.get(cid), ct, status_vocab.get(cid)) for cid, ct in search_cols]
@@ -11003,6 +11166,10 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
             "title": lambda t: _he_collate_key((t.title or "").lower()),
         }
         want_sort = str(data.get("sort") or "")
+        # the toolbar's sort by a withheld built-in comes off for the reason
+        # the header's does below: the order of the rows would read it out
+        if want_sort in _bunseen:
+            want_sort = ""
 
         # A header's sort wins over the toolbar's, as it does in the browser
         # (colSort first, else f.sort). Only for the paged answer: `ids_only`
@@ -11815,8 +11982,20 @@ def get_board(board_id: int, user_id: int = Depends(current_user_id)):
             "sub_only": (b.settings or {}).get("sub_only", []),
             # one map for the whole board — a column's permission is the same on
             # every item (see _serialize_task)
-            "col_perms": ({c["id"]: _col_perm(c, user_id, my_role) for c in columns}
+            #
+            # The four built-ins ride in the same map under their own keys
+            # ("status", "assignees", ...), answered by _builtin_col_perm, so
+            # the browser asks one question of every column whatever kind it
+            # is.
+            "col_perms": ({**{c["id"]: _col_perm(c, user_id, my_role) for c in columns},
+                           **{k: _builtin_col_perm(b, k, user_id, my_role)
+                              for k in sorted(HIDEABLE_BUILTIN_COLS)}}
                           if user_id is not None else {}),
+            # The raw override map behind those four, for the screen that edits
+            # it — and only for whoever may edit it. It names which OTHER people
+            # are kept from a column, which is not a member's business.
+            **({"builtin_perms": (b.settings or {}).get("builtin_perms") or {}}
+               if user_id is None or my_role == "admin" else {}),
             "col_widths": (b.settings or {}).get("col_widths", {}),
             # the sub-item table's own widths; a column not named here falls
             # back to its item-table width (see subColgroupHTML)
@@ -15375,7 +15554,10 @@ def board_status_usage(board_id: int, actor_id: int = Depends(current_user_id)):
         rows = _status_usage_rows(db, b)
         cols = [c for c in ((b.settings or {}).get("columns") or [])
                 if c.get("type") == "status" and c.get("id")]
-        return {"statuses": _board_status_usage(db, b, rows),
+        # …except where the board keeps its סטטוס from this reader: the
+        # counts per status are then the column's content, and they get none
+        return {"statuses": ({} if "status" in _unseen_builtins(b, actor_id, _role)
+                             else _board_status_usage(db, b, rows)),
                 "columns": {str(c["id"]): _status_col_usage(db, b, c, rows)
                             for c in cols}}
 
@@ -16173,16 +16355,20 @@ def view_trashed_task(board_id: int, task_id: int, actor_id: int = Depends(curre
         users = {u.id: u.name for u in db.query(User).all()}
         subs = _deleted_tasks_q(db).filter(Task.parent_id == task_id).order_by(Task.position).all()
         comments = db.query(Comment).filter(Comment.task_id == task_id).count()
-        return {"id": t.id, "title": t.title, "description": t.description,
+        # the bin shows an item as the board did — a built-in kept from this
+        # reader there is kept from them here (a copy of custom_fields, since
+        # the redaction pops keys and this is the stored dict)
+        return _redact_builtins({"id": t.id, "title": t.title, "description": t.description,
                 "status": t.status.value if hasattr(t.status, "value") else t.status,
                 "priority": t.priority.value if hasattr(t.priority, "value") else t.priority,
                 "due_date": t.due_date,
-                "custom_fields": t.custom_fields or {},
+                "custom_fields": dict(t.custom_fields or {}),
                 "assignees": [{"id": u.id, "name": u.name, "avatar_url": u.avatar_url}
                               for u in (t.assignees or [])],
                 "deleted_at": t.deleted_at, "deleted_by_name": users.get(t.deleted_by, "—"),
                 "comment_count": comments,
-                "subs": [{"id": x.id, "title": x.title} for x in subs]}
+                "subs": [{"id": x.id, "title": x.title} for x in subs]},
+            _unseen_builtins_on(db, board_id, actor_id))
 
 
 @app.get("/api/trash/boards")
@@ -17442,8 +17628,31 @@ def set_col_permissions(board_id: int, col_id: str, data: dict, actor_id: int = 
             raise HTTPException(404, "board not found")
         s = dict(b.settings or {})
         cols = [dict(c) for c in s.get("columns", [])]
+        bperms = {k: dict(v) for k, v in (s.get("builtin_perms") or {}).items()
+                  if isinstance(v, dict)}
         found = False
-        for c in cols:
+        if col_id in HIDEABLE_BUILTIN_COLS:
+            # A built-in column has no dict in settings["columns"] to hang a
+            # perms map on — it is a field of the item — so its overrides go
+            # to settings["builtin_perms"] under the same key the board uses
+            # for it everywhere else (see _builtin_col_perm). "item" is not
+            # here and falls through to 404: שם הפריט is the item itself.
+            if data.get("user_id") is None:
+                raise HTTPException(400, "חסר משתמש להרשאת העמודה")
+            perms = bperms.get(col_id) or {}
+            uid = str(data.get("user_id")); perm = data.get("perm")
+            if perm in ("view", "edit") and _account_blocked(db, data.get("user_id")):
+                raise HTTPException(400, "לא ניתן להגדיר הרשאת עמודה למשתמש מושבת")
+            if perm in ("view", "edit", "none"):
+                perms[uid] = perm
+            else:
+                perms.pop(uid, None)
+            if perms:
+                bperms[col_id] = perms
+            else:
+                bperms.pop(col_id, None)
+            s["builtin_perms"] = bperms; found = True
+        for c in ([] if found else cols):
             if c["id"] == col_id:
                 perms = dict(c.get("perms") or {})
                 uid = str(data.get("user_id")); perm = data.get("perm")
@@ -17461,7 +17670,7 @@ def set_col_permissions(board_id: int, col_id: str, data: dict, actor_id: int = 
         # have open may be showing a figure drawn from it. R01 — "שלילת
         # הרשאה תסיר מיד מידע לא מורשה גם מפירוט שכבר פתוח."
         bus.publish("perm.changed", board_id=board_id, actor_id=actor_id)
-        return {"columns": cols}
+        return {"columns": cols, "builtin_perms": bperms}
 
 # ── Environment / workspace members (הזמנה לסביבה) ──────────────────
 WS_ROLES = ("admin", "member", "viewer")
@@ -18051,10 +18260,22 @@ def list_tasks(board_id: Optional[int] = None, status: Optional[str] = None,
             tasks = [t for t in tasks
                      if _role(t.board_id) is not None
                      and _item_perm(t, user_id, _role(t.board_id)) != "none"]
+        # The built-ins each board keeps from this caller, per board. An item
+        # from a board that withholds סטטוס cannot be in an answer to
+        # ?status=…, whatever its status — being listed would say what it is.
+        unseen_by = {}
+        def _unseen(t):
+            if t.board_id not in unseen_by:
+                unseen_by[t.board_id] = (_unseen_builtins(db.get(Board, t.board_id), user_id,
+                                                          _board_role(db, t.board_id, user_id))
+                                         if user_id is not None else set())
+            return unseen_by[t.board_id]
+        if status:
+            tasks = [t for t in tasks if "status" not in _unseen(t)]
         result = []
         for t in tasks:
             assignees = [{"id": u.id, "name": u.name} for u in (t.assignees or [])]
-            result.append({
+            result.append(_redact_builtins({
                 "id": t.id, "board_id": t.board_id, "group_id": t.group_id,
                 "title": t.title, "description": t.description,
                 "status": t.status.value if hasattr(t.status, 'value') else t.status,
@@ -18062,7 +18283,7 @@ def list_tasks(board_id: Optional[int] = None, status: Optional[str] = None,
                 "due_date": t.due_date,
                 "location_lat": t.location_lat, "location_lng": t.location_lng,
                 "assignees": assignees,
-            })
+            }, _unseen(t)))
         return result
 
 @app.post("/api/boards/{board_id}/environment")
@@ -18718,7 +18939,10 @@ def _mirror_cells(db, task, col, viewer, board_cols):
     out = []
     for i in ids:
         t = rows.get(i)
-        if t is not None:
+        # a built-in the far board keeps from this viewer is not read through
+        # the mirror either — the item contributes nothing, as an unseen one does
+        if t is not None and not (field in HIDEABLE_BUILTIN_COLS
+                                  and field in _unseen_builtins_on(db, t.board_id, viewer)):
             out.extend(_mirror_one(db, t, field))
     return out
 
@@ -18921,6 +19145,14 @@ def items_search(board_ids: str = "", q: str = "", exclude_task: Optional[int] =
             query = query.filter(Task.title.ilike(f"%{q.strip()}%"))
         if exclude_task:
             query = query.filter(Task.id != exclude_task)
+        # A board that keeps סטטוס or אחראים from this caller cannot take part
+        # in a search narrowed by it: whichever of its items came back would
+        # say what they hold. Its items leave the answer altogether instead.
+        _off_for = [_bid for _bid in ids
+                    if (status.strip() and "status" in _unseen_builtins_on(db, _bid, actor_id))
+                    or (assignee and "assignees" in _unseen_builtins_on(db, _bid, actor_id))]
+        if _off_for:
+            query = query.filter(~Task.board_id.in_(_off_for))
         if status.strip():
             query = query.filter(Task.status == status.strip())
         if assignee:
@@ -18930,11 +19162,13 @@ def items_search(board_ids: str = "", q: str = "", exclude_task: Optional[int] =
         lim = max(1, min(100, limit))
         rows = query.order_by(Task.board_id, Task.position, Task.id).offset(off).limit(lim).all()
         bnames = {b.id: b.name for b in db.query(Board).filter(Board.id.in_(ids)).all()}
-        return {"items": [{"id": t.id, "title": t.title, "board_id": t.board_id,
-                           "board_name": bnames.get(t.board_id, ""),
-                           "status": t.status.value if hasattr(t.status, "value") else t.status,
-                           "assignees": [{"id": u.id, "name": u.name, "avatar_url": u.avatar_url}
-                                         for u in (t.assignees or [])]}
+        return {"items": [_redact_builtins(
+                              {"id": t.id, "title": t.title, "board_id": t.board_id,
+                               "board_name": bnames.get(t.board_id, ""),
+                               "status": t.status.value if hasattr(t.status, "value") else t.status,
+                               "assignees": [{"id": u.id, "name": u.name, "avatar_url": u.avatar_url}
+                                             for u in (t.assignees or [])]},
+                              _unseen_builtins_on(db, t.board_id, actor_id))
                           for t in rows],
                 "total": total, "has_more": off + len(rows) < total}
 
@@ -19014,6 +19248,26 @@ def _far_role(db, board_id, viewer):
     return roles[board_id]
 
 
+def _unseen_builtins_on(db, board_id, viewer):
+    """The built-ins `viewer` is kept from on board `board_id`.
+
+    For the readers that hold an item rather than its board: a mirror or a
+    connect chip reads a built-in of an item on ANOTHER board, and it is that
+    board's overrides that decide — the column being mirrored lives there —
+    and the cross-board summaries count items from every board at once.
+    Cached per request beside _far_role, since a board of chips asks the same
+    question of the same few boards hundreds of times.
+    """
+    if viewer is None:
+        return set()
+    cache = db.info.setdefault(("_far_bunseen", viewer), {})
+    if board_id not in cache:
+        fb = _far_board(db, board_id)
+        cache[board_id] = (_unseen_builtins(fb, viewer, _far_role(db, board_id, viewer))
+                           if fb is not None else set())
+    return cache[board_id]
+
+
 def _link_display_text(db, t, field, viewer):
     """What this connect cell shows for this linked record, for THIS reader.
 
@@ -19033,9 +19287,11 @@ def _link_display_text(db, t, field, viewer):
         return (t.title if t is not None else "") or ""
     if field in _MIRROR_BUILTINS:
         # status, priority, due, assignees — part of the item rather than a
-        # column of its own, so there is no per-column permission to ask about.
-        # Seeing the item at all is the gate, and the connect column already
-        # enforced that (_visible_link_ids) before any id got this far.
+        # column of its own. Seeing the item at all is the first gate, and the
+        # connect column already enforced that (_visible_link_ids) before any
+        # id got this far; the far board's built-in override is the second.
+        if field in _unseen_builtins_on(db, t.board_id, viewer):
+            return t.title or ""
         text = ", ".join(e["text"] for e in _mirror_one(db, t, field) if e.get("text"))
         return text or (t.title or "")
     board = _far_board(db, t.board_id)
@@ -19201,7 +19457,11 @@ def board_links_report(board_id: int, actor_id: int = Depends(current_user_id)):
                         "links": 0, "items": set()})
                     e["links"] += 1
                     e["items"].add(t2.id)
-                    # the far side's state, in ITS board's vocabulary
+                    # the far side's state, in ITS board's vocabulary — and
+                    # not at all where that board keeps סטטוס from this reader:
+                    # a count per status is the status, summed
+                    if "status" in _unseen_builtins_on(db, t2.board_id, actor_id):
+                        continue
                     if (t2.custom_fields or {}).get("status_unset"):
                         label, color = "טרם הוגדר", "#c4c4c4"
                     else:
@@ -19260,7 +19520,9 @@ def task_related(task_id: int, actor_id: int = Depends(current_user_id)):
                 "column_id": cid, "column_title": titles.get(cid, cid),
                 "items": [{"id": i, "title": far[i].title, "board_id": far[i].board_id,
                            "board_name": bnames.get(far[i].board_id, ""),
-                           "status": _task_status_key(far[i]),
+                           "status": (None if "status" in _unseen_builtins_on(
+                                          db, far[i].board_id, actor_id)
+                                      else _task_status_key(far[i])),
                            "deleted": state.get(i) in ("deleted", "deleted_board")}
                           for i in ids if i in far],
             })
@@ -33318,6 +33580,20 @@ def update_task(task_id: int, data: dict, request: Request = None,
         iperm = _item_perm(task, actor, actor_role)
         if editing_builtin and iperm not in ("edit", "delete"):
             raise HTTPException(403, "אין לך הרשאת עריכה לפריט זה")
+        # A built-in column this editor holds only "view" (or "none") on is
+        # dropped from the request the way a custom column's cell is below —
+        # silently, so a row saved whole from the grid still saves the cells
+        # they may edit. The custom_fields keys that carry a board-defined
+        # status or priority go with it, or the field could be written one key
+        # over (see _BUILTIN_CF_KEYS).
+        _bsettings = (db.query(Board).filter(Board.id == task.board_id).first().settings or {})
+        for _bk in sorted(HIDEABLE_BUILTIN_COLS):
+            if actor is None or _builtin_col_perm(_bsettings, _bk, actor, actor_role) == "edit":
+                continue
+            data.pop("due_date" if _bk == "due" else _bk, None)
+            if isinstance(data.get("custom_fields"), dict):
+                for _ck in _BUILTIN_CF_KEYS.get(_bk, ()):
+                    data["custom_fields"].pop(_ck, None)
         if "custom_fields" in data and isinstance(data["custom_fields"], dict):
             cols = {c["id"]: c for c in (db.query(Board).filter(Board.id == task.board_id).first().settings or {}).get("columns", [])}
             # A timeline that ends before it starts is not a range. The picker
@@ -33703,6 +33979,10 @@ def update_task(task_id: int, data: dict, request: Request = None,
                # what this call raised — one edit can be several events (a
                # status AND a column AND a link), so this is a list
                "event_ids": _events}
+        # the stored cells carry a board-defined status/priority's label
+        # beside the rest, and a built-in kept from this person stays out of
+        # the answer to their own write as it does out of the board read
+        _redact_builtins(out, _unseen_builtins(_bsettings, actor, actor_role))
         if _link_report:
             # The rules already refused these. Saying so is the difference
             # between a link that did not take and a link that vanished.
@@ -34618,6 +34898,7 @@ def task_activity(task_id: int, actor_id: int = Depends(current_user_id),
     with Session(engine) as db:
         task = _require_task_view(db, task_id, actor_id)
         cols = {c.get("id"): c for c in _board_columns(db, task.board_id)}
+        _bun = _unseen_builtins_on(db, task.board_id, actor_id)
         # undo is the board admin's (see undo_activity) — offered only to them
         _may_undo = _may_undo_on_board(db, task.board_id, actor_id)
         q = db.query(AuditLog).filter(AuditLog.entity_type == "task", AuditLog.entity_id == task_id)
@@ -34629,7 +34910,8 @@ def task_activity(task_id: int, actor_id: int = Depends(current_user_id),
                 continue
             if date and (not l.created_at or str(l.created_at)[:10] != date):
                 continue
-            vals = _log_link_row(db, l.field_name, l.old_value, l.new_value, cols, actor_id)
+            vals = _log_link_row(db, l.field_name, l.old_value, l.new_value, cols, actor_id,
+                                 unseen=_bun)
             if vals is None:
                 continue                      # the change was invisible to this viewer
             u = db.query(User).filter(User.id == l.changed_by).first()
@@ -34666,7 +34948,13 @@ _INTERNAL_LOG_FIELDS = {
 }
 
 
-def _log_link_row(db, field, old, new, cols, viewer):
+# A log row names a built-in by its Task field, which is not quite the key the
+# column goes by: the due date is logged as "due_date".
+_LOG_BUILTIN_FIELD = {"status": "status", "priority": "priority",
+                      "due_date": "due", "assignees": "assignees"}
+
+
+def _log_link_row(db, field, old, new, cols, viewer, unseen=None):
     """A log row's before/after for a connect column, as `viewer` may see it.
 
     Two jobs. The stored values are raw id lists, so the history is a second way
@@ -34681,7 +34969,14 @@ def _log_link_row(db, field, old, new, cols, viewer):
     Returns None when the row then says nothing: if what changed was invisible
     to them, a "changed from [] to []" line is noise that also confirms
     something happened.
+
+    `unseen` is the built-in keys the board keeps from this viewer
+    (_unseen_builtins). A line about one of them is None for the same reason:
+    its before and after ARE the withheld value, and even an emptied line
+    would say when it changed and who changed it.
     """
+    if unseen and _LOG_BUILTIN_FIELD.get(str(field or "")) in unseen:
+        return None
     if not str(field or "").startswith("col:"):
         return old, new
     col = cols.get(str(field)[4:])
@@ -34832,6 +35127,7 @@ def _board_activity_page(db, board_id, user_id=None, date=None, limit=400, viewe
     _may_undo = _may_undo_on_board(db, board_id, viewer) if viewer else False
     users = {u.id: u.name for u in db.query(User).all()}
     cols = {c.get("id"): c for c in _board_columns(db, board_id)}
+    _bun = _unseen_builtins_on(db, board_id, viewer) if viewer else set()
     # Which deletion lines can still be undone. A column's definition is kept
     # in the board's bin under the id of the log row it came from, so a line
     # offers its own button only while the entry behind it is still there —
@@ -34866,7 +35162,8 @@ def _board_activity_page(db, board_id, user_id=None, date=None, limit=400, viewe
         scanned += len(chunk)
         for l in chunk:
             vals = (None if l.field_name in _INTERNAL_LOG_FIELDS else
-                    _log_link_row(db, l.field_name, l.old_value, l.new_value, cols, viewer))
+                    _log_link_row(db, l.field_name, l.old_value, l.new_value, cols, viewer,
+                                  unseen=_bun))
             if vals is None:
                 # invisible to this viewer; consumed only while the page is
                 # still filling, so the cursor never jumps past a row unread
@@ -35148,8 +35445,10 @@ def export_activity(task_id: int, actor_id: int = Depends(current_user_id)):
         cols = {c.get("id"): c for c in _board_columns(db, task.board_id)}
         logs = db.query(AuditLog).filter(AuditLog.entity_type == "task", AuditLog.entity_id == task_id)\
                  .order_by(AuditLog.created_at.desc()).all()
+        _bun = _unseen_builtins_on(db, task.board_id, actor_id)
         logs = [l for l in logs
-                if _log_link_row(db, l.field_name, l.old_value, l.new_value, cols, actor_id) is not None]
+                if _log_link_row(db, l.field_name, l.old_value, l.new_value, cols, actor_id,
+                                 unseen=_bun) is not None]
         buf = io.StringIO()
         buf.write("﻿")  # BOM so Excel reads Hebrew UTF-8
         w = _csv_writer(buf)
@@ -35271,6 +35570,13 @@ def undo_activity(log_id: int, data: dict, actor_id: int = Depends(current_user_
         task = db.query(Task).filter(Task.id == log.entity_id).first()
         if not task:
             raise HTTPException(404, "task not found")
+        # Undoing a status change is writing a status. A board admin an
+        # override holds to "view" on that built-in may not do it by hand,
+        # and so may not do it from the log either.
+        _bk = _LOG_BUILTIN_FIELD.get(log.field_name or "")
+        if _bk and _builtin_write_refused(task.board, (_bk,), user.id,
+                                          _board_role(db, task.board_id, user.id)):
+            raise HTTPException(403, "אין לך הרשאת עריכה לעמודה זו")
         # A two-way connect cell is not stored on the item, so the generic
         # revert wrote the old ids into custom_fields where the serializer
         # ignores them: the undo reported success and changed nothing. Links go
@@ -35638,6 +35944,11 @@ def bulk_update(board_id: int, data: dict, request: Request = None,
                 skipped.append({"id": i, "reason": "אין לך הרשאת עריכה לפריט זה"})
             elif col is not None and _col_perm(col, actor_id, role) != "edit":
                 skipped.append({"id": i, "reason": "אין לך הרשאת עריכה לעמודה זו"})
+            elif _builtin_write_refused(b, ("due" if field == "due_date" else field,),
+                                        actor_id, role):
+                # the built-in half of the line above — update_task would drop
+                # the field and answer 200, which here would read as "updated"
+                skipped.append({"id": i, "reason": "אין לך הרשאת עריכה לעמודה זו"})
             elif field == "due_date" and _naive_utc(t.due_date) == want_due:
                 # update_task logs a due date whether or not it moved; a batch
                 # would otherwise fill the log with "X → X" for every item
@@ -35810,7 +36121,9 @@ def bulk_update_undo(board_id: int, batch_id: str,
                 continue
             if not is_admin and (
                     _item_perm(t, actor_id, role) not in ("edit", "delete")
-                    or (col is not None and _col_perm(col, actor_id, role) != "edit")):
+                    or (col is not None and _col_perm(col, actor_id, role) != "edit")
+                    or _builtin_write_refused(b, ("due" if field == "due_date" else field,),
+                                              actor_id, role)):
                 skipped.append({"id": t.id, "reason": "אין לך עוד הרשאת עריכה לפריט זה"})
                 continue
             if _bulk_current(t, field) != _bulk_logged(field, r.new_value):
@@ -35856,6 +36169,12 @@ def task_assignees(task_id: int, data: dict, request: Request = None,
         # (Un)assigning is an edit of the item: a board editor, or an assigned
         # member on an item that is theirs (see _require_item_edit).
         _require_item_edit(db, task, actor)
+        # …and of the אחראים column in particular. This route writes nothing
+        # else, so there is no other cell to save around a refused one — a 403
+        # rather than the silent drop a whole-row PATCH gets.
+        if _builtin_write_refused(task.board, ("assignees",), actor,
+                                  _board_role(db, task.board_id, actor)):
+            raise HTTPException(403, "אין לך הרשאת עריכה לעמודה זו")
         was = user in task.assignees
         _mail = []
         # removal stays open regardless, so an assignment made before this rule
@@ -36174,6 +36493,13 @@ def move_task(task_id: int, data: dict, actor_id: int = Depends(current_user_id)
             # string onto the enum column: nothing ever reached the log, and any
             # board-defined label still riding in custom_fields was left behind,
             # so the cell went on painting a status the item no longer had.
+            #
+            # A drag onto another status column IS a status write, so a member
+            # held to "view" on סטטוס is refused it here as everywhere else.
+            # Raised before the commit, so the group move above goes with it.
+            if _builtin_write_refused(task.board, ("status",), actor,
+                                      _board_role(db, task.board_id, actor)):
+                raise HTTPException(403, "אין לך הרשאת עריכה לעמודה זו")
             _was = _logged_status(task)
             if not _apply_status_key(db, task, data["status"]):
                 # Not in the board's vocabulary. `todo` and `review` are real
@@ -37788,15 +38114,22 @@ def board_insights(user_id: int = Depends(current_user_id)):
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             dept_name = db.query(Department.name).filter(Department.id == b.department_id).scalar() or ""
             
+            # the built-ins this board keeps from this person stay out of its
+            # breakdown — the completion rate below is read off status_dist,
+            # so it goes to 0 with it rather than reporting a withheld status
+            _un = _unseen_builtins_on(db, b.id, user_id)
             for t in tasks:
                 s = t.status.value if hasattr(t.status, 'value') else t.status
                 p = t.priority.value if hasattr(t.priority, 'value') else t.priority
-                status_dist[s] = status_dist.get(s, 0) + 1
-                priority_dist[p] = priority_dist.get(p, 0) + 1
+                if "status" not in _un:
+                    status_dist[s] = status_dist.get(s, 0) + 1
+                if "priority" not in _un:
+                    priority_dist[p] = priority_dist.get(p, 0) + 1
                 due = t.due_date
                 if due and hasattr(due, 'tzinfo') and due.tzinfo:
                     due = due.replace(tzinfo=None)
-                if due and due < now and s not in ("done", "cancelled"):
+                if (due and due < now and s not in ("done", "cancelled")
+                        and not _un & {"due", "status"}):
                     overdue += 1
             
             insights.append({
@@ -38286,6 +38619,13 @@ def execute_ai_tool(name: str, args: dict, actor: Optional[int] = None) -> str:
             role = _board_role(db, t.board_id, actor)
             if _item_perm(t, actor, role) not in ("edit", "delete"):
                 return "❌ אין לך הרשאת עריכה לפריט זה."
+            # The agent acts as the person asking it, so a built-in their
+            # override holds to "view" is not one it may write for them.
+            _ai_refused = _builtin_write_refused(
+                t.board, [_LOG_BUILTIN_FIELD.get(k) for k in args if k in _LOG_BUILTIN_FIELD],
+                actor, role)
+            if _ai_refused:
+                return "❌ אין לך הרשאת עריכה לעמודה זו."
             changed = []
             for field in ["title", "description", "due_date"]:
                 if field in args:
@@ -38908,18 +39248,24 @@ def ceo_dashboard(user_id: int = Depends(current_user_id)):
             dept_name = db.query(Department.name).filter(Department.id == b.department_id).scalar() or ""
             dept_color = db.query(Department.color).filter(Department.id == b.department_id).scalar() or "#6366f1"
 
+            # the built-ins this board keeps from this person stay out of its
+            # counts, the same way /api/viz/board-insights leaves them out
+            _un = _unseen_builtins_on(db, b.id, user_id)
             for t in tasks:
                 s = t.status.value if hasattr(t.status, 'value') else t.status
                 p = t.priority.value if hasattr(t.priority, 'value') else t.priority
-                by_status[s] = by_status.get(s, 0) + 1
-                by_priority[p] = by_priority.get(p, 0) + 1
+                if "status" not in _un:
+                    by_status[s] = by_status.get(s, 0) + 1
+                if "priority" not in _un:
+                    by_priority[p] = by_priority.get(p, 0) + 1
                 due = t.due_date
                 if due and hasattr(due, 'tzinfo') and due.tzinfo:
                     due = due.replace(tzinfo=None)
-                if due and due < now and s not in ("done", "cancelled"):
+                if (due and due < now and s not in ("done", "cancelled")
+                        and not _un & {"due", "status"}):
                     overdue += 1
                     total_overdue += 1
-                if p in ("high", "critical", "emergency"):
+                if p in ("high", "critical", "emergency") and "priority" not in _un:
                     total_high_critical += 1
 
             done_count = by_status.get("done", 0)

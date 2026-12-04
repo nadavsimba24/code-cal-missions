@@ -9348,6 +9348,10 @@ const NO_BOARD_PEOPLE='<div style="padding:6px;color:var(--text-light);font-size
 function openPeople(e,id){
   if(e&&e.stopPropagation)e.stopPropagation();
   const t=findAnyTask(id); if(!t)return;   // findAnyTask → works for sub-items too
+  // The circles are drawn read-only when אחראים is locked for this person,
+  // but the kanban card and older rows still carry the click — see
+  // builtinColLocked.
+  if(typeof builtinColLocked==='function'&&builtinColLocked('assignees')){ toast(BUILTIN_LOCKED_MSG); return; }
   const anchor=(e&&e.target&&e.target.closest&&(e.target.closest('.av')||e.target.closest('.avatars')))||(e&&e.currentTarget)||document.body;
   // build content first so openCellPop measures the real height and can open upward
   openCellPop(anchor,assigneePopHTML(id),'list-pop',true);
@@ -9372,6 +9376,7 @@ async function togglePerson(taskId,userId,add){
      COLUMN is written in bulk (see BulkEdit). The circles were the one
      column a bulk edit skipped, since they write through a route of their
      own, one person at a time. */
+  if(typeof builtinColLocked==='function'&&builtinColLocked('assignees')){ toast(BUILTIN_LOCKED_MSG); return; }
   if(typeof BulkEdit!=='undefined'&&BulkEdit.targets(taskId)){
     const t=findAnyTask(taskId);
     const prev=((t&&t.assignees)||[]).slice();
@@ -9719,7 +9724,11 @@ function advFields(){
     {id:'priority', label:'עדיפות',   kind:'status'},
     {id:'assignees',label:'אחראים',   kind:'people'},
     {id:'due',      label:'תאריך יעד',kind:'date'},
-  ].filter(f=>f.id==='title'||!gone(f.id));
+  // …and a built-in closed to this person is not one to filter by either, for
+  // the same reason as a custom one below: the surviving rows are the answer.
+  // advKnownField still knows it, so a saved rule on it reads as "no
+  // permission" rather than "deleted".
+  ].filter(f=>f.id==='title'||(!gone(f.id)&&!advColHidden(f.id)));
   (customColumns()||[]).forEach(c=>{
     const kind=ADV_KINDS[c.type];
     if(!kind) return;                       // connect, mirror… nothing to ask yet
@@ -17874,10 +17883,27 @@ const ItemPerms = {
 
 /* ===== column-level permissions (הרשאות עמודה) ===== */
 const ColPerms = {
+  /* The four built-in columns every board has take a permission too. They are
+     not in st.board.columns, so they have no c.perms: the raw overrides come
+     in st.board.builtin_perms (sent to a board admin only), keyed by the
+     column key and then by user id. The title is whatever the header says —
+     builtinLabel, so a renamed "סטטוס" is named as the admin renamed it. */
+  BUILTIN_KEYS:['assignees','status','priority','due'],
+  isBuiltin(colId){
+    return this.BUILTIN_KEYS.includes(colId) && !customColumns().some(x=>x.id===colId);
+  },
   open(colId){
-    const c=customColumns().find(x=>x.id===colId); if(!c)return; this.cid=colId;
-    const perms=c.perms||{};
-    showModal(`<h2><i class="fa-solid fa-user-lock" style="color:var(--primary)"></i> הרשאות עמודה — ${esc(c.title)}</h2>
+    let title, perms;
+    if(this.isBuiltin(colId)){
+      const b=BUILTIN_COLS.find(x=>x.key===colId); if(!b)return;
+      title=builtinLabel(colId,b.label);
+      perms=((st.board&&st.board.builtin_perms)||{})[colId]||{};
+    }else{
+      const c=customColumns().find(x=>x.id===colId); if(!c)return;
+      title=c.title; perms=c.perms||{};
+    }
+    this.cid=colId;
+    showModal(`<h2><i class="fa-solid fa-user-lock" style="color:var(--primary)"></i> הרשאות עמודה — ${esc(title)}</h2>
       <div class="mbody">
         <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:12px"><i class="fa-solid fa-circle-info"></i> הרשאה פר-משתמש על העמודה. "מוסתר" מסתיר את הערכים מהמשתמש.</div>
         ${permUsers(perms).map(u=>`<div class="mem-row">
@@ -17889,7 +17915,9 @@ const ColPerms = {
   },
   async set(uid,perm){
     try{ const r=await api('/api/boards/'+st.board.id+'/columns/'+this.cid+'/permissions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),user_id:uid,perm:perm||null})});
-      st.board.columns=r.columns; toast('הרשאת העמודה עודכנה'); }
+      if(r&&r.columns)st.board.columns=r.columns;
+      if(r&&r.builtin_perms)st.board.builtin_perms=r.builtin_perms;
+      toast('הרשאת העמודה עודכנה'); }
     catch(e){ toast('רק מנהל לוח יכול לקבוע הרשאות עמודה'); }
   },
 };
@@ -20737,8 +20765,14 @@ function _memoCols(key,fn){
 function orderedColumns(){ return _memoCols('ordered',_orderedColumns); }
 function _orderedColumns(){
   const hidden=new Set(((st.board&&st.board.col_hidden)||[]).map(String));
+  /* A built-in column closed to this person ("none") is left out everywhere,
+     the main table included — unlike a custom one below. The reason is the
+     value: a restricted custom column is drawn with its values withheld, but
+     the server nulls a closed built-in's values outright, and a status or a
+     priority with no value draws as "טרם הוגדר" and empty circles — a column
+     that looks filled in and says something untrue about every row. */
   const builtins=BUILTIN_COLS
-    .filter(c=>c.key==='item'||!hidden.has(c.key))
+    .filter(c=>c.key==='item'||(!hidden.has(c.key)&&!advColHidden(c.key)))
     .map(c=>({kind:'builtin',id:c.key,key:c.key,label:builtinLabel(c.key,c.label)}));
   // sub-item-only columns never appear among the parent's item columns
   const soIds=new Set(((st.board&&st.board.sub_only)||[]).map(String));
@@ -20884,6 +20918,12 @@ function builtinColMenu(e,key){
   const html=`<button class="cell-pop-opt2" onclick="closeCellPops();startColRename('builtin','${key}')"><i class="fa-solid fa-pen"></i> שנה שם</button>`
     +(key==='status'?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();manageStatuses()"><i class="fa-solid fa-sliders"></i> ניהול סטטוסים</button>`:'')
     +(key==='priority'?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();managePriorities()"><i class="fa-solid fa-sliders"></i> ניהול עדיפויות</button>`:'')
+    /* The same «הרשאות עמודה» the custom-column menu offers, under the same
+       rule: a board admin, inside a saved טבלה view (see colMenu for why only
+       there). Not on "פריט" — the item's name is the item, and closing it
+       would close the row. */
+    +(canHide&&typeof Views!=='undefined'&&Views.active!=null
+      ?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();ColPerms.open('${key}')"><i class="fa-solid fa-user-lock"></i> הרשאות עמודה</button>`:'')
     /* A trash can, like the same line in the custom-column menu above it:
        the two menus sit on neighbouring headers and say the identical words,
        and an eye beside "מחק עמודה" reads as "hide" — a different promise
@@ -21248,6 +21288,17 @@ function dateCellPick(e){
 }
 /* one built-in (non-item) cell for a given row */
 function builtinCellHTML(key,t){
+  /* Locked to "view" for this person: the value, and nothing to click. Not
+     the same as the item being read-only (canEditItem below) — this is one
+     column of an item they may otherwise edit, so the row's other cells stay
+     live and only this one stops offering a picker. ("none" never reaches
+     here: the column is left out of orderedColumns altogether.) */
+  if(typeof builtinColLocked==='function'&&builtinColLocked(key)){
+    if(key==='assignees')return `<td class="cell" title="${esc(BUILTIN_LOCKED_MSG)}">${avatars(t.assignees)}</td>`;
+    if(key==='status')   return `<td class="cell" title="${esc(BUILTIN_LOCKED_MSG)}">${statusPill(t)}</td>`;
+    if(key==='priority') return `<td class="cell" title="${esc(BUILTIN_LOCKED_MSG)}">${priorityPill(t)}</td>`;
+    if(key==='due')      return `<td class="cell" title="${esc(BUILTIN_LOCKED_MSG)}">${fdate(t.due_date)}</td>`;
+  }
   if(key==='assignees')return `<td class="cell" style="cursor:pointer" title="שייך אחראי" onclick="openPeople(event,${t.id})">${avatars(t.assignees)}</td>`;
   if(key==='status')   return `<td class="cell edit-cell" title="לחץ לשינוי סטטוס" onclick="fieldPicker(event,${t.id},'status',boardStatusMap())">${statusPill(t)}</td>`;
   if(key==='priority') return `<td class="cell edit-cell" title="לחץ לשינוי עדיפות" onclick="fieldPicker(event,${t.id},'priority',boardPriorityMap())">${priorityPill(t)}</td>`;
@@ -23369,6 +23420,28 @@ function canEditCol(t,colId){
   const cp=((t&&t.col_perms)||(st.board&&st.board.col_perms)||{})[colId];
   return cp?cp==='edit':true;
 }
+/* The four built-in columns carry a per-user permission too, stated in the
+   same col_perms map under their column key (assignees/status/priority/due).
+   This asks only that — not whether the item itself may be edited — because
+   the callers below already ask canEditItem their own way, and some of them
+   (the people list) deliberately open for a reader. A column locked to "view"
+   is refused by the server on write; refusing it here as well is what keeps a
+   picker from opening, taking a click, and then snapping back with an error.
+   setField speaks `due_date` where the board's column key is `due`. */
+const BUILTIN_FIELD_COL={status:'status',priority:'priority',due_date:'due',due:'due',assignees:'assignees'};
+function builtinColLocked(field){
+  const key=BUILTIN_FIELD_COL[field]; if(!key)return false;
+  const p=((st.board&&st.board.col_perms)||{})[key];
+  if(p==='none')return true;
+  /* "view" is also simply what a board צופה holds on every column, by role and
+     not by any override — and for them the cells were already drawn without a
+     picker, while the people list deliberately opens read-only. Locking on it
+     would turn that list into a "no permission" toast for every viewer on
+     every board. So "view" locks only someone the board would otherwise let
+     edit: that is the person an admin narrowed with הרשאות עמודה. */
+  return p==='view'&&(typeof boardMayEdit!=='function'||boardMayEdit());
+}
+const BUILTIN_LOCKED_MSG='אין לך הרשאת עריכה לעמודה זו';
 /* Re-render only the row that changed.
    A local edit went through renderView(), which rebuilds every group on the
    board — and with it every avatar <img>. Recreating an <img> element makes the
@@ -23405,6 +23478,15 @@ async function setField(id,field,value){
      translation below applies; only "טרם הוגדר" has to become the null the
      route reads as unset. The title is never written in bulk: forty items
      renamed to one name is not an edit anybody means. */
+  /* Every write to a built-in column — the cell pickers, the date input, and
+     the bulk edit that fans one of them out over the ticked rows — comes
+     through here, so this is the one place a column locked for this person
+     has to be refused. Ahead of the bulk branch on purpose: a bulk write on a
+     locked column would be refused by the server as a whole anyway, after
+     the edited row had already been drawn with the new value. Nothing to
+     redraw on the way out — a locked cell is drawn without an input, so no
+     value was put on screen before this. */
+  if(typeof builtinColLocked==='function'&&builtinColLocked(field)){ toast(BUILTIN_LOCKED_MSG); return; }
   if((field==='status'||field==='priority'||field==='due_date')
      && typeof BulkEdit!=='undefined' && BulkEdit.targets(id)){
     await BulkEdit.run(id,field,(field!=='due_date'&&value===STATUS_UNSET_KEY)?null:value,field);
@@ -23500,6 +23582,7 @@ async function setField(id,field,value){
 }
 function fieldPicker(e,id,field,map){
   e.stopPropagation(); if(!canEditItem(findAnyTask(id)))return;
+  if(typeof builtinColLocked==='function'&&builtinColLocked(field)){ toast(BUILTIN_LOCKED_MSG); return; }
   const _t=findAnyTask(id)||{};
   const cur=field==='status'?statusKeyOf(_t):field==='priority'?priorityKeyOf(_t):_t[field];
   const entries=Object.entries(map);
@@ -27026,6 +27109,14 @@ function vKanban(el){
     el.innerHTML=Paged.failed?pagedFailedHTML():loadingRowsHTML(); return; }
   if(loadedRows().length && !tasks.length){
     el.innerHTML=pending?searchingHTML():noMatchHTML(); return;}
+  /* The kanban's lanes ARE the status column. Closed to this person, the
+     server sends no status on any row, and laying the cards out anyway would
+     file every one of them under the same lane — a board that seems to be
+     all "לביצוע". Saying why there is nothing is the true answer. */
+  if(advColHidden('status')){
+    el.innerHTML=`<div class="cal-empty" style="padding:40px 16px;text-align:center"><i class="fa-solid fa-user-lock"></i> ${esc('אין לך הרשאת צפייה בעמודת הסטטוס, ולכן תצוגת הקנבן אינה זמינה בלוח זה')}</div>`;
+    return;
+  }
   /* A kanban lays out every card it holds, so on a paged board it is drawing a
      slice and has to say so — see partialRowsNoticeHTML. The counts in the
      column heads below are counts of what is drawn, and the strip above them
@@ -27037,7 +27128,9 @@ function vKanban(el){
   }).join('')+'</div>';
   if(!window.Sortable){toast('גרירה לא זמינה (Sortable לא נטען) — לחץ על אווטאר לשיוך');return;}
   el.querySelectorAll('.kcol-body').forEach(body=>{
-    sortableOn(body,{group:'kanban',disabled:isTouch()||(typeof boardMayEdit==='function'&&!!st.board&&!!st.board.my_role&&!boardMayEdit()),animation:150,ghostClass:'sortable-ghost',onEnd:async ev=>{
+    // dragging a card between lanes is writing its status, so a status locked
+    // to "view" for this person is a lane they may not drag across
+    sortableOn(body,{group:'kanban',disabled:isTouch()||(typeof builtinColLocked==='function'&&builtinColLocked('status'))||(typeof boardMayEdit==='function'&&!!st.board&&!!st.board.my_role&&!boardMayEdit()),animation:150,ghostClass:'sortable-ghost',onEnd:async ev=>{
       const id=ev.item.dataset.id, status=ev.to.dataset.status;
       try{await api('/api/tasks/'+id+'/move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({status,actor_id:meId()})});
         const t=tasks.find(x=>x.id==id);if(t)t.status=status;toast('עודכן ל'+bStat(status).he);
@@ -27046,10 +27139,20 @@ function vKanban(el){
     }});
   });
 }
-function kcard(t){return `<div class="kcard" data-id="${t.id}">
+/* A card carries two of the built-in columns, priority and the people, and
+   each is left off for somebody the column is closed to — the server sends
+   neither value then, and an empty pill or no circles would read as "nobody"
+   rather than "not yours to see". Locked to "view", the circles stay but stop
+   offering the people picker. */
+function kcard(t){
+  const pr=advColHidden('priority')?'':`<span class="pill sm-pill" style="background:${taskPriorityView(t).c}">${esc(taskPriorityView(t).he)}</span>`;
+  const ppl=advColHidden('assignees')?''
+    :(typeof builtinColLocked==='function'&&builtinColLocked('assignees'))?`<span title="אחראים">${avatars(t.assignees)}</span>`
+    :`<span onclick="openPeople(event,${t.id})" style="cursor:pointer" title="אחראים">${avatars(t.assignees)}</span>`;
+  return `<div class="kcard" data-id="${t.id}">
   <div class="kt">${esc(t.title)}</div>
-  <div class="kmeta"><span class="pill sm-pill" style="background:${taskPriorityView(t).c}">${esc(taskPriorityView(t).he)}</span>
-  <span onclick="openPeople(event,${t.id})" style="cursor:pointer" title="אחראים">${avatars(t.assignees)}</span></div></div>`;}
+  <div class="kmeta">${pr}
+  ${ppl}</div></div>`;}
 
 async function vDashboard(el){
   el.innerHTML='<div class="spin"></div>';
