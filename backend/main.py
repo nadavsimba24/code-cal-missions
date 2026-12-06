@@ -34477,7 +34477,8 @@ import traceback            # noqa: E402  (a bulk edit logs an item it could not
 _BULK_AUDIT = contextvars.ContextVar("bulk_audit", default=None)
 
 
-def _audit(db, entity_id, action, field=None, old=None, new=None, user_id=None):
+def _audit(db, entity_id, action, field=None, old=None, new=None, user_id=None,
+           origin=None):
     # "לוג הפריט מציג שהשינוי בוצע על ידי האוטומציה ואת שמה" — its NAME. One
     # engine account against every change reads as "מערכת" twelve times over
     # and answers nothing. The rule in force is marked on the session for the
@@ -34497,6 +34498,10 @@ def _audit(db, entity_id, action, field=None, old=None, new=None, user_id=None):
     if (og is None and bulk and action == "update"
             and entity_id == bulk["task_id"] and field == bulk["field"]):
         og = {"batch": bulk["batch"]}
+    # A caller's own tag — the undo row names the line it undid (undo_of) —
+    # unless a rule or a batch already said where this row came from.
+    if og is None and origin:
+        og = dict(origin)
     row = AuditLog(entity_type="task", entity_id=entity_id, action=action,
                    field_name=field,
                    old_value=(None if old is None else str(old)),
@@ -35150,6 +35155,7 @@ def task_activity(task_id: int, actor_id: int = Depends(current_user_id),
                         "can_undo": (_may_undo and l.action == "update"
                                      and (og or {}).get("source") in (None, "", "automation")),
                         "created_at": l.created_at})
+        _mark_undone(db, out)                 # undone once is undone — see undo_activity
         return {"activity": out}
 
 # The board-defined status/priority machinery stores its bookkeeping in
@@ -35434,6 +35440,7 @@ def _board_activity_page(db, board_id, user_id=None, date=None, limit=400, viewe
         if not more and scanned >= max_scan:
             more = True                       # unscanned rows remain; resume after `last`
     _mark_batches(db, board_id, out, viewer, _may_undo, ids, all_ids, user_id, date)
+    _mark_undone(db, out)                     # undone once is undone — see undo_activity
     return out, (_log_cursor(last) if more and last is not None else None)
 
 
@@ -35785,6 +35792,13 @@ def undo_activity(log_id: int, data: dict, actor_id: int = Depends(current_user_
         task = db.query(Task).filter(Task.id == log.entity_id).first()
         if not task:
             raise HTTPException(404, "task not found")
+        # Once. A line that has been undone stays undone: pressing "בטל" again
+        # wrote the old value again, added another undo line each time, and a
+        # board log on 6.12 carried five identical "סטטוס · review" rows from
+        # one impatient click. The page disables the button too, but a second
+        # tab or a double request is answered here.
+        if log.id in _undone_log_ids(db, [log]):
+            raise HTTPException(409, "השינוי הזה כבר בוטל")
         # Undoing a status change is writing a status. A board admin an
         # override holds to "view" on that built-in may not do it by hand,
         # and so may not do it from the log either.
@@ -35820,9 +35834,68 @@ def undo_activity(log_id: int, data: dict, actor_id: int = Depends(current_user_
             raise HTTPException(409, "האחראים שונו מאז השינוי הזה — הביטול היה דורס את השינוי המאוחר")
         elif not _revert_field(db, task, log.field_name, log.old_value):
             raise HTTPException(400, "שדה לא נתמך לביטול")
-        _audit(db, task.id, "undo", field=log.field_name, old=log.new_value, new=log.old_value, user_id=user.id)
+        _audit(db, task.id, "undo", field=log.field_name, old=log.new_value, new=log.old_value,
+               user_id=user.id, origin={"undo_of": log.id})
         db.commit()
-        return {"status": "reverted", "field": log.field_name}
+        return {"status": "reverted", "field": log.field_name, "task_id": task.id}
+
+
+def _undone_log_ids(db, logs):
+    """Of these update rows, the ids of the ones that have already been undone.
+
+    An undo row names the line it undid in origin["undo_of"] — from 6.12 on.
+    Undo rows written before that carry no such name, and the history is full
+    of them; for those the line is recognised by what the undo wrote: the same
+    item and field, the values swapped, written after the line. Each such row
+    is given to ONE line — the latest matching line before it — so that a
+    status set to "הושלם" twice and undone once leaves the other change still
+    undoable. Read as one query over the items involved, whatever the page size.
+    """
+    logs = [l for l in logs if l is not None and l.action == "update"]
+    if not logs:
+        return set()
+    ids = {l.id for l in logs}
+    undos = (db.query(AuditLog)
+             .filter(AuditLog.entity_type == "task", AuditLog.action == "undo",
+                     AuditLog.entity_id.in_({l.entity_id for l in logs}))
+             .order_by(AuditLog.created_at.asc(), AuditLog.id.asc()).all())
+    done, claimed = set(), set()
+    for u in undos:
+        og = u.origin if isinstance(u.origin, dict) else {}
+        if "undo_of" in og:
+            if og.get("undo_of") in ids:
+                done.add(og["undo_of"])
+            continue
+        # Asked of the item's whole history, not only of the lines in hand —
+        # a line checked on its own would otherwise take an undo that was
+        # meant for a later change with the same two values.
+        q = (db.query(AuditLog.id)
+             .filter(AuditLog.entity_type == "task", AuditLog.action == "update",
+                     AuditLog.entity_id == u.entity_id, AuditLog.field_name == u.field_name,
+                     AuditLog.new_value == u.old_value, AuditLog.old_value == u.new_value))
+        if u.created_at is not None:
+            q = q.filter(AuditLog.created_at <= u.created_at)
+        if claimed:
+            q = q.filter(~AuditLog.id.in_(claimed))
+        hit = q.order_by(AuditLog.created_at.desc(), AuditLog.id.desc()).first()
+        if hit:
+            claimed.add(hit[0])
+            if hit[0] in ids:
+                done.add(hit[0])
+    return done
+
+
+def _mark_undone(db, rows):
+    """A page of log rows, as dicts: a line already undone offers no "בטל"
+    and says that it was undone, in place of the button."""
+    cand = [r["id"] for r in rows if r.get("can_undo")]
+    if not cand:
+        return
+    done = _undone_log_ids(db, db.query(AuditLog).filter(AuditLog.id.in_(cand)).all())
+    for r in rows:
+        if r["id"] in done:
+            r["can_undo"] = False
+            r["undone"] = True
 
 
 # ── one edit over many selected items ───────────────────────────────────────

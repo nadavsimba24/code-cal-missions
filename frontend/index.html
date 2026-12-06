@@ -298,6 +298,11 @@ button{font-family:inherit;cursor:pointer;border:none;background:none;color:inhe
 .lg-undo{flex:none;padding:4px 12px;border:1px solid var(--border-strong);border-radius:7px;background:var(--surface);font:inherit;font-size:12px;color:var(--text-muted);cursor:pointer}
 .lg-undo:hover{border-color:var(--primary);color:var(--primary)}
 .lg-undo-gap{flex:none;width:56px}
+.lg-undo[disabled]{opacity:.5;cursor:default}
+.lg-undo[disabled]:hover{border-color:var(--border-strong);color:var(--text-muted)}
+/* a line that was undone — it can be undone once, so its button becomes this */
+.lg-undone{flex:none;min-width:56px;padding:4px 8px;font-size:12px;color:var(--text-light);display:inline-flex;align-items:center;gap:4px;justify-content:center}
+.lg-undone i{color:var(--green);font-size:10px}
 /* What changed, and the undo for it, wrapped in one element — so that a phone
    has something to wrap onto. On a wide screen the wrapper is not a box at all:
    display:contents takes it out of the layout and leaves its three children as
@@ -3613,6 +3618,7 @@ body.sb-collapsed .sb-toggle i{transform:rotate(180deg)}   /* flip arrow when th
   .lg-change{flex:1 1 auto;justify-content:flex-start;min-width:0}
   .lg-pill{max-width:none;min-width:0}
   .lg-undo{margin-inline-start:auto}
+  .lg-undone{margin-inline-start:auto}
   .lg-undo-gap{display:none}          /* nothing to keep a column in line with */
   .lg-batch-items{padding-inline:10px} /* no time-and-avatar column to sit under */
   .lg-batch-it{max-width:100%}
@@ -6325,6 +6331,7 @@ const BoardLog = {
     if(gen!==this._gen)return;
     this._cursor=d.has_more?d.next_cursor:null;
     this._folds=new Map();               // a new list: no batch has been drawn yet
+    this._rows=new Map(); this.keep(d.activity);
     const rows=this.fold(d.activity||[]).map(a=>a.fold?this.batchLineHTML(a):this.lineHTML(a)).join('')
       ||'<div class="empty" style="padding:44px"><i class="fa-solid fa-clock-rotate-left"></i><div>אין פעילות בלוח</div></div>';
     const body=document.querySelector('#modal .mbody'); if(!body)return;
@@ -6358,6 +6365,7 @@ const BoardLog = {
     }
     if(gen!==this._gen)return;            // the filters changed while this was loading
     this._cursor=d.has_more?d.next_cursor:null;
+    this.keep(d.activity);
     const list=document.querySelector('#modal .logs-list'); if(!list)return;
     list.insertAdjacentHTML('beforeend',this.fold(d.activity||[]).map(a=>a.fold?this.batchLineHTML(a):this.lineHTML(a)).join(''));
     // a batch that began on an earlier page and carries on here: its line is
@@ -6462,6 +6470,11 @@ const BoardLog = {
     // the server decides who is offered it, not this page.
     this.render();
   },
+  // the page's rows kept by id, so an undo can draw its own line without
+  // asking for the log again (see _prependUndo)
+  keep(rows){ const m=this._rows||(this._rows=new Map()); (rows||[]).forEach(a=>m.set(a.id,a)); },
+  // in place of "בטל" on a line that has been undone — it can be undone once
+  undoneHTML(){ return `<span class="lg-undone" title="השינוי בוטל"><i class="fa-solid fa-check"></i> בוטל</span>`; },
   lineHTML(a){
     // the BOARD's admin, not the account's system role — see undo_activity;
     // undo itself needs no gate here, can_undo is set only for that admin
@@ -6489,7 +6502,9 @@ const BoardLog = {
                server already answered whether THIS viewer may do it. */
             ? `<button class="lg-undo" onclick="BoardLog.restoreItem(${a.task_id})"><i class="fa-solid fa-rotate-left"></i> שחזר</button>`
             : a.can_undo
-            ? `<button class="lg-undo" onclick="BoardLog.undo(${a.id})">בטל</button>`
+            ? `<button class="lg-undo" onclick="BoardLog.undo(${a.id},this)">בטל</button>`
+            : a.undone
+            ? this.undoneHTML()
             : `<span class="lg-undo-gap"></span>`}
         </span>
       </div>`;
@@ -6509,6 +6524,7 @@ const BoardLog = {
     return mo<12?(mo===1?'חודש':mo+' חוד׳'):Math.round(mo/12)+' שנ׳';
   },
   fieldIcon(a){
+    if(a.action==='undo')return 'fa-rotate-left';
     if(a.action==='comment')return 'fa-comment';
     if(a.action==='create')return 'fa-plus';
     if(a.action==='delete'||a.action==='purge')return 'fa-trash';
@@ -6553,6 +6569,10 @@ const BoardLog = {
            :a.action==='restore'?'קבוצה שוחזרה'
            :a.action==='purge'?'קבוצה נמחקה לצמיתות':'קבוצה נמחקה';
     if(a.action==='comment')return a.field==='reply'?'תגובה בשרשור':'תגובה';
+    /* An undo is a change like any other and is drawn as one (see change),
+       but it says it was an undo — otherwise it reads as somebody setting the
+       old value again by hand. */
+    if(a.action==='undo')return 'ביטול · '+(Chat.fieldHe(a.field)||'שינוי');
     if(a.action==='create')return a.field==='subitem'?'תת-פריט נוצר':'פריט נוצר';
     if(a.action==='delete')return 'נמחק';
     if(a.action==='restore')return 'שוחזר';
@@ -6561,9 +6581,14 @@ const BoardLog = {
   /* Old value → new value, as two pills. A status or priority keeps the colour
      it has on the board, so the change reads at a glance instead of as text. */
   change(a){
-    if(a.action!=='update'){
-      const one=a.new||a.old;
-      return one?`<span class="lg-pill new">${esc(Chat.short(one))}</span>`:'';
+    /* An undo writes a value back, so it is drawn the way an update is — old
+       → new, a status by its name and colour. As a single raw pill it showed
+       the stored key ("review") and, for a cleared cell, the word "null". */
+    if(a.action!=='update'&&a.action!=='undo'){
+      // the value stored for "nothing" is the string "null", which is truthy —
+      // decoded first, so an empty side is skipped rather than printed
+      const one=[a.new,a.old].find(v=>Chat._decode(v)!=null);
+      return one!=null?`<span class="lg-pill new">${esc(Chat.short(one))}</span>`:'';
     }
     const lk=this.linkChange(a); if(lk)return lk;
     return `<span class="lg-pill old">${this.pill(a.field,a.old)}</span>
@@ -6622,13 +6647,67 @@ const BoardLog = {
     const qs=[]; if(this.user)qs.push('user_id='+this.user); if(this.date)qs.push('date='+this.date);
     window.open('/api/boards/'+st.board.id+'/activity/export'+(qs.length?'?'+qs.join('&'):''),'_blank');
   },
-  async undo(logId){
+  /* "בטל" — once, and without the screen moving.
+
+     It used to fetch the whole board, redraw it, and then rebuild this log
+     from a spinner: the list jumped back to the top and the line the person
+     had just pressed was gone from under the pointer. And the button stayed
+     live through all of that, so every further click undid it again and
+     wrote another undo line.
+
+     Now the button is taken the moment it is pressed (and the server refuses
+     a second undo of the same line, see undo_activity). On success the line
+     says "בוטל" in its place, the undo's own line is put at the top of the
+     list without moving what is on screen, and only the one item it touched
+     is refreshed on the board (Live.touch). */
+  async undo(logId,btn){
+    this._undoing=this._undoing||new Set();
+    if(this._undoing.has(logId))return;
+    this._undoing.add(logId);
+    if(btn){ btn.disabled=true; btn.setAttribute('aria-busy','true'); }
     try{
-      await api('/api/activity/'+logId+'/undo',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe({})});
+      const r=await api('/api/activity/'+logId+'/undo',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe({})});
+      this._markUndone(btn);
+      this._prependUndo(logId);
+      const a=this._rows&&this._rows.get(logId);
+      Live.touch((r&&r.task_id)||(a&&a.task_id));
       toast('השינוי בוטל');
-      const b=await api('/api/boards/'+st.board.id); st.board=b;
-      renderView(); this.render();
-    }catch(e){ toast((e&&typeof e.detail==='string'&&e.detail)||'רק מנהל הלוח יכול לבטל פעולות'); }
+    }catch(e){
+      // already undone (another tab, an earlier click): say so, and keep the
+      // line in the state it is really in rather than offering the button back
+      if(e&&e.status===409){ this._markUndone(btn); toast((typeof e.detail==='string'&&e.detail)||'השינוי הזה כבר בוטל'); return; }
+      this._undoing.delete(logId);
+      if(btn&&btn.isConnected){ btn.disabled=false; btn.removeAttribute('aria-busy'); }
+      toast((e&&typeof e.detail==='string'&&e.detail)||'רק מנהל הלוח יכול לבטל פעולות');
+    }
+  },
+  _markUndone(btn){
+    if(!btn||!btn.isConnected)return;
+    const tmp=document.createElement('span'); tmp.innerHTML=this.undoneHTML();
+    btn.replaceWith(tmp.firstElementChild);
+  },
+  /* The undo's line, drawn from the line it undid — the same item and field,
+     the two values the other way round, by the person who pressed it, now.
+     Put at the top, where the newest line belongs; if the list is scrolled,
+     the scroll is moved by the line's height so nothing on screen shifts. */
+  _prependUndo(logId){
+    const a=this._rows&&this._rows.get(logId);
+    const list=document.querySelector('#modal .logs-list');
+    if(!a||!list)return;
+    const me=(st.users||[]).find(u=>u.id===meId())||st.me||{};
+    const line={...a, id:'u'+logId, action:'undo', old:a.new, new:a.old,
+      user_id:me.id, user_name:me.name, avatar_url:me.avatar_url, name:me.name,
+      origin:'', can_undo:false, undone:false, can_restore_column:false, can_restore_item:false,
+      created_at:new Date().toISOString()};
+    const scroller=list.closest('.mbody')||list.parentElement;
+    // Chrome and Firefox would hold the view still on their own (scroll
+    // anchoring) and Safari would not; with both, the correction below is
+    // applied twice. Anchoring off, one correction, every browser alike.
+    if(scroller)scroller.style.overflowAnchor='none';
+    const before=scroller?scroller.scrollTop:0, h0=list.scrollHeight;
+    const empty=list.querySelector(':scope > .empty'); if(empty)empty.remove();
+    list.insertAdjacentHTML('afterbegin',this.lineHTML(line));
+    if(scroller&&before>0) scroller.scrollTop=before+(list.scrollHeight-h0);
   },
   /* Putting a deleted column back. The values were never deleted — removing a
      column only takes it out of the board's settings, and every item's entry
@@ -11866,6 +11945,16 @@ const Live = {
     refreshToolbar(); renderView();
   },
 
+  /* An item this page itself just changed behind the board's back — an undo
+     from the log. Queued as the event the server would have sent, so the one
+     row is fetched and swapped in place the way a live change is, instead of
+     the whole board being fetched again and redrawn under the person. */
+  touch(taskId){
+    if(!st.board||!taskId)return;
+    this._pending.set('task.changed:'+taskId,{type:'task.changed',board_id:st.board.id,task_id:taskId});
+    clearTimeout(this._flush);
+    this._flush=setTimeout(()=>this.apply(),150);
+  },
   busy(){
     if(document.querySelector('.cell-pop'))return true;             // a picker is open
     // A row or a group in the air. A redraw replaces every tbody under it: the
