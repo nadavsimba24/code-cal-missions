@@ -409,6 +409,15 @@ body.sb-dragging,body.sb-dragging *{cursor:grabbing!important}
 [dir="rtl"] .sb-folder.sb-drop-target>.sb-folder-boards{box-shadow:inset -2px 0 0 var(--primary)}
 #sb-root.sb-drop-target{background:var(--primary-soft);border-radius:6px}
 body.sb-dragging .sb-folder-boards{min-height:10px}
+/* "מחוץ לתיקייה" is the list after the folders, and when every board of the
+   environment sits in some folder that list is empty — a 2px strip nobody can
+   find, so a board could not be dragged OUT of a folder at all. While a board
+   is in hand it is a drop zone that says what it is for. The words are a
+   pseudo-element, which Sortable does not count among the list's items. */
+body.sb-dragging #sb-root{min-height:40px;margin-top:6px;border:1.5px dashed var(--border-strong);border-radius:6px}
+body.sb-dragging #sb-root:not(:has(.sb-item))::before{content:'גררו לכאן כדי להוציא מהתיקייה';
+  display:block;padding:11px 10px;font-size:13px;color:var(--text-light);text-align:center;pointer-events:none}
+body.sb-dragging #sb-root.sb-drop-target{border-color:var(--primary)}
 /* A finger never delivers :hover, so on a touch screen this button sat at the
    end of every row invisible and fully tappable: a tap near the board's name
    opened the row menu instead of the board, and nothing on screen explained

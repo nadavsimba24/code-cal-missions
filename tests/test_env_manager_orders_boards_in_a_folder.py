@@ -193,3 +193,13 @@ def test_dragging_a_board_does_not_select_its_name_like_text():
     assert "body.sb-dragging *{-webkit-user-select:none!important;user-select:none!important}" in css
     start = SRC[SRC.index("  dragStart(){"):][:400]
     assert "removeAllRanges()" in start
+
+
+def test_a_board_can_be_dragged_out_of_a_folder_when_none_is_outside_one():
+    """With every board in a folder, the list outside them was a 2px strip and
+    a board could not be dropped out of its folder. While dragging it is a
+    visible zone that says what it is for."""
+    css = SRC[SRC.index("/* ── dragging a board in the sidebar ──"):][:4500]
+    assert "body.sb-dragging #sb-root{min-height:40px" in css
+    assert "content:'גררו לכאן כדי להוציא מהתיקייה'" in css
+    assert "pointer-events:none" in css
