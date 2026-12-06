@@ -379,6 +379,29 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
 .sb-item .sb-more{margin-inline-start:auto;flex-shrink:0;width:24px;height:24px;border:none;background:none;color:var(--text-light);border-radius:5px;cursor:pointer;opacity:0;transition:.12s;display:grid;place-items:center;font-size:13px}
 .sb-item:hover .sb-more,.sb-item.active .sb-more{opacity:1}
 .sb-item .sb-more:hover{background:rgba(0,0,0,.09);color:var(--text)}
+/* ── dragging a board in the sidebar ──
+   It worked and nothing said so: a row looked exactly like a link, a drop
+   landed with no mark of where, and a board taken across into another folder
+   gave no sign of which folder was about to receive it. So, for the people who
+   may drag (the environment's managers): a grip on hover that says the row can
+   be picked up; a dashed blue slot where it will land; the row in hand lifted
+   off the list; the receiving folder lit up; and a closed folder that opens
+   when a board is held over it. */
+.sb-item{position:relative}
+.sb-grip{position:absolute;inset-inline-start:0;top:50%;transform:translateY(-50%);width:10px;
+  display:grid;place-items:center;font-size:10px;color:var(--text-light);opacity:0;transition:opacity .12s;cursor:grab}
+.sb-item:hover .sb-grip{opacity:1}
+body.sb-dragging .sb-grip{opacity:0}
+body.sb-dragging,body.sb-dragging *{cursor:grabbing!important}
+.sb-item.sortable-ghost{opacity:1;background:var(--primary-soft);outline:2px dashed var(--primary);outline-offset:-2px}
+.sb-item.sortable-ghost>*{opacity:.35}
+.sb-item.sortable-drag{background:var(--surface);opacity:.97!important;border-radius:6px;
+  box-shadow:0 8px 22px rgba(0,0,0,.18);transform:rotate(-1.5deg)}
+.sb-folder.sb-drop-target>.sb-folder-head{background:var(--primary-soft);color:var(--primary)}
+.sb-folder.sb-drop-target>.sb-folder-boards{box-shadow:inset 2px 0 0 var(--primary);border-radius:4px}
+[dir="rtl"] .sb-folder.sb-drop-target>.sb-folder-boards{box-shadow:inset -2px 0 0 var(--primary)}
+#sb-root.sb-drop-target{background:var(--primary-soft);border-radius:6px}
+body.sb-dragging .sb-folder-boards{min-height:10px}
 /* A finger never delivers :hover, so on a touch screen this button sat at the
    end of every row invisible and fully tappable: a tap near the board's name
    opened the row menu instead of the board, and nothing on screen explained
@@ -5413,6 +5436,7 @@ function renderSidebar(){
       : list.sort(Folders.byName);
   };
   const boardItem=b=>`<div class="sb-item ${st.board&&st.board.id===b.id?'active':''}" data-bid="${b.id}" onclick="openBoard(${b.id})" oncontextmenu="boardRowMenu(event,${b.id});return false">
+      ${canManage?'<span class="sb-grip" title="גררו כדי לשנות את הסדר או להעביר לתיקייה אחרת" aria-hidden="true"><i class="fa-solid fa-grip-vertical"></i></span>':''}
       <span class="ic">${b.icon||'📋'}</span>
       <span class="sb-item-name" title="${esc(b.name)}">${esc(b.name)}</span>
       ${b.visibility==='public'?'<i class="fa-solid fa-globe sb-vis" title="לוח ציבורי — כל מי שחבר בסביבה רואה אותו"></i>':''}
@@ -5618,7 +5642,11 @@ const Folders = {
       sortableOn(c,{group:'sb-folders-'+c.dataset.parent,handle:'.sb-folder-head',draggable:'>.sb-folder',animation:150,onEnd:()=>Folders.persist()});
     });
     document.querySelectorAll('#board-list .sb-folder-boards').forEach(c=>{
-      sortableOn(c,{group:'sb-boards',draggable:'.sb-item',animation:150,onEnd:ev=>Folders.persist(ev&&ev.from===ev.to?ev.to:null)});
+      sortableOn(c,{group:'sb-boards',draggable:'.sb-item',animation:150,
+        forceFallback:true,fallbackTolerance:4,ghostClass:'sortable-ghost',dragClass:'sortable-drag',
+        onStart:()=>Folders.dragStart(),
+        onMove:ev=>{ Folders.markTarget(ev&&ev.to); return true; },
+        onEnd:ev=>{ Folders.dragEnd(); Folders.persist(ev&&ev.from===ev.to?ev.to:null,ev); }});
     });
     syncSidebarDrag(); },
   /* Positions are per container, read from each container's DIRECT children.
@@ -5644,7 +5672,47 @@ const Folders = {
      alphabetical place is itself the way back. A board dragged into ANOTHER
      folder passes no list: moving a board is not a decision about the order
      of where it lands, and an א-ב folder takes it into its place by name. */
-  persist(to){ const env=Env.active(); if(!env)return;
+  /* The cues while a board is in hand — see ".sb-item.sortable-ghost" in
+     the CSS. A closed folder cannot take a drop (its list is folded away),
+     so holding a board over its head for a moment opens it. */
+  dragStart(){
+    document.body.classList.add('sb-dragging');
+    const list=document.getElementById('board-list'); if(!list)return;
+    this._hover=null;
+    this._onHover=e=>{
+      const head=e.target&&e.target.closest&&e.target.closest('.sb-folder-head');
+      const fid=head&&head.parentElement?+head.parentElement.dataset.fid:null;
+      if(fid===this._hover)return;
+      clearTimeout(this._openT); this._hover=fid;
+      if(fid&&st._foldersCollapsed&&st._foldersCollapsed.has(fid))
+        this._openT=setTimeout(()=>this.openWhileDragging(fid),550);
+    };
+    list.addEventListener('mousemove',this._onHover);
+  },
+  /* open in place: re-rendering the sidebar mid-drag would throw away the
+     list Sortable is holding the board in */
+  openWhileDragging(fid){
+    const el=document.querySelector('#board-list .sb-folder[data-fid="'+fid+'"]'); if(!el)return;
+    st._foldersCollapsed.delete(fid);
+    try{ localStorage.setItem('cc_folders_collapsed',JSON.stringify([...st._foldersCollapsed])); }catch(e){}
+    [...el.children].forEach(c=>{ if(c.classList.contains('sb-subfolders')||c.classList.contains('sb-folder-boards')) c.style.display=''; });
+    const head=el.querySelector(':scope>.sb-folder-head'); if(head) head.setAttribute('aria-expanded','true');
+    const car=el.querySelector(':scope>.sb-folder-head .folder-caret'); if(car){ car.classList.remove('fa-chevron-left'); car.classList.add('fa-chevron-down'); }
+  },
+  markTarget(to){
+    document.querySelectorAll('#board-list .sb-drop-target').forEach(x=>x.classList.remove('sb-drop-target'));
+    if(!to)return;
+    const host=to.id==='sb-root'?to:to.closest('.sb-folder');
+    if(host) host.classList.add('sb-drop-target');
+  },
+  dragEnd(){
+    document.body.classList.remove('sb-dragging');
+    clearTimeout(this._openT); this._hover=null;
+    const list=document.getElementById('board-list');
+    if(list&&this._onHover) list.removeEventListener('mousemove',this._onHover);
+    this.markTarget(null);
+  },
+  persist(to,ev){ const env=Env.active(); if(!env)return;
     const direct=(c,cls)=>[...c.children].filter(el=>el.classList.contains(cls));
     const folders=[];
     document.querySelectorAll('#sb-folders,#board-list .sb-subfolders').forEach(c=>{
@@ -5662,8 +5730,16 @@ const Folders = {
       const alpha=rows.slice().sort(Folders.byName).map(b=>b.id);
       manual.push({folder_id:fid,on:ids.some((id,i)=>id!==alpha[i])});
     }
+    /* and say what the drop did, in words: the list redraws in a moment and
+       a silent redraw is easy to read as "nothing happened" */
+    let said='';
+    if(ev&&ev.item&&ev.from!==ev.to){
+      const fid=ev.to&&ev.to.dataset&&ev.to.dataset.folder;
+      const f=fid&&fid!=='root'?(st.folders||[]).find(x=>x.id===+fid):null;
+      said=f?('הלוח הועבר לתיקייה «'+f.name+'»'):(fid==='root'?'הלוח הוצא מהתיקייה':'');
+    } else if(ev&&ev.item&&ev.oldIndex!==ev.newIndex) said='סדר הלוחות נשמר';
     api('/api/environments/'+env.id+'/reorder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),folders,boards,manual})})
-      .then(()=>{ if(typeof Env!=='undefined'&&Env.load) return Env.load().then(()=>loadBoards()); return loadBoards(); })
+      .then(()=>{ if(said) toast(said); if(typeof Env!=='undefined'&&Env.load) return Env.load().then(()=>loadBoards()); return loadBoards(); })
       .catch(()=>{ toast('שגיאה בשמירת הסדר'); loadBoards(); }); },
 };
 function boardRowMenu(e,id){

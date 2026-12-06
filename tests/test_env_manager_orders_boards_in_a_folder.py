@@ -120,8 +120,8 @@ def test_the_sidebar_draws_a_manual_list_by_position_and_the_rest_by_name():
 def test_a_drop_tells_the_server_whether_its_list_is_still_alphabetical():
     # only a reorder WITHIN one list says anything about that list's order: a
     # board dragged into another folder takes its place there by name
-    assert "onEnd:ev=>Folders.persist(ev&&ev.from===ev.to?ev.to:null)" in SRC
-    persist = SRC[SRC.index("  persist(to){"):][:2500]
+    assert "Folders.persist(ev&&ev.from===ev.to?ev.to:null,ev)" in SRC
+    persist = SRC[SRC.index("  persist(to,ev){"):][:2500]
     assert "manual.push({folder_id:fid,on:" in persist
     assert "Folders.byName" in persist
     # the way back sits in the folder's own menu, inside its template
@@ -156,3 +156,30 @@ def test_boards_the_manager_cannot_see_are_renumbered_after_the_ones_dragged(
         assert pos == {b: 0, a: 1, hidden: 2}, pos
     finally:
         client.delete(f"/api/environments/{eid}?actor_id={admin_id}")
+
+
+# ── what a person sees while dragging (2026-12-06) ────────────────────────
+# The drag worked and nothing said so. Pinned: a grip on the row for the people
+# who may drag, a marked landing slot, the receiving folder lit, a closed folder
+# opening under a held board, and words after the drop — and none of it in
+# purple, the palette rule.
+def test_the_drag_is_visible_while_it_happens():
+    row = SRC[SRC.index("const boardItem=b=>"):][:600]
+    assert "${canManage?'<span class=\"sb-grip\"" in row
+    css = SRC[SRC.index("/* ── dragging a board in the sidebar ──"):][:2400]
+    for rule in (".sb-item.sortable-ghost{", ".sb-item.sortable-drag{",
+                 ".sb-folder.sb-drop-target>.sb-folder-head{", "#sb-root.sb-drop-target{"):
+        assert rule in css, rule
+    assert "var(--primary)" in css
+    assert not re.search(r"#(6366f1|8b5cf6|a855f7|7c3aed|9333ea)|purple|violet", css, re.I)
+    sort = SRC[SRC.index("  initSort(){"):][:1600]
+    assert "onStart:()=>Folders.dragStart()" in sort
+    assert "Folders.markTarget(ev&&ev.to)" in sort
+    assert "Folders.dragEnd()" in sort
+
+
+def test_a_closed_folder_opens_under_a_held_board_and_the_drop_is_announced():
+    folders = SRC[SRC.index("  dragStart(){"):][:5000]
+    assert "openWhileDragging(fid),550" in folders
+    assert "'סדר הלוחות נשמר'" in folders
+    assert "'הלוח הועבר לתיקייה «'" in folders
