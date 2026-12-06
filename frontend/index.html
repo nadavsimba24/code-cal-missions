@@ -28077,10 +28077,17 @@ function bulkMoveMenu(e){
   const nTop=_selectedTopItems().length, nSub=st.selected.size-nTop;
   if(!nTop){ toast('תת-פריט עובר יחד עם הפריט שלו — סמן את הפריט כדי להעביר'); return; }
   const subNote=nSub?`<div class="rm-note">${nSub} תתי-פריטים שסומנו יישארו אצל הפריט שלהם</div>`:'';
-  const groups=(st.board&&st.board.groups)||[];
+  /* The group the ticked items are already in is not a place to move them to
+     — the item's own menu has always left it out, and here it was offered,
+     pressed, and answered "כבר בקבוצה". Left out only when EVERY ticked item
+     is in it: with items from two groups ticked, each group is still a real
+     destination for the items that are not in it yet. */
+  const fromGroups=new Set(_selectedTopItems().map(t=>t.group_id));
+  const here=fromGroups.size===1?[...fromGroups][0]:undefined;
+  const groups=((st.board&&st.board.groups)||[]).filter(g=>g.id!==here);
   const groupList=groups.length
     ? groups.map(g=>`<button class="rm-item" onclick="bulkMoveToGroup(event,${g.id})"><span class="rm-dot" style="background:${g.color||'#0073ea'}"></span> ${esc(g.name)}</button>`).join('')
-    : `<div class="rm-note">אין קבוצה בלוח</div>`;
+    : `<div class="rm-note">אין קבוצה אחרת בלוח</div>`;
   // moving to another board is offered only to boards the user may edit; sub-items travel with their parent
   const boards=(st.boards||[]).filter(b=>b.id!==(st.board&&st.board.id)&&(b.my_role==='admin'||b.my_role==='editor'));
   const boardList=boards.length
