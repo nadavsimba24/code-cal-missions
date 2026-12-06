@@ -81,6 +81,8 @@ function sandbox({admin = true, view = 7} = {}) {
     renderView: () => {}, refreshBoard: () => {}, loadBoard: async () => {},
     startColRename: () => {}, manageStatuses: () => {}, managePriorities: () => {},
     hideBuiltinCol: () => {}, findAnyTask: () => null,
+    // «הוסף עמודה משמאל» — pinned by column_menu_add_column_left.mjs, not here
+    addColLeftHTML: () => '',
   };
   const names = Object.keys(stubs);
   const body = grab('builtinColMenu') + '\n' + grabObj('ColPerms')

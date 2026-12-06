@@ -33,11 +33,11 @@ const subCols = [
   {kind:'builtin', id:'due', key:'due', label:'תאריך'},
   ...cols.map(c=>({kind:'custom', id:c.id, col:c})),
 ];
-const F = new Function('st','customColumns','isBoardAdmin','subColumns','openCellPop','esc','formulaIsNumeric','Views',
+const F = new Function('st','customColumns','isBoardAdmin','subColumns','openCellPop','esc','formulaIsNumeric','Views','addColLeftHTML',
   RETYPE[0]+';\n'+fnSrc('colTypeOptsHTML')+fnSrc('colMenu')+fnSrc('subColMenu')
   +'\nreturn {colMenu, subColMenu};')(
     st, () => cols, () => true, () => subCols, (_a, html) => { opened = html; },
-    s => String(s), () => false, undefined);
+    s => String(s), () => false, undefined, () => '');
 const ev = {stopPropagation(){}, currentTarget:{}};
 const sub = id => { opened=''; F.subColMenu(ev, id, 7); return opened; };
 const item = id => { opened=''; F.colMenu(ev, id); return opened; };

@@ -21038,6 +21038,7 @@ function builtinColMenu(e,key){
   const html=`<button class="cell-pop-opt2" onclick="closeCellPops();startColRename('builtin','${key}')"><i class="fa-solid fa-pen"></i> שנה שם</button>`
     +(key==='status'?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();manageStatuses()"><i class="fa-solid fa-sliders"></i> ניהול סטטוסים</button>`:'')
     +(key==='priority'?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();managePriorities()"><i class="fa-solid fa-sliders"></i> ניהול עדיפויות</button>`:'')
+    +addColLeftHTML(key,e.currentTarget)
     /* The same «הרשאות עמודה» the custom-column menu offers, under the same
        rule: a board admin, on the main table and in a saved view alike (see
        colMenu for why both). Not on "פריט" — the item's name is the item, and
@@ -25420,7 +25421,7 @@ const Timeline = {
 function openTimeline(e,taskId,colId){ Timeline.open(e,taskId,colId); }
 
 /* add / rename / delete columns */
-function addColMenu(e,forSub){
+function addColMenu(e,forSub,afterId){
   if(mobileBlocked('הוספת עמודה'))return;
   e.stopPropagation();
   // the connect (cross-board) column is a system-admin-only capability.
@@ -25440,8 +25441,12 @@ function addColMenu(e,forSub){
   // the column center is searchable — type to narrow the list, then pick a type
   const search=`<input class="col-type-q" id="col-type-q" placeholder="חיפוש סוג עמודה…" autocomplete="off"
       oninput="filterColTypes(this.value)" onclick="event.stopPropagation()" onkeydown="event.stopPropagation()">`;
-  const html=hiddenHTML+subCfg+'<div class="pop-title">בחר סוג עמודה</div>'+search
-    +types.map(c=>`<button class="coltype" data-q="${esc((c.he+' '+c.desc+' '+c.type).toLowerCase())}" onclick="addColumn('${c.type}'${forSub?',true':''})"><i class="fa-solid ${c.ic}"></i><span><b>${esc(c.he)}</b><small>${esc(c.desc)}</small></span></button>`).join('')
+  // opened from a column's "הוסף עמודה משמאל": the window is only about the
+  // type of the column being placed, so restoring hidden columns and the
+  // sub-item configuration stay with the header "+"
+  const posArg=afterId?`,${forSub?'true':'false'},'${esc(afterId)}'`:(forSub?',true':'');
+  const html=(afterId?'':hiddenHTML+subCfg)+'<div class="pop-title">בחר סוג עמודה</div>'+search
+    +types.map(c=>`<button class="coltype" data-q="${esc((c.he+' '+c.desc+' '+c.type).toLowerCase())}" onclick="addColumn('${c.type}'${posArg})"><i class="fa-solid ${c.ic}"></i><span><b>${esc(c.he)}</b><small>${esc(c.desc)}</small></span></button>`).join('')
     +'<div class="col-type-none" id="col-type-none" style="display:none">לא נמצא סוג עמודה מתאים</div>';
   openCellPop(e.currentTarget,html,'col-add-pop');
   setTimeout(()=>{const q=document.getElementById('col-type-q'); if(q)q.focus();},30);
@@ -25456,8 +25461,9 @@ function filterColTypes(q){
   });
   const none=document.getElementById('col-type-none'); if(none)none.style.display=shown?'none':'';
 }
-async function addColumn(type,forSub){
+async function addColumn(type,forSub,afterId){
   closeCellPops();
+  if(afterId&&mobileBlocked('הוספת עמודה'))return;
   if(type==='connect'){ if(!isBoardAdmin()){toast('רק מנהל הלוח יכול להוסיף עמודות');return;} openConnectConfig(); return; }
   if(type==='mirror'){ openMirrorConfig(); return; }
   /* A type with no entry in COL_DEFAULTS used to fall back to the type key
@@ -25481,7 +25487,12 @@ async function addColumn(type,forSub){
   if(type==='item_id')col.copy_mode='id';   // numeric id is the only mode; a click copies the number
   const before=new Set(customColumns().map(c=>c.id));
   const cols=customColumns().slice();cols.push(col);
-  await saveColumns(cols);
+  const saved=await saveColumns(cols);
+  // added from a column's "הוסף עמודה משמאל" — move it beside that column
+  if(afterId&&saved&&!forSub){
+    const added=(st.board.columns||[]).find(c=>!before.has(c.id));
+    if(added) await placeColAfter(added.id,afterId);
+  }
   // Added from a sub-item header "+": the column is sub-item-only — it shows on
   // sub-item rows but is kept off the parent's item columns (marked in sub_only).
   if(forSub){
@@ -25816,6 +25827,49 @@ function colTypeOptsHTML(c,colId,isAdmin){
         ?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();LinkMatch.openExceptions('${colId}')"><i class="fa-solid fa-triangle-exclamation" style="color:var(--orange)"></i> טיפול בחריגות (${c.conversion.open})</button>`
         :`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();LinkMatch.openExceptions('${colId}')"><i class="fa-solid fa-rotate-left"></i> ההמרה לקישור — ביטול</button>`):'');
 }
+/* "הוסף עמודה משמאל" — a new column born right beside the one whose menu is
+   open, instead of at the far end of the table where the header "+" puts it
+   and from where it then has to be dragged back. Left, because the table
+   reads right to left: the column to the left is the one that comes next.
+
+   The flyout offers the handful of types people reach for most; "עמודות
+   נוספות" opens the full, searchable picker the "+" uses, carrying the same
+   position. Connect and mirror are left out of the quick list on purpose —
+   each opens a configuration dialog of its own, so the column is not created
+   here and there is nothing yet to place. */
+const ADD_COL_QUICK=['status','text','people','timeline','date','dropdown','number'];
+let _addColAnchor=null;
+function addColLeftHTML(afterId,anchor){
+  if(!isBoardAdmin())return '';
+  // the header cell, not the ⋯ button: the button is only drawn on hover, and
+  // the full picker opened from the flyout needs something on screen to sit under
+  _addColAnchor=(anchor&&anchor.closest&&anchor.closest('th,td'))||anchor||null;
+  const quick=ADD_COL_QUICK.map(t=>COLUMN_TYPES.find(c=>c.type===t)).filter(Boolean)
+    .map(c=>`<button class="cell-pop-opt2" onclick="event.stopPropagation();addColumn('${c.type}',false,'${esc(afterId)}')"><i class="fa-solid ${c.ic}"></i> ${esc(c.he)}</button>`).join('');
+  return `<div class="pop-sub">
+      <button class="cell-pop-opt2" onclick="togglePopSub(event)"><i class="fa-solid fa-plus"></i> הוסף עמודה משמאל<i class="fa-solid fa-chevron-left pop-sub-caret"></i></button>
+      <div class="pop-subm">${quick}
+        <div class="pop-sep" style="height:1px;background:var(--border);margin:5px 0"></div>
+        <button class="cell-pop-opt2" onclick="event.stopPropagation();moreColTypesAt('${esc(afterId)}')"><i class="fa-solid fa-table-columns"></i> עמודות נוספות</button>
+      </div>
+    </div>`;
+}
+function moreColTypesAt(afterId){
+  const anchor=_addColAnchor;
+  closeCellPops();
+  if(!anchor||!anchor.isConnected)return;
+  addColMenu({currentTarget:anchor,stopPropagation(){}},false,afterId);
+}
+/* Put a just-created column immediately after `afterId` in the board's column
+   order. Built from the order the table is drawn in, the same list a header
+   drag saves, so the two ways of placing a column agree on what "after" means. */
+async function placeColAfter(newId,afterId){
+  const ids=orderedColumns().map(c=>String(c.id)).filter(id=>id!==String(newId));
+  const at=ids.indexOf(String(afterId));
+  if(at<0)return;
+  ids.splice(at+1,0,String(newId));
+  await saveColOrder(ids);
+}
 function colMenu(e,colId){
   e.stopPropagation();
   const c=customColumns().find(x=>x.id===colId);
@@ -25828,6 +25882,7 @@ function colMenu(e,colId){
     <button class="cell-pop-opt2" onclick="duplicateColumn(event,'${colId}')"><i class="fa-regular fa-clone"></i> שכפל עמודה</button>`:'';
   const html=`<button class="cell-pop-opt2" onclick="closeCellPops();startColRename('custom','${colId}')"><i class="fa-solid fa-pen"></i> שנה שם</button>`
     +idSettings
+    +addColLeftHTML(colId,e.currentTarget)
     +colTypeOptsHTML(c,colId,isAdmin)
     /* Column permissions are offered wherever the column's menu is, the
        board's main table included. From 21.10 they were offered only inside a

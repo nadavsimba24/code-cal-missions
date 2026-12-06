@@ -69,6 +69,8 @@ function menuFor(colId, role){
     // does a formula answer with a number — pinned by
     // tests/test_a_numeric_formula_is_shown_like_a_number.py, not here
     formulaIsNumeric:()=>false,
+    // «הוסף עמודה משמאל» — pinned by column_menu_add_column_left.mjs, not here
+    addColLeftHTML:()=>'',
   };
   const body = [grab('colTypeOptsHTML'), grab('colMenu'), grab('customColumns'), grab('isBoardAdmin'),
                 konst('RETYPE_TYPES')].join('\n');
