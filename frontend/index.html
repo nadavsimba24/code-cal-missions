@@ -26645,6 +26645,63 @@ function clearSelection(){
   document.querySelectorAll('.sub-grp-check').forEach(c=>{c.checked=false;c.indeterminate=false;});
   closeCellPops(); renderSelBar();
 }
+/* ===== board keyboard shortcuts =====
+   Ctrl/Cmd+A ticks every item the board is drawing, and Ctrl/Cmd+G folds or
+   unfolds every group on it. Answered from the app's one keydown listener
+   (see the Escape handler — a second listener is pinned against by a test).
+
+   Both stand aside whenever the key belongs to something else: inside a field
+   Ctrl+A selects its text, with a dialog open the board is not what is in
+   front of her, and off the table view there are no rows or groups to act on.
+   That is what lets Ctrl+A keep its ordinary meaning everywhere but here.
+
+   "Every item" is the same set the group boxes take in — what is drawn, and
+   only what this person may edit — so a filter on the board narrows the
+   selection with it. Pressed again with all of it already ticked, it clears:
+   the same toggle as the group's own box, one level up.
+
+   Ctrl+G folds the board if any group is open and unfolds it if all are
+   shut, through foldGroup so the state survives a re-render. */
+const BoardKeys={
+  _onBoard(e){
+    if(!st.board||st.view!=='table')return false;
+    const t=e.target||{}, tag=(t.tagName||'').toLowerCase();
+    if(tag==='input'||tag==='textarea'||tag==='select'||t.isContentEditable)return false;
+    const m=document.getElementById('modal'); if(m&&m.classList.contains('open'))return false;
+    return !!document.querySelector('#view .group-head');
+  },
+  key(e){
+    if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey||e.defaultPrevented)return;
+    // e.code as well, so the shortcut still works with a Hebrew layout on,
+    // where the same key reports "ש" or "ע" as its e.key
+    const k=(e.key||'').toLowerCase();
+    const isA=k==='a'||e.code==='KeyA', isG=k==='g'||e.code==='KeyG';
+    if(!isA&&!isG)return;
+    if(!this._onBoard(e))return;
+    e.preventDefault();
+    if(isA)this.selectAll(); else this.toggleFold();
+  },
+  selectAll(){
+    const ids=new Set(); groupsOf().forEach(g=>groupSelectable(g).forEach(t=>ids.add(t.id)));
+    if(!ids.size)return;
+    const on=[...ids].some(id=>!st.selected.has(id));
+    if(!on){ clearSelection(); return; }
+    ids.forEach(id=>st.selected.add(id));
+    // painted in place, like the group box — a re-render would fold open
+    // sub-item panels and lose the scroll position
+    document.querySelectorAll('#view tr[data-tid]').forEach(r=>{
+      if(!ids.has(+r.dataset.tid))return;
+      r.classList.add('row-sel');
+      const box=r.querySelector('.item-check'); if(box)box.checked=true;
+    });
+    renderSelBar(); syncGroupChecks();
+  },
+  toggleFold(){
+    const heads=[...document.querySelectorAll('#view .group-head')];
+    const shut=heads.some(h=>!h.classList.contains('collapsed'));
+    heads.forEach(h=>foldGroup(h,shut));
+  },
+};
 function _selectedTopItems(){ return [...st.selected].map(id=>findAnyTask(id)).filter(t=>t&&!t.parent_id); }
 /* Sub-items in the selection, minus those whose parent is selected as well:
    deleting the parent takes its sub-items with it, and a second DELETE for
@@ -33513,6 +33570,7 @@ document.addEventListener('keydown',e=>{
      print shortcut is answered here rather than beside the thing it belongs
      to, ahead of the Escape this handler exists for and without touching it. */
   try{ Screen.key(e); }catch(_){ }
+  try{ BoardKeys.key(e); }catch(_){ }
   if(e.key!=='Escape'||e.defaultPrevented) return;
   const t=e.target||{};
   const tag=(t.tagName||'').toLowerCase();
