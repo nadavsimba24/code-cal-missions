@@ -5396,9 +5396,16 @@ function renderSidebar(){
   const collapsed=st._foldersCollapsed;
   const tree=Folders.tree(active.id), envFolders=tree.list;
   const envBoards=(st.boards||[]).filter(b=>b.environment_id===active.id);
-  // boards in the sidebar are always listed alphabetically (א-ב) by name,
-  // including newly created ones (drag still moves a board between folders)
-  const inContainer=fid=>envBoards.filter(b=>(b.folder_id||null)===fid).sort((a,b)=>(a.name||'').localeCompare(b.name||'','he',{numeric:true,sensitivity:'base'}));
+  // boards in the sidebar are listed alphabetically (א-ב) by name — unless
+  // the environment's manager dragged a list into an order of its own, which
+  // that list then keeps (Folders.isManual; a new board joins it at the end,
+  // where the server puts it). Every list nobody dragged in stays א-ב.
+  const inContainer=fid=>{
+    const list=envBoards.filter(b=>(b.folder_id||null)===fid);
+    return Folders.isManual(active,fid)
+      ? list.sort((a,b)=>((a.position||0)-(b.position||0))||Folders.byName(a,b))
+      : list.sort(Folders.byName);
+  };
   const boardItem=b=>`<div class="sb-item ${st.board&&st.board.id===b.id?'active':''}" data-bid="${b.id}" onclick="openBoard(${b.id})" oncontextmenu="boardRowMenu(event,${b.id});return false">
       <span class="ic">${b.icon||'📋'}</span>
       <span class="sb-item-name" title="${esc(b.name)}">${esc(b.name)}</span>
@@ -5566,6 +5573,7 @@ const Folders = {
     openCellPop(e.currentTarget,`<div class="row-menu" onclick="event.stopPropagation()">
       ${canNest?`<button class="rm-item" onclick="closeCellPops();Folders.createIn(${fid})"><i class="fa-solid fa-folder-plus"></i> תיקייה חדשה בתוכה</button>`:''}
       ${move}
+      ${f.boards_manual?`<button class="rm-item" onclick="closeCellPops();Folders.alphabetize(${fid})"><i class="fa-solid fa-arrow-down-a-z"></i> סדר לוחות לפי א-ב</button>`:''}
       <button class="rm-item" onclick="closeCellPops();Folders.rename(${fid})"><i class="fa-solid fa-pen"></i> שנה שם</button>
       <button class="rm-item danger" onclick="closeCellPops();Folders.del(${fid})"><i class="fa-solid fa-trash"></i> מחק תיקייה</button>
     </div>`,'row-menu-pop'); },
@@ -5604,14 +5612,33 @@ const Folders = {
       sortableOn(c,{group:'sb-folders-'+c.dataset.parent,handle:'.sb-folder-head',draggable:'>.sb-folder',animation:150,onEnd:()=>Folders.persist()});
     });
     document.querySelectorAll('#board-list .sb-folder-boards').forEach(c=>{
-      sortableOn(c,{group:'sb-boards',draggable:'.sb-item',animation:150,onEnd:()=>Folders.persist()});
+      sortableOn(c,{group:'sb-boards',draggable:'.sb-item',animation:150,onEnd:ev=>Folders.persist(ev&&ev.from===ev.to?ev.to:null)});
     });
     syncSidebarDrag(); },
   /* Positions are per container, read from each container's DIRECT children.
      Reading `.sb-folder-boards .sb-item` under a folder used to be right when
      folders were flat; with nesting it would sweep a subfolder's boards into
      the outer folder and move them there on the next drag. */
-  persist(){ const env=Env.active(); if(!env)return;
+  /* The order boards are compared in when a list is א-ב — one function, so
+     the sidebar's drawing and persist()'s "is this still א-ב?" agree. */
+  byName(a,b){ return (a.name||'').localeCompare(b.name||'','he',{numeric:true,sensitivity:'base'}); },
+  /* Whether the boards in a folder (or, for null, the top level) are in the
+     manager's dragged order rather than א-ב. */
+  isManual(env,fid){
+    if(fid==null) return !!(env&&env.root_boards_manual);
+    const f=(st.folders||[]).find(x=>x.id===fid); return !!(f&&f.boards_manual);
+  },
+  /* Back to א-ב: the folder forgets its dragged order. */
+  alphabetize(fid){ const env=Env.active(); if(!env)return;
+    api('/api/environments/'+env.id+'/reorder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),manual:[{folder_id:fid,on:false}]})})
+      .then(()=>{ toast('הלוחות מסודרים לפי א-ב'); loadBoards(); }).catch(()=>toast('שגיאה')); },
+  /* `to` is the list a board was just reordered WITHIN. That list keeps the
+     dropped order when it is no longer א-ב, and goes back to א-ב when the
+     drop happens to restore it — so dragging a board back into its
+     alphabetical place is itself the way back. A board dragged into ANOTHER
+     folder passes no list: moving a board is not a decision about the order
+     of where it lands, and an א-ב folder takes it into its place by name. */
+  persist(to){ const env=Env.active(); if(!env)return;
     const direct=(c,cls)=>[...c.children].filter(el=>el.classList.contains(cls));
     const folders=[];
     document.querySelectorAll('#sb-folders,#board-list .sb-subfolders').forEach(c=>{
@@ -5621,8 +5648,17 @@ const Folders = {
     if(rootEl) direct(rootEl,'sb-item').forEach((el,i)=>boards.push({id:+el.dataset.bid,folder_id:null,position:i}));
     document.querySelectorAll('#sb-folders .sb-folder-boards[data-folder]').forEach(c=>{ const fid=+c.dataset.folder;
       direct(c,'sb-item').forEach((el,i)=>boards.push({id:+el.dataset.bid,folder_id:fid,position:i})); });
-    api('/api/environments/'+env.id+'/reorder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),folders,boards})})
-      .then(()=>loadBoards()).catch(()=>{ toast('שגיאה בשמירת הסדר'); loadBoards(); }); },
+    const manual=[];
+    if(to&&to.dataset&&to.dataset.folder){
+      const fid=to.dataset.folder==='root'?null:+to.dataset.folder;
+      const ids=direct(to,'sb-item').map(el=>+el.dataset.bid);
+      const rows=ids.map(id=>(st.boards||[]).find(b=>b.id===id)).filter(Boolean);
+      const alpha=rows.slice().sort(Folders.byName).map(b=>b.id);
+      manual.push({folder_id:fid,on:ids.some((id,i)=>id!==alpha[i])});
+    }
+    api('/api/environments/'+env.id+'/reorder',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({actor_id:meId(),folders,boards,manual})})
+      .then(()=>{ if(typeof Env!=='undefined'&&Env.load) return Env.load().then(()=>loadBoards()); return loadBoards(); })
+      .catch(()=>{ toast('שגיאה בשמירת הסדר'); loadBoards(); }); },
 };
 function boardRowMenu(e,id){
   e.stopPropagation(); e.preventDefault();

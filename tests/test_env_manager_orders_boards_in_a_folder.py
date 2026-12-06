@@ -1,0 +1,158 @@
+"""An environment manager drags boards inside a folder, and the order stays.
+
+The drag was already allowed and already saved — POST /environments/{id}/reorder
+wrote the positions — but the sidebar sorted every board list by name whatever
+was saved, so the next draw put the boards straight back into א-ב. Alphabetical
+was asked for on purpose (2026-08-18) and stays the default: a list keeps its
+dragged order only once somebody has dragged it out of א-ב, and "סדר לוחות לפי
+א-ב" in the folder's menu (or dragging it back into א-ב) returns it.
+
+What is pinned: the flag per folder and for the environment's top level, set and
+cleared through the reorder route; only a manager may set it; a folder of
+another environment is not touched; and the sidebar draws a manual list by
+position and every other list by name.
+"""
+import re
+from pathlib import Path
+
+SRC = (Path(__file__).resolve().parents[1] / "frontend" / "index.html").read_text(encoding="utf-8")
+
+
+def _env(client, admin_id, manager_id, member_id):
+    eid = client.post("/api/environments", json={"actor_id": admin_id,
+                                                  "name": "סביבת סידור"}).json()["id"]
+    client.post(f"/api/environments/{eid}/members",
+                json={"actor_id": admin_id, "user_id": manager_id, "role": "manager"})
+    client.post(f"/api/environments/{eid}/members",
+                json={"actor_id": admin_id, "user_id": member_id, "role": "member"})
+    return eid
+
+
+def _folder(client, uid, fid):
+    return next(f for f in client.get(f"/api/folders?user_id={uid}").json()["folders"]
+                if f["id"] == fid)
+
+
+def _envrow(client, uid, eid):
+    return next(e for e in client.get(f"/api/environments?user_id={uid}").json()["environments"]
+                if e["id"] == eid)
+
+
+def test_a_folder_dragged_by_its_manager_keeps_its_order(client, admin_id, guinea_id, member_id):
+    eid = _env(client, admin_id, guinea_id, member_id)
+    try:
+        fid = client.post("/api/folders", json={"actor_id": guinea_id, "environment_id": eid,
+                                                "name": "חוזים"}).json()["id"]
+        assert _folder(client, guinea_id, fid)["boards_manual"] is False
+        ids = [client.post("/api/boards", json={"name": n, "user_id": admin_id,
+                                                "environment_id": eid}).json()["id"]
+               for n in ("א לוח", "ב לוח", "ג לוח")]
+        # the manager drags ג to the top of the folder
+        order = [ids[2], ids[0], ids[1]]
+        r = client.post(f"/api/environments/{eid}/reorder", json={
+            "actor_id": guinea_id,
+            "boards": [{"id": b, "folder_id": fid, "position": i} for i, b in enumerate(order)],
+            "manual": [{"folder_id": fid, "on": True}]})
+        assert r.status_code == 200, r.text
+        assert _folder(client, guinea_id, fid)["boards_manual"] is True
+        pos = {b["id"]: b["position"] for b in client.get(f"/api/boards?user_id={admin_id}").json()
+               if b["id"] in ids}
+        assert sorted(ids, key=pos.get) == order
+
+        # and back to א-ב from the folder's menu
+        r = client.post(f"/api/environments/{eid}/reorder", json={
+            "actor_id": guinea_id, "manual": [{"folder_id": fid, "on": False}]})
+        assert r.status_code == 200, r.text
+        assert _folder(client, guinea_id, fid)["boards_manual"] is False
+    finally:
+        client.delete(f"/api/environments/{eid}?actor_id={admin_id}")
+
+
+def test_the_top_level_has_a_flag_of_its_own(client, admin_id, guinea_id, member_id):
+    eid = _env(client, admin_id, guinea_id, member_id)
+    try:
+        assert _envrow(client, guinea_id, eid)["root_boards_manual"] is False
+        r = client.post(f"/api/environments/{eid}/reorder", json={
+            "actor_id": guinea_id, "manual": [{"folder_id": None, "on": True}]})
+        assert r.status_code == 200, r.text
+        assert _envrow(client, guinea_id, eid)["root_boards_manual"] is True
+    finally:
+        client.delete(f"/api/environments/{eid}?actor_id={admin_id}")
+
+
+def test_a_plain_member_cannot_set_the_order(client, admin_id, guinea_id, member_id):
+    eid = _env(client, admin_id, guinea_id, member_id)
+    try:
+        fid = client.post("/api/folders", json={"actor_id": guinea_id, "environment_id": eid,
+                                                "name": "ת"}).json()["id"]
+        r = client.post(f"/api/environments/{eid}/reorder", json={
+            "actor_id": member_id, "manual": [{"folder_id": fid, "on": True}]})
+        assert r.status_code == 403
+        assert _folder(client, guinea_id, fid)["boards_manual"] is False
+    finally:
+        client.delete(f"/api/environments/{eid}?actor_id={admin_id}")
+
+
+def test_a_folder_of_another_environment_is_not_touched(client, admin_id, guinea_id, member_id):
+    mine = _env(client, admin_id, guinea_id, member_id)
+    other = client.post("/api/environments", json={"actor_id": admin_id,
+                                                    "name": "סביבה אחרת"}).json()["id"]
+    try:
+        far = client.post("/api/folders", json={"actor_id": admin_id, "environment_id": other,
+                                                "name": "זרה"}).json()["id"]
+        r = client.post(f"/api/environments/{mine}/reorder", json={
+            "actor_id": guinea_id, "manual": [{"folder_id": far, "on": True}]})
+        assert r.status_code == 200, r.text
+        assert _folder(client, admin_id, far)["boards_manual"] is False
+    finally:
+        client.delete(f"/api/environments/{mine}?actor_id={admin_id}")
+        client.delete(f"/api/environments/{other}?actor_id={admin_id}")
+
+
+# ── the sidebar ───────────────────────────────────────────────────────────
+def test_the_sidebar_draws_a_manual_list_by_position_and_the_rest_by_name():
+    body = SRC[SRC.index("const inContainer=fid=>"):][:500]
+    assert "Folders.isManual(active,fid)" in body
+    assert "(a.position||0)-(b.position||0)" in body
+    assert "list.sort(Folders.byName)" in body
+
+
+def test_a_drop_tells_the_server_whether_its_list_is_still_alphabetical():
+    # only a reorder WITHIN one list says anything about that list's order: a
+    # board dragged into another folder takes its place there by name
+    assert "onEnd:ev=>Folders.persist(ev&&ev.from===ev.to?ev.to:null)" in SRC
+    persist = SRC[SRC.index("  persist(to){"):][:2500]
+    assert "manual.push({folder_id:fid,on:" in persist
+    assert "Folders.byName" in persist
+    # the way back sits in the folder's own menu, inside its template
+    menu = SRC[SRC.index("  menu(e,fid){ e.stopPropagation();"):SRC.index("  async moveFolder(fid,pid){")]
+    assert "Folders.alphabetize(${fid})" in menu
+    assert "סדר לוחות לפי א-ב" in menu
+
+
+def test_boards_the_manager_cannot_see_are_renumbered_after_the_ones_dragged(
+        client, admin_id, guinea_id, member_id):
+    """The manager's drag sends only the boards they see; a board hidden from
+    them must not end up tied with one of those positions."""
+    eid = _env(client, admin_id, guinea_id, member_id)
+    try:
+        fid = client.post("/api/folders", json={"actor_id": guinea_id, "environment_id": eid,
+                                                "name": "חוזים"}).json()["id"]
+        a, b, hidden = [client.post("/api/boards", json={"name": n, "user_id": admin_id,
+                                                         "environment_id": eid}).json()["id"]
+                        for n in ("א", "ב", "נסתר")]
+        # everything into the folder, hidden in the middle
+        client.post(f"/api/environments/{eid}/reorder", json={
+            "actor_id": admin_id,
+            "boards": [{"id": x, "folder_id": fid, "position": i} for i, x in enumerate((a, hidden, b))]})
+        # the manager's drag names only a and b
+        r = client.post(f"/api/environments/{eid}/reorder", json={
+            "actor_id": guinea_id,
+            "boards": [{"id": b, "folder_id": fid, "position": 0}, {"id": a, "folder_id": fid, "position": 1}],
+            "manual": [{"folder_id": fid, "on": True}]})
+        assert r.status_code == 200, r.text
+        pos = {x["id"]: x["position"] for x in client.get(f"/api/boards?user_id={admin_id}").json()
+               if x["id"] in (a, b, hidden)}
+        assert pos == {b: 0, a: 1, hidden: 2}, pos
+    finally:
+        client.delete(f"/api/environments/{eid}?actor_id={admin_id}")

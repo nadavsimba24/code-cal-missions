@@ -637,6 +637,12 @@ def _migrate():
             conn.execute(text("ALTER TABLE environments ADD COLUMN is_primary BOOLEAN DEFAULT 0"))
         if ecols and "created_by" not in ecols:
             conn.execute(text("ALTER TABLE environments ADD COLUMN created_by INTEGER"))
+        # a folder's boards, and the environment's own top level, may be in an
+        # order the manager dragged them into instead of א-ב
+        if ecols and "root_boards_manual" not in ecols:
+            conn.execute(text("ALTER TABLE environments ADD COLUMN root_boards_manual BOOLEAN DEFAULT 0"))
+        if fcols and "boards_manual" not in fcols:
+            conn.execute(text("ALTER TABLE folders ADD COLUMN boards_manual BOOLEAN DEFAULT 0"))
         # environment members: per-environment role (manager | member)
         emcols = {r[1] for r in conn.execute(text("PRAGMA table_info(environment_members)"))}
         if emcols and "role" not in emcols:
@@ -809,6 +815,8 @@ else:
         "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_with_group INTEGER",
         "ALTER TABLE environments ADD COLUMN IF NOT EXISTS is_primary BOOLEAN DEFAULT FALSE",
         "ALTER TABLE environments ADD COLUMN IF NOT EXISTS created_by INTEGER",
+        "ALTER TABLE environments ADD COLUMN IF NOT EXISTS root_boards_manual BOOLEAN DEFAULT FALSE",
+        "ALTER TABLE folders ADD COLUMN IF NOT EXISTS boards_manual BOOLEAN DEFAULT FALSE",
         "ALTER TABLE environment_members ADD COLUMN IF NOT EXISTS role VARCHAR(20) DEFAULT 'member'",
         "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS item_uid VARCHAR(11)",
         "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS item_uid_board INTEGER",
@@ -17781,7 +17789,8 @@ def _env_out(e, board_count=0, my_role=None):
             # an environment with no icon of its own is drawn as its creator's
             # avatar, so the client needs to know whose
             "created_by": e.created_by,
-            "my_role": my_role, "can_manage": my_role in ("admin", "manager")}
+            "my_role": my_role, "can_manage": my_role in ("admin", "manager"),
+            "root_boards_manual": bool(e.root_boards_manual)}
 
 @app.get("/api/environments")
 def list_environments(user_id: int = Depends(current_user_id)):
@@ -18076,6 +18085,7 @@ def _folder_out(db, f, user_id):
     return {"id": f.id, "environment_id": f.environment_id, "name": f.name,
             "parent_id": f.parent_id,
             "position": f.position or 0,
+            "boards_manual": bool(f.boards_manual),
             "can_manage": _can_manage_env(db, f.environment_id, user_id)}
 
 @app.get("/api/folders")
@@ -18212,6 +18222,7 @@ def reorder_environment(env_id: int, data: dict, actor_id: int = Depends(current
             # PATCH /api/folders, where the cycle and depth checks live
             if f:
                 f.position = int(row.get("position", 0))
+        sent, touched = set(), set()
         for row in (data.get("boards") or []):
             b = db.query(Board).filter(Board.id == row.get("id"),
                                        Board.environment_id == env_id).first()
@@ -18221,6 +18232,39 @@ def reorder_environment(env_id: int, data: dict, actor_id: int = Depends(current
             fid = row.get("folder_id")
             # only allow assigning to a folder that belongs to this environment
             b.folder_id = fid if (fid in env_folder_ids) else None
+            sent.add(b.id)
+            touched.add(b.folder_id)
+        # The list a manager drags is only the boards THEY can see. The rest
+        # of the folder kept positions from before, which collided with the
+        # renumbered ones — harmless while every list was drawn א-ב, wrong
+        # once a list is drawn by position for everybody. So each list that
+        # was written is renumbered whole: what was sent in the order sent,
+        # the boards the manager does not see after them in their own order.
+        db.flush()
+        for fid in touched:
+            rows = (db.query(Board).filter(Board.environment_id == env_id,
+                                           Board.folder_id == fid,
+                                           Board.deleted_at == None).all())  # noqa: E711
+            rows.sort(key=lambda b: (b.id not in sent, b.position or 0, b.id))
+            for i, b in enumerate(rows):
+                b.position = i
+        # Which lists now keep the dragged order rather than א-ב — and, with
+        # false, which go back to א-ב ("סדר לפי א-ב" in the folder's menu).
+        # The sidebar used to sort every list by name whatever was dragged, so
+        # a manager's drag inside a folder was saved and then undone by the
+        # next draw. A list nobody has dragged in stays א-ב, which is what
+        # every board list was until now. folder_id null is the top level.
+        for row in (data.get("manual") or []):
+            if not isinstance(row, dict):
+                continue
+            on = bool(row.get("on"))
+            fid = row.get("folder_id")
+            if fid is None:
+                e = db.query(Environment).filter(Environment.id == env_id).first()
+                if e:
+                    e.root_boards_manual = on
+            elif fid in env_folder_ids:
+                db.query(Folder).filter(Folder.id == fid).update({Folder.boards_manual: on})
         db.commit()
         return {"status": "ok"}
 

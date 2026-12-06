@@ -171,6 +171,9 @@ class Environment(Base):
     color = Column(String(7), default="#6366f1")   # the tile behind an fa: glyph
     position = Column(Integer, default=0)
     is_primary = Column(Boolean, default=False)  # the default workspace that holds legacy/unassigned boards
+    # the boards outside every folder: in the manager's dragged order, or א-ב
+    # (Folder.boards_manual is the same question for a folder)
+    root_boards_manual = Column(Boolean, default=False)
     # Who made it. Kept so an environment with no icon of its own can wear its
     # creator's avatar, and so the thing is never again owned by nobody.
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
@@ -189,6 +192,11 @@ class Folder(Base):
     parent_id = Column(Integer, ForeignKey("folders.id"), nullable=True)
     name = Column(String(200), nullable=False)
     position = Column(Integer, default=0)
+    # Whether the boards in this folder are in the order the environment's
+    # manager dragged them into, rather than א-ב. False until somebody drags;
+    # see the environment's own root_boards_manual for the boards outside
+    # every folder.
+    boards_manual = Column(Boolean, default=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 class EnvironmentMember(Base):
