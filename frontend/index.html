@@ -16823,14 +16823,21 @@ const Env = {
         <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:12px"><i class="fa-solid fa-circle-info"></i> רק חברי הסביבה רואים אותה ואת לוחותיה, ורק אותם אפשר להזמין ללוחות שבתוכה. <b>מנהל סביבה</b> מנהל חברים, לוחות ותיקיות.${d.can_set_manager?'':' רק מנהל מערכת ממנה מנהל סביבה.'}</div>
         <div id="envm-list">${this.membersHTML()}</div>
         <div class="mem-add">
-          <select id="envm-user">${d.available.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')||'<option value="">— כל המשתמשים כבר בסביבה —</option>'}</select>
+          <select id="envm-user">${this.availableOpts()}</select>
           ${roleAdd}
           <button class="btn btn-primary" onclick="Env.addMember()" ${d.available.length?'':'disabled'}><i class="fa-solid fa-plus"></i> הוסף</button>
         </div>
       </div>`);
   },
+  /* The members and the people who can be added, in alphabetical order — the
+     server answers in the order they joined, and a list of forty names in
+     join order is one somebody has to read from top to bottom to find anyone.
+     'he' collation puts Hebrew names in א-ב order, Latin ones after them by
+     their own alphabet; sensitivity:'base' keeps case from splitting a name. */
+  byName(list){ return (list||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'','he',{numeric:true,sensitivity:'base'})); },
+  availableOpts(){ return this.byName(this.membersData.available).map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')||'<option value="">— כל המשתמשים כבר בסביבה —</option>'; },
   membersHTML(){ const canSet=this.membersData.can_set_manager;
-    return this.membersData.members.map(m=>`<div class="mem-row">
+    return this.byName(this.membersData.members).map(m=>`<div class="mem-row">
       <span class="av" style="background:var(--primary)">${avatarInner(m)}</span>
       <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13.5px">${esc(m.name)}${m.user_id===meId()?' <span style="color:var(--text-light);font-weight:400">(אתה)</span>':''}${(m.role||'member')==='manager'?' <span class="perm-badge" style="background:var(--primary-soft);color:var(--primary)">מנהל סביבה</span>':''}${m.is_active===false?' <span class="sa-badge off">לא פעיל</span>':''}</div><div style="font-size:11px;color:var(--text-light)">${esc(m.email||'')}</div></div>
       ${canSet
@@ -16840,7 +16847,7 @@ const Env = {
     </div>`).join('')||'<div style="padding:16px;text-align:center;color:var(--text-light);font-size:12.5px">אין משתמשים מורשים עדיין</div>'; },
   async refreshMembers(){ try{ this.membersData=await api('/api/environments/'+this.membersFor+'/members?actor_id='+meId()); }catch(e){}
     const l=document.getElementById('envm-list'); if(l)l.innerHTML=this.membersHTML();
-    const s=document.getElementById('envm-user'); if(s)s.innerHTML=this.membersData.available.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')||'<option value="">— כל המשתמשים כבר בסביבה —</option>';
+    const s=document.getElementById('envm-user'); if(s)s.innerHTML=this.availableOpts();
     this.load(); },
   async addMember(){ const uid=+document.getElementById('envm-user').value; if(!uid){toast('בחר משתמש');return;}
     const rs=document.getElementById('envm-role'); const role=rs?rs.value:'member';
