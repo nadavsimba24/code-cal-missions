@@ -5659,7 +5659,7 @@ const Folders = {
     });
     document.querySelectorAll('#board-list .sb-folder-boards').forEach(c=>{
       sortableOn(c,{group:'sb-boards',draggable:'.sb-item',animation:150,
-        forceFallback:true,fallbackTolerance:4,ghostClass:'sortable-ghost',dragClass:'sortable-drag',
+        forceFallback:true,fallbackOnBody:true,fallbackTolerance:4,ghostClass:'sortable-ghost',dragClass:'sortable-drag',
         onStart:()=>Folders.dragStart(),
         onMove:ev=>{ Folders.markTarget(ev&&ev.to); return true; },
         onEnd:ev=>{ Folders.dragEnd(); Folders.persist(ev&&ev.from===ev.to?ev.to:null,ev); }});
@@ -5731,7 +5731,14 @@ const Folders = {
     this.markTarget(null);
   },
   persist(to,ev){ const env=Env.active(); if(!env)return;
-    const direct=(c,cls)=>[...c.children].filter(el=>el.classList.contains(cls));
+    /* The row floating under the pointer is a copy of the dragged one, with
+       the same class and data-bid. Left in the list it was picked up from, it
+       was read after the root list and put the board straight back into its
+       folder — "גררו לכאן" took the drop and the board never left. It is
+       built on <body> now (fallbackOnBody), and skipped here regardless, the
+       way subOrder and groupOrder skip it in the board itself. */
+    const direct=(c,cls)=>[...c.children].filter(el=>el.classList.contains(cls)
+      &&!el.classList.contains('sortable-drag')&&!el.classList.contains('sortable-fallback'));
     const folders=[];
     document.querySelectorAll('#sb-folders,#board-list .sb-subfolders').forEach(c=>{
       direct(c,'sb-folder').forEach((el,i)=>folders.push({id:+el.dataset.fid,position:i})); });

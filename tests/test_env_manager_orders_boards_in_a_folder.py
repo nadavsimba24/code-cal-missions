@@ -203,3 +203,13 @@ def test_a_board_can_be_dragged_out_of_a_folder_when_none_is_outside_one():
     assert "body.sb-dragging #sb-root{min-height:40px" in css
     assert "content:'גררו לכאן כדי להוציא מהתיקייה'" in css
     assert "pointer-events:none" in css
+
+
+def test_the_floating_copy_of_a_dragged_board_is_not_saved_back_into_its_folder():
+    """The row under the pointer is a copy with the same data-bid. Read from the
+    folder it was picked up from, it put the board straight back there — a drop
+    on «גררו לכאן» was saved and the board never left its folder."""
+    sort = SRC[SRC.index("  initSort(){"):][:1600]
+    assert "fallbackOnBody:true" in sort
+    persist = SRC[SRC.index("  persist(to,ev){"):][:2500]
+    assert "!el.classList.contains('sortable-drag')" in persist
