@@ -129,17 +129,19 @@ def test_TC07_a_restricted_column_is_not_in_the_list_a_saved_view_is_built_from(
         "the rule reaches the board's own main table, which it must not"
 
 
-def test_TC07_setting_column_permissions_is_offered_only_inside_a_view():
-    """The feature is old — it predates this work by months, and the server
-    has enforced it all along. What is new is WHERE it is offered: setting
-    permissions is part of what a טבלה view is for, and the board's own table
-    keeps the menu it has always had — rename, and delete.
+def test_TC07_setting_column_permissions_is_offered_on_the_main_table_too():
+    """The feature is old, and the server has enforced it all along. From 21.10
+    the way in was offered only inside a saved טבלה view; on 6.12 that is what
+    made it look missing — checked on the main table of board after board, it
+    was on no column. So the entry is the board admin's wherever the column
+    menu opens, with no saved-view gate in front of it.
 
-    The server side is untouched on purpose: permissions already set still
-    apply everywhere, and hiding the entry does not unset anything."""
+    The server side is untouched: permissions already set still apply
+    everywhere, exactly as before."""
     i = SRC.index("ColPerms.open('${colId}')")
     entry = SRC[SRC.rindex("+(", 0, i):i]
-    assert "Views.active!=null" in entry.replace(" ", ""), entry
+    assert "Views.active" not in entry, \
+        "the entry is hidden on the board's main table again"
     assert "isAdmin" in entry, "it is offered to somebody who may not set them"
 
 

@@ -21035,10 +21035,10 @@ function builtinColMenu(e,key){
     +(key==='status'?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();manageStatuses()"><i class="fa-solid fa-sliders"></i> ניהול סטטוסים</button>`:'')
     +(key==='priority'?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();managePriorities()"><i class="fa-solid fa-sliders"></i> ניהול עדיפויות</button>`:'')
     /* The same «הרשאות עמודה» the custom-column menu offers, under the same
-       rule: a board admin, inside a saved טבלה view (see colMenu for why only
-       there). Not on "פריט" — the item's name is the item, and closing it
-       would close the row. */
-    +(canHide&&typeof Views!=='undefined'&&Views.active!=null
+       rule: a board admin, on the main table and in a saved view alike (see
+       colMenu for why both). Not on "פריט" — the item's name is the item, and
+       closing it would close the row. */
+    +(canHide
       ?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();ColPerms.open('${key}')"><i class="fa-solid fa-user-lock"></i> הרשאות עמודה</button>`:'')
     /* A trash can, like the same line in the custom-column menu above it:
        the two menus sit on neighbouring headers and say the identical words,
@@ -25825,13 +25825,13 @@ function colMenu(e,colId){
   const html=`<button class="cell-pop-opt2" onclick="closeCellPops();startColRename('custom','${colId}')"><i class="fa-solid fa-pen"></i> שנה שם</button>`
     +idSettings
     +colTypeOptsHTML(c,colId,isAdmin)
-    /* Column permissions are offered inside a saved טבלה view and nowhere
-       else. The feature itself is old — it predates this work by months, and
-       the server has enforced it all along — but setting them is part of what
-       a טבלה view is for, and the board's own table is not this feature's to
-       change. On the main table the menu is what it has always been: rename,
-       and delete. */
-    +(isAdmin&&typeof Views!=='undefined'&&Views.active!=null
+    /* Column permissions are offered wherever the column's menu is, the
+       board's main table included. From 21.10 they were offered only inside a
+       saved טבלה view, and on 6.12 that is exactly what made them look
+       missing: someone checking board after board on its main table found no
+       entry on any column and took the feature for absent. The server has
+       enforced the setting everywhere all along; only the way in is wider. */
+    +(isAdmin
       ?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();ColPerms.open('${colId}')"><i class="fa-solid fa-user-lock"></i> הרשאות עמודה</button>`:'')
     +`<button class="cell-pop-opt2" style="color:var(--red)" onclick="deleteColumn(event,'${colId}')"><i class="fa-solid fa-trash"></i> מחק עמודה</button>`;
   openCellPop(e.currentTarget,html);

@@ -8,8 +8,10 @@
 
    - the entry is there for those four keys, and opens ColPerms on that key;
    - it is not there for "item" (the item's own name cannot be withheld);
-   - it is the board admin's, and only inside a saved view (Views.active!=null),
-     exactly the gate colMenu uses — the main table's menu stays what it was;
+   - it is the board admin's, on the main table as well as inside a saved
+     view, exactly the gate colMenu uses — from 21.10 it was offered only in a
+     saved view, and someone checking the main table of board after board
+     found it on no column and took the feature for missing;
    - ColPerms itself handles a built-in key: it opens (it used to look the key
      up among the custom columns, find nothing, and return in silence), shows
      the person's current override, and sends a change to the same endpoint,
@@ -108,8 +110,8 @@ for (const key of BUILTIN_PERM_KEYS) {
 {
   const s = sandbox({view: null});
   s.builtinColMenu(ev(), 'status');
-  ck('on the main table (no saved view) the menu stays as it was — no «הרשאות עמודה»',
-     s.popHtml != null && !s.popHtml.includes('הרשאות עמודה'), s.popHtml || 'no menu at all');
+  ck('on the main table (no saved view) a board admin is offered «הרשאות עמודה» too',
+     offers(s.popHtml, 'status'), s.popHtml || 'no menu at all');
   ck('...and the rest of the menu is still there on the main table',
      s.popHtml != null && s.popHtml.includes('שנה שם'));
 }
