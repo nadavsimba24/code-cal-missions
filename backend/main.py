@@ -34832,6 +34832,114 @@ def task_files(task_id: int, actor_id: int = Depends(current_user_id)):
                             "user_id": None, "created_at": task.updated_at})
         return {"files": out}
 
+@app.get("/api/tasks/{task_id}/files/zip")
+def task_files_zip(task_id: int, col: Optional[str] = None,
+                   actor_id: int = Depends(current_user_id)):
+    """Every file on one item, as a single ZIP. `?col=<id>` narrows it to one
+    files column.
+
+    The file-preview lightbox offers "download all of this item's files" — from
+    a ZIP's own preview and from the 3-dots menu — and the alternative was the
+    browser firing one download per file, which most browsers throttle or ask
+    about after the second, and which leaves the person with a pile of loose
+    files and no idea which item they came from. One archive named after the
+    item is what was asked for.
+
+    This is a bulk door onto the same bytes serve_file hands out one at a time,
+    so it has to refuse everything serve_file refuses, file by file, and never
+    more generously:
+      - _require_task_view first: 404 for an item that does not exist (or whose
+        board was deleted), 403 for one the caller was never let into. A
+        connect column hands out item ids, and an id is not access.
+      - the `download_files` capability, with the same message serve_file
+        gives. A guest does not take files out of the system — and a ZIP of
+        all of them is the very "in bulk" that rule names. There is no
+        interface-picture exception here: nothing on an item is chrome.
+      - a column the reader's _col_perm answers "none" for is skipped whole.
+        The item view hides that column from them; the archive would otherwise
+        be a way round the hiding.
+      - every token is then put through _may_read_file, the same question
+        serve_file asks, so the two doors cannot drift apart. A file that
+        fails it is left out silently rather than failing the whole archive —
+        the rest are still theirs to have.
+      - entries marked `dead` (an import whose source was gone) and links that
+        are not our uploads are skipped: there are no bytes here to pack, and
+        fetching a stranger's URL from the server on a user's behalf is not
+        something a download button should do.
+
+    The same upload attached twice (in the chat and in a column, say) goes in
+    once. Names are cleaned with _safe_filename — a name inside a ZIP is a path
+    the unzipping tool will write to, so "../" in one is a traversal on the
+    reader's own machine — and made unique case-insensitively ("a.pdf",
+    "a (2).pdf") because two members with one name overwrite each other on
+    extraction, and on macOS and Windows "A.pdf" and "a.pdf" are one name.
+
+    A plain `def`, like upload_file: reading every blob and deflating it is
+    blocking work that would otherwise stall the event loop for everybody.
+    Built in memory — uploads are capped at MAX_UPLOAD_BYTES each, and an item
+    carries a handful, not thousands.
+    """
+    import zipfile
+    from urllib.parse import quote
+    with Session(engine) as db:
+        task = _require_task_view(db, task_id, actor_id)
+        # after the item check, so somebody without access to the item learns
+        # nothing about it from which refusal they get
+        if actor_id is not None and not _cap(db, actor_id, "download_files"):
+            raise HTTPException(403, "אין לך הרשאה להוריד קבצים")
+        board = db.query(Board).filter(Board.id == task.board_id).first()
+        cols = (board.settings or {}).get("columns", []) if board else []
+        files_cols = [c for c in cols if c.get("type") == "files"]
+        if col is not None:
+            files_cols = [c for c in files_cols if c.get("id") == col]
+            if not files_cols:
+                raise HTTPException(400, "העמודה אינה עמודת קבצים בלוח זה")
+        entries = []
+        # chat attachments belong to the whole item, not to a column — so a
+        # request for one column's files leaves them out
+        if col is None:
+            for c in (db.query(Comment).filter(Comment.task_id == task_id)
+                        .order_by(Comment.created_at.desc()).all()):
+                entries.extend(c.attachments or [])
+        role = _board_role(db, task.board_id, actor_id)
+        cf = task.custom_fields or {}
+        for c in files_cols:
+            if _col_perm(c, actor_id, role) == "none":
+                continue
+            entries.extend(cf.get(c["id"]) or [])
+        buf = io.BytesIO()
+        seen_tokens, used_names, packed = set(), set(), 0
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for e in entries:
+                if not isinstance(e, dict) or e.get("dead"):
+                    continue
+                tok = _stored_file_token(e.get("url"))
+                if not tok or tok in seen_tokens:
+                    continue
+                seen_tokens.add(tok)
+                f = db.query(UploadedFile).filter(UploadedFile.token == tok).first()
+                if f is None or not _may_read_file(db, f, actor_id):
+                    continue
+                name = _safe_filename(f.name or e.get("name"))
+                stem, ext = os.path.splitext(name)
+                n = 2
+                while name.lower() in used_names:
+                    name = f"{stem} ({n}){ext}"
+                    n += 1
+                used_names.add(name.lower())
+                zf.writestr(name, f.data or b"")
+                packed += 1
+        if not packed:
+            raise HTTPException(404, "אין קבצים להורדה")
+        zname = _safe_filename(task.title or "item", fallback="item") + "_files.zip"
+        return Response(content=buf.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition":
+                                     f"attachment; filename*=UTF-8''{quote(zname, safe='')}",
+                                 "X-Content-Type-Options": "nosniff",
+                                 # an archive of per-user-filtered files: nobody
+                                 # else's cache, and not even the browser's
+                                 "Cache-Control": "private, no-store"})
+
 @app.post("/api/tasks/{task_id}/files/delete")
 def delete_task_file(task_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     """Remove a file from the item — from the comment it's attached to or a files

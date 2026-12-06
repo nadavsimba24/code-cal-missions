@@ -89,8 +89,11 @@ ck('…and it defers to the capability, not to anything of its own',
 ck('the shortcut is answered inside the app\'s single keydown listener',
    (src.match(/document\.addEventListener\('keydown',e=>\{/g)||[]).length===1
    && /document\.addEventListener\('keydown',e=>\{[\s\S]{0,460}?Screen\.key\(e\)/.test(src));
+/* Other shortcuts (BoardKeys, FilePreview) are answered on lines of their own
+   between the two; what is pinned is that print comes first and Escape after,
+   with nothing but such guarded key calls (and comments) in between. */
 ck('…ahead of the Escape that listener is otherwise about',
-   /Screen\.key\(e\); \}catch\(_\)\{ \}\n  if\(e\.key!=='Escape'/.test(src));
+   /Screen\.key\(e\); \}catch\(_\)\{ \}\n(  (try\{ \w+\.key\(e\); \}catch\(_\)\{ \}|\/\*[^]*?\*\/)\n)*  if\(e\.key!=='Escape'/.test(src));
 
 // ── and it keeps up ───────────────────────────────────────────────────────
 ck('the screen is settled once the account and the matrix are both known',

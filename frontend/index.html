@@ -1951,6 +1951,105 @@ body.coldragging .col-grip{opacity:1}
 .file-pop-row:hover{background:var(--row-hover)}
 .file-pop-row .fpr-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-pop-row.file-dead .fpr-name{color:var(--text-light);cursor:help}
+/* ── File preview (FilePreview) ─────────────────────────────────────────
+   A full-screen dark backdrop with the file in the middle: header on top
+   (name, position, menu, ×), arrows at the sides, tools along the bottom. It
+   sits above the item panel (200) and the cell popovers (250/260), and below
+   the confirm dialog (300/310) and the toasts, because deleting from inside
+   it asks first and then says what happened. On a phone the arrows drop to
+   the bottom corners and the stage keeps clear of them, so they never sit on
+   the file itself. */
+#fp{position:fixed;inset:0;z-index:280;display:none;flex-direction:column;background:rgba(0,0,0,.88);color:rgba(255,255,255,.94);
+  padding-top:env(safe-area-inset-top)}
+#fp.open{display:flex}
+#fp:focus{outline:none}
+#fp .fp-head{display:flex;align-items:center;gap:6px;flex:none;min-height:54px;padding-block:8px;padding-inline:14px 8px}
+#fp .fp-name{flex:1;min-width:0;margin:0;padding:0;border:none;font-size:15px;font-weight:600;color:inherit;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#fp .fp-pos{flex:none;font-size:13px;opacity:.75;direction:ltr;unicode-bidi:isolate;padding-inline:6px}
+#fp .fp-btn{flex:none;width:40px;height:40px;border:none;border-radius:8px;background:transparent;color:inherit;font-size:17px;
+  cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;transition:background .12s}
+#fp .fp-btn:hover{background:rgba(255,255,255,.14)}
+#fp .fp-btn[disabled]{opacity:.3;cursor:default;background:transparent}
+#fp .fp-btn.fp-del:hover{color:var(--red)}
+#fp button:focus-visible,#fp a:focus-visible,#fp [tabindex]:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+#fp .fp-menu-wrap{position:relative;flex:none}
+#fp .fp-menu{position:absolute;top:calc(100% + 4px);inset-inline-end:0;z-index:3;min-width:230px;max-width:calc(100vw - 16px);display:flex;flex-direction:column;
+  background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);padding:6px}
+#fp .fp-menu[hidden]{display:none}
+#fp .fp-menu a{display:flex;align-items:center;gap:10px;padding:10px;border-radius:7px;color:var(--text);text-decoration:none;font-size:13.5px}
+#fp .fp-menu a i{width:16px;text-align:center;color:var(--text-muted)}
+#fp .fp-menu a:hover,#fp .fp-menu a:focus-visible{background:var(--row-hover)}
+#fp .fp-main{position:relative;flex:1;min-height:0;display:flex}
+#fp .fp-stage{flex:1;min-width:0;display:flex;overflow:auto;padding-block:6px;padding-inline:16px}
+#fp .fp-main.has-nav .fp-stage{padding-inline:64px}
+#fp .fp-stage>*{margin:auto}
+/* a picture scrolls in its own box when zoomed past the screen; ltr keeps the
+   scroll arithmetic of the pan and the zoom centring the same in both directions */
+#fp .fp-stage.fp-imgstage{direction:ltr}
+#fp .fp-img{display:block;max-width:100%;max-height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none;cursor:zoom-in}
+#fp .fp-stage.zoomed .fp-img{max-width:none;max-height:none;cursor:grab}
+#fp .fp-stage.panning .fp-img{cursor:grabbing}
+#fp .fp-media{display:block;max-width:100%;max-height:100%;background:rgba(0,0,0,.6);border-radius:6px}
+/* documents fill the height and scroll inside themselves */
+#fp .fp-stage>.fp-fill{margin-block:0;margin-inline:auto;align-self:stretch;width:min(980px,100%);overflow:auto;border-radius:8px;
+  background:var(--surface);color:var(--text)}
+#fp .fp-stage>.fp-fill.fp-wide{width:100%}
+#fp .fp-frame{border:none;display:block}
+#fp .fp-text{margin:0;padding-block:18px;padding-inline:22px;white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:13.5px;line-height:1.65;unicode-bidi:plaintext}
+#fp .fp-doc{padding-block:22px;padding-inline:28px;font-size:14px;line-height:1.7}
+#fp .fp-doc p{margin:0 0 8px;unicode-bidi:plaintext}
+#fp .fp-doc h3{margin:14px 0 8px;font-size:16px}
+#fp .fp-docx{background:var(--bg)}
+#fp .fp-sheet{display:flex;flex-direction:column;overflow:hidden}
+#fp .fp-tabs{display:flex;gap:4px;flex:none;overflow-x:auto;padding:6px;border-bottom:1px solid var(--border);background:var(--bg)}
+#fp .fp-tab{flex:none;border:1px solid var(--border);background:var(--surface);color:var(--text-muted);border-radius:6px;padding-block:5px;padding-inline:12px;
+  font-size:12.5px;cursor:pointer;white-space:nowrap}
+#fp .fp-tab.on{color:var(--primary);border-color:var(--primary);font-weight:600}
+#fp .fp-sheet-body{flex:1;min-height:0;overflow:auto}
+#fp .fp-table{border-collapse:collapse;font-size:12.5px;min-width:100%}
+#fp .fp-table th,#fp .fp-table td{border:1px solid var(--border);padding-block:4px;padding-inline:8px;white-space:nowrap;max-width:360px;overflow:hidden;text-overflow:ellipsis;text-align:start}
+#fp .fp-table thead th{position:sticky;top:0;z-index:1;background:var(--bg);color:var(--text-muted);font-weight:600;text-align:center}
+#fp .fp-table .fp-rn{position:sticky;inset-inline-start:0;background:var(--bg);color:var(--text-muted);font-weight:500;text-align:center;min-width:38px}
+#fp .fp-table thead .fp-rn{z-index:2}
+#fp .fp-slides{background:var(--bg);padding:16px;display:flex;flex-direction:column;gap:14px}
+#fp .fp-slide{background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow-sm,var(--shadow));padding-block:14px;padding-inline:18px}
+#fp .fp-slide-n{font-size:11.5px;font-weight:600;color:var(--text-muted);margin-bottom:8px}
+#fp .fp-slide p{margin:0 0 6px;font-size:14px;line-height:1.55;unicode-bidi:plaintext}
+#fp .fp-slide-img{display:block;max-width:100%;max-height:320px;object-fit:contain;margin-block:6px;margin-inline:auto;border-radius:6px}
+#fp .fp-muted{color:var(--text-muted)}
+#fp .fp-empty{padding:30px;text-align:center;color:var(--text-muted)}
+#fp .fp-note{padding:8px 12px;font-size:12px;color:var(--text-muted);text-align:center}
+#fp .fp-stage>.fp-note{position:absolute;bottom:6px;inset-inline:0;margin:0;color:rgba(255,255,255,.75)}
+#fp .fp-card{display:flex;flex-direction:column;align-items:center;gap:10px;width:min(420px,100%);padding-block:28px;padding-inline:24px;
+  background:var(--surface);color:var(--text);border-radius:var(--radius,12px);box-shadow:var(--shadow);text-align:center}
+#fp .fp-card-ic{font-size:46px}
+#fp .fp-card-name{font-weight:600;font-size:15px;max-width:100%;overflow-wrap:anywhere}
+#fp .fp-card-msg{color:var(--text-muted);font-size:13.5px}
+#fp .fp-card-acts{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:6px}
+#fp .fp-card audio{width:100%;margin-top:4px}
+#fp .fp-link[data-href]{cursor:pointer}
+#fp .fp-spin{display:flex;flex-direction:column;align-items:center;gap:12px;font-size:14px;opacity:.85}
+#fp .fp-spin i{font-size:30px}
+#fp .fp-nav{position:absolute;top:50%;transform:translateY(-50%);z-index:2;width:46px;height:46px;border-radius:50%;background:rgba(0,0,0,.5);font-size:18px}
+#fp .fp-nav:hover{background:rgba(255,255,255,.2)}
+#fp .fp-prev{inset-inline-start:10px}
+#fp .fp-next{inset-inline-end:10px}
+#fp .fp-bar{flex:none;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px;
+  padding-block:6px max(8px,env(safe-area-inset-bottom));padding-inline:10px}
+#fp .fp-bar:empty{display:none}
+#fp .fp-ztools{display:inline-flex;align-items:center;gap:2px;padding-inline-end:8px;margin-inline-end:4px;border-inline-end:1px solid rgba(255,255,255,.22)}
+#fp .fp-ztools:last-child{border:none;margin:0;padding:0}
+#fp .fp-zoom{min-width:50px;text-align:center;font-size:13px;direction:ltr;unicode-bidi:isolate}
+@media (max-width:600px){
+  #fp .fp-head{padding-inline:10px 4px;gap:2px}
+  #fp .fp-name{font-size:14px}
+  #fp .fp-stage,#fp .fp-main.has-nav .fp-stage{padding-inline:6px}
+  #fp .fp-main.has-nav .fp-stage{padding-bottom:62px}
+  #fp .fp-nav{top:auto;bottom:8px;transform:none;width:44px;height:44px}
+  #fp .fp-doc{padding-inline:16px}
+  #fp .fp-text{padding-inline:14px}
+}
 /* accounts */
 .acct-chip{display:inline-flex;align-items:center;gap:5px;background:var(--primary-soft);color:var(--primary-hover);border-radius:14px;padding:3px 11px;font-size:12.5px;font-weight:600}
 /* connect (cross-board link) */
@@ -22834,20 +22933,27 @@ const filesTip=files=>files.map(f=>(f&&f.name||'')+(f&&f.dead?' — '+fileDeadWh
 function filesDisp(files,taskId,colId){
   files=Array.isArray(files)?files:[];
   const add=`<button class="file-add" title="העלה קובץ" onclick="uploadFileCell(${taskId},'${colId}')"><i class="fa-solid fa-plus"></i></button>`;
+  /* A plain click on a file opens it in the preview, among the other files of
+     this cell, instead of downloading it (FilePreview.take says when a click
+     is the preview's). The anchor and its href stay, for a middle click. */
+  const pv=(i,opener)=>`if(FilePreview.take(event))FilePreview.open(FilePreview.cellFiles(${taskId},'${colId}'),${i},{taskId:${taskId},colId:'${colId}',source:'cell',opener:${opener}})`;
   /* Three files or more: type icons for the first three and a +X for whatever
      is left, instead of three clipped names that wrapped the row. An icon is
      still the file's own link; the strip around them opens the full list. */
   if(files.length>=3){
-    const icons=files.slice(0,3).map(f=>(f&&f.dead)
+    /* The anchor's own onclick only keeps the strip's list from opening; the
+       preview is taken on the icon inside it, which fills the anchor, so the
+       click reaches it first and can cancel the download. */
+    const icons=files.slice(0,3).map((f,i)=>(f&&f.dead)
       ? `<span class="file-ic file-dead-ic"><i class="fa-solid fa-link-slash"></i></span>`
-      : `<a class="file-ic" ${fileLinkAttrs(f&&f.url,f&&f.name)} onclick="event.stopPropagation()"><i class="fa-solid ${fileTypeIcon(f).ic}" style="color:${fileTypeIcon(f).color}"></i></a>`).join('');
+      : `<a class="file-ic" ${fileLinkAttrs(f&&f.url,f&&f.name)} onclick="event.stopPropagation()"><i class="fa-solid ${fileTypeIcon(f).ic}" style="color:${fileTypeIcon(f).color}" onclick="${pv(i,'this.parentNode')}"></i></a>`).join('');
     const more=files.length>3?`<span class="file-more">+${files.length-3}</span>`:'';
     return `<span class="file-icons" data-tipf="${esc(filesTip(files))}" data-tiph="לחץ לרשימת הקבצים" onclick="openFilesList(event,${taskId},'${colId}')">${icons}${more}</span>`+add;
   }
   const chips=files.map((f,i)=>`<span class="file-chip${f&&f.dead?' file-dead':''}">${
     (f&&f.dead)
       ? `<span title="${esc(f.name+' — '+fileDeadWhy(f))}"><i class="fa-solid fa-link-slash"></i> ${esc(f.name.length>10?f.name.slice(0,9)+'…':f.name)}</span>`
-      : `<a ${fileLinkAttrs(f.url,f.name)} title="${esc(f.name)}"><i class="fa-solid fa-paperclip"></i> ${esc(f.name.length>10?f.name.slice(0,9)+'…':f.name)}</a>`
+      : `<a ${fileLinkAttrs(f.url,f.name)} title="${esc(f.name)}" onclick="${pv(i,'this')}"><i class="fa-solid fa-paperclip"></i> ${esc(f.name.length>10?f.name.slice(0,9)+'…':f.name)}</a>`
   }<i class="fa-solid fa-xmark file-x" onclick="removeFile(event,${taskId},'${colId}',${i})"></i></span>`).join('');
   return chips+add;
 }
@@ -22866,7 +22972,7 @@ function buildFilesPop(pop,taskId,colId){
     const name=`<span class="fpr-name">${esc(f&&f.name||'')}</span>`;
     return (f&&f.dead)
       ? `<div class="file-pop-row file-dead" title="${esc((f.name||'')+' — '+fileDeadWhy(f))}"><i class="fa-solid fa-link-slash" style="color:var(--text-light)"></i>${name}${x}</div>`
-      : `<a class="file-pop-row" ${fileLinkAttrs(f&&f.url,f&&f.name)}><i class="fa-solid ${fileTypeIcon(f).ic}" style="color:${fileTypeIcon(f).color}"></i>${name}${x}</a>`;
+      : `<a class="file-pop-row" ${fileLinkAttrs(f&&f.url,f&&f.name)} onclick="if(FilePreview.take(event))FilePreview.open(FilePreview.cellFiles(${taskId},'${colId}'),${i},{taskId:${taskId},colId:'${colId}',source:'cell'})"><i class="fa-solid ${fileTypeIcon(f).ic}" style="color:${fileTypeIcon(f).color}"></i>${name}${x}</a>`;
   }).join('')+`<button class="cell-pop-opt2" onclick="closeCellPops();uploadFileCell(${taskId},'${colId}')"><i class="fa-solid fa-plus"></i> העלה קובץ</button>`;
 }
 async function removeFileFromList(e,taskId,colId,idx){
@@ -22922,6 +23028,757 @@ async function removeFile(e,taskId,colId,idx){
   const t=findAnyTask(taskId);const arr=((t.custom_fields||{})[colId]||[]).slice();arr.splice(idx,1);
   await setCell(taskId,colId,arr.length?arr:null);refreshRow(taskId,false,colId);
 }
+/* ===== File preview — a file opens where it was clicked =====
+   Every file in the product used to be a download: a click on a chip, on a
+   row of the files tab or on an update's attachment saved the file and left
+   the person to find it in the downloads folder and open it in another
+   program, only to learn it was the wrong one of the five. The lightbox shows
+   it in place and steps through its siblings, and the download is still one
+   button away.
+
+   The bytes are always fetched by us and shown from a blob URL. The server
+   hands most types out as application/octet-stream under a sandbox CSP (that
+   is what keeps an uploaded HTML or SVG from running in our origin), so an
+   <iframe> or <video> pointed at /api/files would either download or show
+   nothing. Fetching ourselves also lets us give the blob the type its
+   extension says — and only types that cannot run script: an SVG goes into an
+   <img>, where its scripts never run, and is never written into the page.
+
+   The libraries for Office files are large and almost nobody needs all of
+   them, so each loads through loadScript the first time a file of its kind is
+   opened, and not before. Anything that fails to render — a library that did
+   not load, a file that is not what its name says — falls back to the generic
+   card with a download button, never to a blank screen.
+
+   Without the download_files capability the server refuses the bytes, so the
+   preview does not open at all and the links stay what they were (inert);
+   take() is where that is decided for every caller at once. */
+const FilePreview={
+  MAX_BYTES:500*1024*1024,
+  MAX_TEXT:2000000,                  // characters of a text file put on screen
+  MAX_ROWS:2000, MAX_COLS:100,       // a sheet beyond this is cut, and says so
+  files:[], i:0, ctx:{}, el:null, zoom:1,
+  _seq:0, _urls:[], _opener:null, _wb:null, _menuOpen:false, _dragged:false, _fitW:0, _fitH:0, _PSD:null,
+  KINDS:{
+    image:['gif','png','jpg','jpeg','bmp','webp','avif','tif','tiff','psd'],
+    svg:['svg'],
+    pdf:['pdf','ai'],                                  // a modern .ai is a PDF inside
+    'office-word':['docx','docm','dotx','doc','odt'],
+    'office-sheet':['xlsx','xlsm','xls','ods'],
+    'office-slides':['pptx','ppt','odp'],
+    csv:['csv','tsv'],
+    text:['txt','rtf','md','log','json','xml'],
+    video:['mp4','m4v','mov','webm'],
+    audio:['mp3','wav','m4a','ogg','oga','aac'],
+    archive:['zip','rar','7z','gz','tar'],
+  },
+  MIME:{gif:'image/gif',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',bmp:'image/bmp',webp:'image/webp',
+    avif:'image/avif',svg:'image/svg+xml',pdf:'application/pdf',ai:'application/pdf',
+    mp4:'video/mp4',m4v:'video/mp4',mov:'video/quicktime',webm:'video/webm',
+    mp3:'audio/mpeg',wav:'audio/wav',m4a:'audio/mp4',ogg:'audio/ogg',oga:'audio/ogg',aac:'audio/aac'},
+  /* Pinned versions, from the CDNs the page already uses. pako must be on the
+     page before UTIF, which looks for it once, when it loads. */
+  LIBS:{
+    pako:'https://cdn.jsdelivr.net/npm/pako@1.0.11/dist/pako_inflate.min.js',
+    utif:'https://cdn.jsdelivr.net/npm/utif@3.1.0/UTIF.js',
+    psd:'https://cdn.jsdelivr.net/gh/meltingice/psd.js@3.4.0/dist/psd.min.js',
+    jszip:'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
+    docx:'https://cdn.jsdelivr.net/npm/docx-preview@0.3.7/dist/docx-preview.min.js',
+    xlsx:'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+  },
+  _lib(k){ return loadScript('fp-'+k,this.LIBS[k]); },
+
+  /* ---- what a file is ---- */
+  /* The extension from the name, or — for a file saved from the clipboard as
+     "קובץ-<ts>", which has none — from the MIME type the server recorded. */
+  ext(f){
+    const m=/\.([a-z0-9]{1,5})$/i.exec(String((f&&f.name)||''));
+    if(m) return m[1].toLowerCase();
+    const t=String((f&&f.type)||'').toLowerCase().split(';')[0].trim();
+    const byType={'application/pdf':'pdf','image/svg+xml':'svg','image/jpeg':'jpg','image/tiff':'tiff',
+      'text/csv':'csv','text/rtf':'rtf','application/rtf':'rtf','video/quicktime':'mov','audio/mpeg':'mp3',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document':'docx','application/msword':'doc',
+      'application/vnd.oasis.opendocument.text':'odt',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'xlsx','application/vnd.ms-excel':'xls',
+      'application/vnd.oasis.opendocument.spreadsheet':'ods',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation':'pptx',
+      'application/vnd.ms-powerpoint':'ppt','application/vnd.oasis.opendocument.presentation':'odp',
+      'application/zip':'zip','application/x-zip-compressed':'zip','application/vnd.rar':'rar',
+      'application/x-rar-compressed':'rar','application/x-7z-compressed':'7z'};
+    if(byType[t]) return byType[t];
+    if(/^(image|video|audio)\//.test(t)) return t.split('/')[1].replace(/^x-/,'');
+    if(t.startsWith('text/')) return 'txt';
+    return '';
+  },
+  /* Our own upload's same-origin path, or null. Resolved against the page the
+     way fileLinkAttrs does it, so the absolute spelling an exported-and-
+     reimported board carries is still recognised as ours. */
+  _path(url){
+    const u=String(url||''); if(!u) return null;
+    try{ const a=new URL(u,location.href);
+         if(a.origin===location.origin&&/^\/api\/files\//.test(a.pathname)) return a.pathname+a.search; }catch(_){ }
+    return null;
+  },
+  /* A pure function of name, type and address. An address that is not ours is
+     a link whatever it ends in: the preview fetches our uploads, not the
+     internet, and a stranger's server owes us neither CORS nor the bytes. */
+  kind(f){
+    if(!f) return 'none';
+    if(f.url&&!this._path(f.url)) return 'link';
+    const e=this.ext(f);
+    for(const k in this.KINDS) if(this.KINDS[k].includes(e)) return k;
+    return 'none';
+  },
+
+  /* ---- the click that opens it ---- */
+  /* Whether a click on a file link is the preview's to take. Only a plain
+     left click: a middle click, Ctrl/⌘-click or Shift-click keeps doing what
+     the browser does with an <a href>, which is why every caller stays an
+     anchor. The download icon and the × inside a row keep their own jobs. */
+  take(e){
+    if(!e||e.defaultPrevented||e.button>0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey) return false;
+    if(!mayDownloadFiles()) return false;
+    const t=e.target;
+    if(t&&t.closest&&t.closest('.fr-dl,.fr-del,.file-x')) return false;
+    e.preventDefault(); e.stopPropagation();
+    return true;
+  },
+  cellFiles(taskId,colId){
+    const t=findAnyTask(taskId), v=((t&&t.custom_fields)||{})[colId];
+    return Array.isArray(v)?v.slice():[];
+  },
+
+  isOpen(){ return !!(this.el&&this.el.classList.contains('open')); },
+  _q(sel){ return this.el?this.el.querySelector(sel):null; },
+  _rtl(){ return (document.documentElement.getAttribute('dir')||document.dir||'rtl')==='rtl'; },
+  open(files,index,ctx){
+    // index stays aligned with the caller's list (the cell's × removes by
+    // index), so an empty slot is kept as an empty file rather than dropped
+    this.files=(Array.isArray(files)?files:[]).map(f=>f||{name:''});
+    if(!this.files.length) return;
+    this.i=Math.max(0,Math.min(this.files.length-1,+index||0));
+    this.ctx=ctx||{};
+    if(!this.isOpen()) this._opener=this.ctx.opener||document.activeElement||null;
+    try{ closeCellPops(); }catch(_){ }
+    this._mount().classList.add('open');
+    return this._show(true);
+  },
+  _mount(){
+    if(this.el&&this.el.isConnected) return this.el;
+    const el=document.createElement('div');
+    el.id='fp';
+    el.setAttribute('role','dialog'); el.setAttribute('aria-modal','true'); el.setAttribute('aria-label','תצוגה מקדימה');
+    el.setAttribute('tabindex','-1');
+    el.addEventListener('click',e=>this._click(e));
+    el.addEventListener('pointerdown',e=>this._panStart(e));
+    el.addEventListener('dblclick',e=>this._dbl(e));
+    document.body.appendChild(el);
+    return this.el=el;
+  },
+  close(){
+    if(!this.el) return;
+    this._seq++; this._revoke(); this._wb=null; this._menuOpen=false;
+    this.el.classList.remove('open');
+    this.el.innerHTML='';                       // stops a playing video with it
+    const o=this._opener; this._opener=null; this.files=[]; this.ctx={};
+    if(o&&o.isConnected&&typeof o.focus==='function'){ try{ o.focus(); }catch(_){ } }
+  },
+  next(){ if(this.i<this.files.length-1){ this.i++; this._show(); } },
+  prev(){ if(this.i>0){ this.i--; this._show(); } },
+
+  /* ---- the keyboard ----
+     Called first by the app's one keydown listener. While the preview is open
+     it owns Escape (closing it, and only it — the modal underneath must not
+     hear the same key) and the arrows; while it is closed it takes nothing.
+     A confirm opened from inside the preview sits above it, and answers its
+     own keys first. */
+  key(e){
+    if(!this.isOpen()||!e||e.defaultPrevented) return;
+    const m=document.getElementById('modal');
+    if(m&&m.classList.contains('open')&&m.classList.contains('confirm-modal')) return;
+    const k=e.key, t=e.target||{}, tag=String(t.tagName||'').toLowerCase();
+    if(k==='Escape'){
+      e.preventDefault();
+      if(this._menuOpen){ this.toggleMenu(false); const b=this._q('.fp-more'); if(b)b.focus(); return; }
+      this.close(); return;
+    }
+    if(k==='Tab'){ this._trap(e); return; }
+    if(e.ctrlKey||e.metaKey||e.altKey) return;
+    if(tag==='input'||tag==='textarea'||tag==='select'||tag==='video'||tag==='audio'||t.isContentEditable) return;
+    if(this._menuOpen&&(k==='ArrowDown'||k==='ArrowUp')){
+      const items=[...this.el.querySelectorAll('.fp-menu a')], at=items.indexOf(document.activeElement);
+      if(items.length){ e.preventDefault(); items[(at+(k==='ArrowDown'?1:-1)+items.length)%items.length].focus(); }
+      return;
+    }
+    if(k==='ArrowLeft'||k==='ArrowRight'){
+      // a wide sheet or document that has the focus scrolls sideways instead
+      if(t.closest&&t.closest('.fp-stage')&&t.scrollWidth>t.clientWidth+1) return;
+      e.preventDefault();
+      // the arrows follow what the eye sees: in RTL "next" is on the left
+      if((k==='ArrowLeft')===this._rtl()) this.next(); else this.prev();
+      return;
+    }
+    if(this._q('.fp-img')&&(k==='+'||k==='='||k==='-'||k==='0')){
+      e.preventDefault();
+      if(k==='0') this.fit(); else this.zoomBy(k==='-'?-1:1);
+    }
+  },
+  _focusables(){
+    return [...this.el.querySelectorAll('a[href],button:not([disabled]),iframe,video[controls],audio[controls],[tabindex]:not([tabindex="-1"])')]
+      .filter(n=>n.getClientRects&&n.getClientRects().length);
+  },
+  // Tab goes round the dialog's own controls and never out to the page behind
+  _trap(e){
+    const f=this._focusables(), a=document.activeElement;
+    if(!f.length){ e.preventDefault(); this.el.focus(); return; }
+    const first=f[0], last=f[f.length-1];
+    if(!this.el.contains(a)){ e.preventDefault(); first.focus(); return; }
+    if(e.shiftKey&&(a===first||a===this.el)){ e.preventDefault(); last.focus(); }
+    else if(!e.shiftKey&&a===last){ e.preventDefault(); first.focus(); }
+  },
+
+  /* ---- drawing ---- */
+  _zipHref(){
+    const c=this.ctx||{}; if(!c.taskId) return '';
+    return '/api/tasks/'+encodeURIComponent(c.taskId)+'/files/zip'
+      +(c.source==='cell'&&c.colId?'?col='+encodeURIComponent(c.colId):'');
+  },
+  _icon(f){
+    try{ const r=fileTypeIcon(f); if(r&&r.ic) return r; }catch(_){ }
+    return {ic:'fa-file',color:'var(--text-muted)'};
+  },
+  /* The trash follows the rule of the place the file was opened from. In a
+     cell it is setCell's own gate, canEditCol — the × on a chip is drawn for
+     everyone and refused there, but a button in the preview that is refused
+     after a confirmation is worse than no button. In the files tab and in an
+     update it is Chat.canDeleteFile, which the tab's own trash uses. */
+  _mayDelete(f){
+    const c=this.ctx||{};
+    if(!f||!c.taskId) return false;
+    try{
+      if(c.source==='cell'){ const t=findAnyTask(c.taskId); return !!(t&&canEditCol(t,c.colId)); }
+      if(c.source==='tab'||c.source==='chat') return !f.dead&&typeof Chat.canDeleteFile==='function'&&!!Chat.canDeleteFile(f);
+    }catch(_){ }
+    return false;
+  },
+  async _show(first){
+    const seq=++this._seq;
+    this._revoke(); this.zoom=1; this._wb=null; this._menuOpen=false;
+    const el=this.el; if(!el) return;
+    // the control that had the focus is redrawn with the rest; find it again
+    const had=document.activeElement;
+    const keep=(had&&had!==el&&el.contains(had)&&had.classList)
+      ? ['fp-next','fp-prev','fp-more','fp-del'].find(c=>had.classList.contains(c)) : null;
+    const f=this.files[this.i]||{}, n=this.files.length, rtl=this._rtl();
+    const k=f.dead?'dead':this.kind(f), path=this._path(f.url);
+    const may=mayDownloadFiles(), dl=!!path&&may&&!f.dead, zip=this._zipHref();
+    const items=[
+      dl?`<a role="menuitem" ${fileLinkAttrs(f.url,f.name)}><i class="fa-solid fa-download" aria-hidden="true"></i> הורדת קובץ</a>`:'',
+      dl?`<a role="menuitem" href="${esc(path)}" target="_blank" rel="noopener"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> פתיחה בכרטיסייה חדשה</a>`:'',
+      zip&&may?`<a role="menuitem" href="${esc(zip)}" download><i class="fa-solid fa-file-zipper" aria-hidden="true"></i> הורדת כל הקבצים כ-ZIP</a>`:'',
+    ].join('');
+    const menu=items?`<div class="fp-menu-wrap"><button type="button" class="fp-btn fp-more" aria-label="פעולות נוספות" title="פעולות נוספות" aria-haspopup="menu" aria-expanded="false" onclick="FilePreview.toggleMenu()"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button><div class="fp-menu" role="menu" aria-label="פעולות על הקובץ" hidden>${items}</div></div>`:'';
+    const nav=n>1
+      ? `<button type="button" class="fp-btn fp-nav fp-prev" aria-label="הקובץ הקודם" title="הקובץ הקודם" onclick="FilePreview.prev()"${this.i<=0?' disabled':''}><i class="fa-solid fa-chevron-${rtl?'right':'left'}" aria-hidden="true"></i></button>`
+       +`<button type="button" class="fp-btn fp-nav fp-next" aria-label="הקובץ הבא" title="הקובץ הבא" onclick="FilePreview.next()"${this.i>=n-1?' disabled':''}><i class="fa-solid fa-chevron-${rtl?'left':'right'}" aria-hidden="true"></i></button>`
+      : '';
+    const zoomable=k==='image'||k==='svg';
+    const tools=zoomable
+      ? `<span class="fp-ztools"><button type="button" class="fp-btn" aria-label="הקטנה" title="הקטנה" onclick="FilePreview.zoomBy(-1)"><i class="fa-solid fa-magnifying-glass-minus" aria-hidden="true"></i></button><span class="fp-zoom" aria-live="polite">100%</span><button type="button" class="fp-btn" aria-label="הגדלה" title="הגדלה" onclick="FilePreview.zoomBy(1)"><i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i></button><button type="button" class="fp-btn" aria-label="התאמה למסך" title="התאמה למסך" onclick="FilePreview.fit()"><i class="fa-solid fa-expand" aria-hidden="true"></i></button></span>`
+      : '';
+    const down=dl?`<a class="fp-btn" ${fileLinkAttrs(f.url,f.name)} aria-label="הורדת קובץ" title="הורדת קובץ"><i class="fa-solid fa-download" aria-hidden="true"></i></a>`:'';
+    const del=this._mayDelete(f)?`<button type="button" class="fp-btn fp-del" aria-label="מחיקת קובץ" title="מחיקת קובץ" onclick="FilePreview.remove()"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>`:'';
+    el.innerHTML=`<div class="fp-head"><h2 class="fp-name" dir="auto" title="${esc(f.name||'')}">${esc(f.name||'קובץ')}</h2>`
+      +(n>1?`<span class="fp-pos" aria-label="${esc(`קובץ ${this.i+1} מתוך ${n}`)}">${this.i+1} / ${n}</span>`:'')
+      +menu
+      +`<button type="button" class="fp-btn fp-x" aria-label="סגירה" title="סגירה (Esc)" onclick="FilePreview.close()"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div>`
+      +`<div class="fp-main${n>1?' has-nav':''}"><div class="fp-stage"></div>${nav}</div>`
+      +`<div class="fp-bar">${tools}${down}${del}</div>`;
+    const fb=(keep&&this._q('.'+keep+':not([disabled])'))||this._q('.fp-x');
+    if(fb){ try{ fb.focus(); }catch(_){ } }
+    const stage=this._q('.fp-stage');
+    if(k==='dead') return this._card(stage,f,{ic:'fa-link-slash',msg:fileDeadWhy(f),noDl:true});
+    if(k==='link') return this._linkCard(stage,f);
+    if(k==='archive'||k==='none'||/^(doc|ppt)$/.test(this.ext(f))) return this._card(stage,f);   // legacy binary Office: no reader in the browser
+    if(!may) return this._denied(stage);
+    stage.innerHTML='<div class="fp-spin" role="status"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i><span>טוען תצוגה מקדימה…</span></div>';
+    let buf;
+    try{ buf=await this._fetch(f); }
+    catch(err){
+      if(seq!==this._seq) return;
+      if(err&&err.status===403) return this._denied(stage);
+      return this._card(stage,f,{msg:err&&err.tooBig?'הקובץ גדול מדי לתצוגה מקדימה (מעל 500MB) — אפשר להוריד אותו':''});
+    }
+    if(seq!==this._seq) return;
+    try{ await this._render(k,f,buf,stage,seq); }
+    catch(err){ if(seq===this._seq) this._card(stage,f); }
+  },
+  /* Content-Length first, so a 2GB video is refused before a byte of it is
+     read into memory; the length is checked again after, for a server that
+     did not send one. */
+  async _fetch(f){
+    const big=()=>Object.assign(new Error('too big'),{tooBig:true});
+    if(+f.size>this.MAX_BYTES) throw big();
+    const r=await fetch(this._path(f.url),{headers:authHeaders(),credentials:'same-origin'});
+    if(!r.ok) throw Object.assign(new Error('HTTP '+r.status),{status:r.status});
+    const len=+((r.headers&&r.headers.get&&r.headers.get('Content-Length'))||0);
+    if(len>this.MAX_BYTES){ try{ if(r.body&&r.body.cancel) r.body.cancel(); }catch(_){ } throw big(); }
+    const buf=await r.arrayBuffer();
+    if(buf.byteLength>this.MAX_BYTES) throw big();
+    return buf;
+  },
+  _blob(bytes,mime){ return this._track(URL.createObjectURL(new Blob([bytes],{type:mime||'application/octet-stream'}))); },
+  _track(u){ this._urls.push(u); return u; },
+  _revoke(){ (this._urls||[]).forEach(u=>{ try{ URL.revokeObjectURL(u); }catch(_){ } }); this._urls=[]; },
+  async _render(k,f,buf,stage,seq){
+    const e=this.ext(f);
+    if(k==='image'){
+      if(e==='tif'||e==='tiff') return this._tiff(buf,stage,f,seq);
+      if(e==='psd') return this._psd(buf,stage,f,seq);
+      return this._image(this._blob(buf,this.MIME[e]||'image/'+e),stage,f);
+    }
+    if(k==='svg') return this._image(this._blob(buf,'image/svg+xml'),stage,f);
+    if(k==='pdf'){
+      const bu=this._blob(buf,'application/pdf');
+      stage.innerHTML=`<iframe class="fp-fill fp-wide fp-frame" title="${esc(f.name||'PDF')}" src="${esc(bu)}"></iframe>`;
+      return;
+    }
+    if(k==='video'){
+      const bu=this._blob(buf,this.MIME[e]||'video/mp4');
+      stage.innerHTML=`<video class="fp-media" controls playsinline preload="metadata" src="${esc(bu)}"></video>`;
+      return;
+    }
+    if(k==='audio'){
+      const bu=this._blob(buf,this.MIME[e]||'audio/mpeg'), ic=this._icon(f);
+      stage.innerHTML=`<div class="fp-card"><i class="fa-solid ${esc(ic.ic)} fp-card-ic" style="color:${esc(ic.color)}" aria-hidden="true"></i><div class="fp-card-name" dir="auto">${esc(f.name||'')}</div><audio controls preload="metadata" src="${esc(bu)}"></audio></div>`;
+      return;
+    }
+    if(k==='text'){
+      let s=e==='rtf'?this._rtfText(new TextDecoder('iso-8859-1').decode(buf)):this._decode(buf);
+      const cut=s.length>this.MAX_TEXT; if(cut) s=s.slice(0,this.MAX_TEXT);
+      stage.innerHTML=`<pre class="fp-fill fp-text" dir="auto" tabindex="0">${esc(s)}</pre>`
+        +(cut?'<div class="fp-note">מוצגת תחילת הקובץ בלבד — הקובץ המלא בהורדה</div>':'');
+      return;
+    }
+    if(k==='csv'){
+      const rows=this._csv(this._decode(buf),e==='tsv'?'\t':null);
+      stage.innerHTML=`<div class="fp-fill fp-sheet"><div class="fp-sheet-body" tabindex="0">${this._table(rows)}</div></div>`;
+      return;
+    }
+    if(k==='office-sheet'){
+      await this._lib('xlsx');
+      if(seq!==this._seq) return;
+      const wb=window.XLSX.read(new Uint8Array(buf),{type:'array'});
+      if(!wb.SheetNames||!wb.SheetNames.length) throw new Error('no sheets');
+      this._wb={wb,names:wb.SheetNames.slice(),cur:0};
+      return this._sheetPaint(stage);
+    }
+    if(k==='office-word'){
+      if(e==='odt') return this._odt(buf,stage,seq);
+      return this._docx(buf,stage,seq);
+    }
+    if(k==='office-slides'){
+      if(e==='odp') return this._odp(buf,stage,seq);
+      return this._pptx(buf,stage,seq);
+    }
+    throw new Error('no renderer');
+  },
+
+  /* images */
+  _image(bu,stage,f){
+    stage.classList.add('fp-imgstage');
+    stage.innerHTML=`<img class="fp-img" alt="${esc((f&&f.name)||'')}" src="${esc(bu)}" draggable="false">`;
+  },
+  // TIFF has no decoder in most browsers: UTIF draws the first page onto a canvas
+  async _tiff(buf,stage,f,seq){
+    await this._lib('pako'); await this._lib('utif');
+    if(seq!==this._seq) return;
+    const U=window.UTIF, ifds=U.decode(buf), pg=ifds&&ifds[0];
+    if(!pg) throw new Error('no page');
+    U.decodeImage(buf,pg,ifds);
+    const rgba=U.toRGBA8(pg), c=document.createElement('canvas');
+    c.width=pg.width; c.height=pg.height;
+    const g=c.getContext('2d'), id=g.createImageData(c.width,c.height);
+    id.data.set(rgba); g.putImageData(id,0,0);
+    const png=await new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(new Error('toBlob')),'image/png'));
+    if(seq!==this._seq) return;
+    return this._image(this._blob(png,'image/png'),stage,f);
+  },
+  /* psd.js's browser build is a browserify bundle that assigns a global
+     `require`. Left there, it would make UTIF (and anything else that asks
+     `typeof require`) believe it is in Node — so the module is taken out of
+     it once and the global put back the way it was. */
+  async _psd(buf,stage,f,seq){
+    if(!this._PSD){
+      const had=Object.prototype.hasOwnProperty.call(window,'require'), prev=window.require;
+      await this._lib('psd');
+      try{ this._PSD=window.require('psd'); }
+      finally{ if(had) window.require=prev; else { try{ delete window.require; }catch(_){ window.require=undefined; } } }
+    }
+    if(seq!==this._seq) return;
+    const p=new this._PSD(new Uint8Array(buf));
+    p.parse();
+    const png=p.image.toPng();
+    if(!png||!/^data:image\//.test(png.src||'')) throw new Error('psd');
+    return this._image(png.src,stage,f);
+  },
+  zoomBy(d){ this._zoomTo(d>0?this.zoom*1.25:this.zoom/1.25); },
+  fit(){ this._zoomTo(1); },
+  _zoomTo(z){
+    const img=this._q('.fp-img'), stage=this._q('.fp-stage'); if(!img||!stage) return;
+    z=Math.max(0.25,Math.min(8,z)); if(Math.abs(z-1)<0.02) z=1;
+    if(this.zoom===1){ const r=img.getBoundingClientRect(); this._fitW=r.width; this._fitH=r.height; }
+    if(!this._fitW||!this._fitH) return;
+    // keep the point at the middle of the view where it was
+    const cx=(stage.scrollLeft+stage.clientWidth/2)/Math.max(1,stage.scrollWidth);
+    const cy=(stage.scrollTop+stage.clientHeight/2)/Math.max(1,stage.scrollHeight);
+    this.zoom=z;
+    if(z===1){ stage.classList.remove('zoomed'); img.style.width=''; img.style.height=''; }
+    else{ stage.classList.add('zoomed'); img.style.width=Math.round(this._fitW*z)+'px'; img.style.height=Math.round(this._fitH*z)+'px'; }
+    stage.scrollLeft=cx*stage.scrollWidth-stage.clientWidth/2;
+    stage.scrollTop=cy*stage.scrollHeight-stage.clientHeight/2;
+    const lab=this._q('.fp-zoom'); if(lab) lab.textContent=Math.round(z*100)+'%';
+  },
+  _dbl(e){ if(e.target&&e.target.classList&&e.target.classList.contains('fp-img')) this._zoomTo(this.zoom===1?2:1); },
+  // drag to pan a zoomed picture — with a mouse; a finger already scrolls it
+  _panStart(e){
+    const t=e.target;
+    if(e.button!==0||e.pointerType==='touch'||!t||!t.classList||!t.classList.contains('fp-img')) return;
+    const stage=t.closest('.fp-stage'); if(!stage||!stage.classList.contains('zoomed')) return;
+    e.preventDefault();
+    const sx=e.clientX, sy=e.clientY, l=stage.scrollLeft, tp=stage.scrollTop;
+    this._dragged=false; stage.classList.add('panning');
+    const mv=ev=>{ const dx=ev.clientX-sx, dy=ev.clientY-sy;
+      if(Math.abs(dx)+Math.abs(dy)>3) this._dragged=true;
+      stage.scrollLeft=l-dx; stage.scrollTop=tp-dy; };
+    const up=()=>{ stage.classList.remove('panning');
+      window.removeEventListener('pointermove',mv); window.removeEventListener('pointerup',up); window.removeEventListener('pointercancel',up); };
+    window.addEventListener('pointermove',mv); window.addEventListener('pointerup',up); window.addEventListener('pointercancel',up);
+  },
+
+  /* text */
+  // UTF-8 first; a Hebrew file saved by an old Windows program is cp1255
+  _decode(buf){
+    try{ return new TextDecoder('utf-8',{fatal:true}).decode(buf); }
+    catch(_){ try{ return new TextDecoder('windows-1255').decode(buf); }catch(__){ return new TextDecoder().decode(buf); } }
+  },
+  /* RTF to plain text: control words dropped, \par to a line break, \'hh
+     bytes decoded in the document's own code page (\ansicpg1255 for Hebrew)
+     and \uN taken as the character it names. Header groups — fonts, colours,
+     styles, pictures, anything marked \* — are skipped whole. */
+  _rtfText(rtf){
+    const cpm=/\\ansicpg(\d+)/.exec(rtf);
+    let dec; try{ dec=new TextDecoder(cpm?'windows-'+cpm[1]:'windows-1252'); }catch(_){ dec=new TextDecoder('windows-1252'); }
+    const skipDest=new Set(['fonttbl','colortbl','stylesheet','info','pict','header','footer','headerl','headerr','headerf',
+      'footerl','footerr','footerf','object','themedata','colorschememapping','latentstyles','datastore','xmlnstbl',
+      'listtable','listoverridetable','rsidtbl','generator','filetbl','revtbl','fldinst','bkmkstart','bkmkend']);
+    const stack=[]; let out='', skip=false, uc=1, toSkip=0, bytes=[];
+    const flush=()=>{ if(bytes.length){ out+=dec.decode(new Uint8Array(bytes)); bytes=[]; } };
+    const put=s=>{ if(skip) return; if(toSkip>0){ toSkip--; return; } flush(); out+=s; };
+    let i=0;
+    while(i<rtf.length){
+      const ch=rtf[i];
+      if(ch==='{'){ stack.push([skip,uc]); i++; continue; }
+      if(ch==='}'){ const s=stack.pop(); if(s){ skip=s[0]; uc=s[1]; } i++; continue; }
+      if(ch==='\\'){
+        const nx=rtf[i+1];
+        if(nx==='\\'||nx==='{'||nx==='}'){ put(nx); i+=2; continue; }
+        if(nx==="'"){ if(!skip){ if(toSkip>0) toSkip--; else bytes.push(parseInt(rtf.substr(i+2,2),16)||0); } i+=4; continue; }
+        if(nx==='*'){ skip=true; i+=2; continue; }
+        if(nx==='~'){ put(' '); i+=2; continue; }
+        if(nx==='\n'||nx==='\r'){ put('\n'); i+=2; continue; }
+        const m=/^\\([a-zA-Z]+)(-?\d+)? ?/.exec(rtf.slice(i,i+40));
+        if(!m){ i+=2; continue; }
+        i+=m[0].length;
+        const w=m[1], n=m[2]!=null?+m[2]:null;
+        if(skipDest.has(w)){ skip=true; continue; }
+        if(skip) continue;
+        if(w==='uc'){ uc=n||0; continue; }
+        if(w==='u'){ flush(); out+=String.fromCharCode(n<0?n+65536:n); toSkip=uc; continue; }
+        if(w==='par'||w==='line'||w==='sect'||w==='page'||w==='row'){ put('\n'); continue; }
+        if(w==='tab'||w==='cell'){ put('\t'); continue; }
+        continue;
+      }
+      if(ch==='\r'||ch==='\n'){ i++; continue; }
+      put(ch); i++;
+    }
+    flush();
+    return out.replace(/\n{3,}/g,'\n\n').trim();
+  },
+
+  /* sheets — the table is built here, a cell at a time through esc(). A
+     library's own HTML writer would put a cell's text into the page as
+     markup, and a cell is whatever its author typed. */
+  _csv(s,d){
+    if(!d){ const nl=s.indexOf('\n'), line=nl<0?s:s.slice(0,nl), cnt=c=>line.split(c).length;
+      d=cnt(';')>cnt(',')?';':cnt('\t')>cnt(',')?'\t':','; }
+    const rows=[]; let row=[], cell='', q=false;
+    for(let i=0;i<s.length;i++){
+      const c=s[i];
+      if(q){ if(c==='"'){ if(s[i+1]==='"'){ cell+='"'; i++; } else q=false; } else cell+=c; continue; }
+      if(c==='"'&&cell===''){ q=true; continue; }
+      if(c===d){ row.push(cell); cell=''; continue; }
+      if(c==='\n'||c==='\r'){
+        if(c==='\r'&&s[i+1]==='\n') i++;
+        row.push(cell); rows.push(row); row=[]; cell='';
+        if(rows.length>this.MAX_ROWS) break;
+        continue;
+      }
+      cell+=c;
+    }
+    if(cell!==''||row.length){ row.push(cell); rows.push(row); }
+    return rows;
+  },
+  _colName(i){ let s='', n=i+1; while(n>0){ const m=(n-1)%26; s=String.fromCharCode(65+m)+s; n=Math.floor((n-1)/26); } return s; },
+  _table(rows){
+    rows=Array.isArray(rows)?rows:[];
+    const R=Math.min(rows.length,this.MAX_ROWS); let C=0, wide=false;
+    for(let r=0;r<R;r++){ const l=(rows[r]||[]).length; if(l>C) C=l; }
+    if(C>this.MAX_COLS){ C=this.MAX_COLS; wide=true; }
+    if(!R||!C) return '<div class="fp-empty">הגיליון ריק</div>';
+    let h='<table class="fp-table"><thead><tr><th class="fp-rn" aria-hidden="true"></th>';
+    for(let c=0;c<C;c++) h+=`<th scope="col">${this._colName(c)}</th>`;
+    h+='</tr></thead><tbody>';
+    for(let r=0;r<R;r++){
+      const row=rows[r]||[];
+      h+=`<tr><th scope="row" class="fp-rn">${r+1}</th>`;
+      for(let c=0;c<C;c++){ const v=row[c]; h+=`<td dir="auto">${esc(v==null?'':String(v))}</td>`; }
+      h+='</tr>';
+    }
+    h+='</tbody></table>';
+    const notes=[];
+    if(rows.length>R) notes.push(`מוצגות ${R} השורות הראשונות`);
+    if(wide) notes.push(`מוצגות ${C} העמודות הראשונות`);
+    return h+(notes.length?`<div class="fp-note">${esc(notes.join(' · '))} — הקובץ המלא בהורדה</div>`:'');
+  },
+  _sheetPaint(stage){
+    const w=this._wb; if(!w||!stage) return;
+    const ws=w.wb.Sheets[w.names[w.cur]];
+    const rows=ws?window.XLSX.utils.sheet_to_json(ws,{header:1,raw:false,defval:'',blankrows:true}):[];
+    const tabs=w.names.length>1
+      ? `<div class="fp-tabs" role="tablist" aria-label="גיליונות">${w.names.map((nm,i)=>
+          `<button type="button" role="tab" class="fp-tab${i===w.cur?' on':''}" aria-selected="${i===w.cur?'true':'false'}" onclick="FilePreview.sheet(${i})">${esc(nm)}</button>`).join('')}</div>`
+      : '';
+    stage.innerHTML=`<div class="fp-fill fp-sheet">${tabs}<div class="fp-sheet-body" tabindex="0">${this._table(rows)}</div></div>`;
+  },
+  sheet(i){
+    if(!this._wb||!this._wb.names[i]) return;
+    this._wb.cur=i; this._sheetPaint(this._q('.fp-stage'));
+    const t=this._q('.fp-tab.on'); if(t) t.focus();
+  },
+
+  /* documents and slides */
+  _xml(s){ return new DOMParser().parseFromString(s,'application/xml'); },
+  async _zip(buf,seq){
+    await this._lib('jszip');
+    if(seq!==this._seq) return null;
+    return window.JSZip.loadAsync(buf);
+  },
+  /* docx-preview builds real markup out of the document, and the document is
+     whatever its author put in it — a hyperlink to javascript: is one click
+     away from running in our session. So it renders into a detached element,
+     is cleaned (_sanitize), and only then goes on the screen. */
+  async _docx(buf,stage,seq){
+    await this._lib('jszip'); await this._lib('docx');
+    if(seq!==this._seq) return;
+    const host=document.createElement('div'), sty=document.createElement('div');
+    await window.docx.renderAsync(new Blob([buf]),host,sty,
+      {inWrapper:true,breakPages:true,useBase64URL:true,renderHeaders:true,renderFooters:true,experimental:false});
+    if(seq!==this._seq) return;
+    this._sanitize(host); this._sanitize(sty);
+    stage.innerHTML='<div class="fp-fill fp-wide fp-docx" tabindex="0"></div>';
+    const box=stage.querySelector('.fp-docx');
+    box.appendChild(sty); box.appendChild(host);
+  },
+  _sanitize(root){
+    root.querySelectorAll('script,iframe,object,embed,frame,frameset,form,base,meta,link').forEach(n=>n.remove());
+    root.querySelectorAll('*').forEach(n=>{
+      [...n.attributes].forEach(a=>{
+        const nm=a.name.toLowerCase();
+        if(nm.startsWith('on')){ n.removeAttribute(a.name); return; }
+        if(['href','src','xlink:href','srcset','action','formaction','poster','background'].includes(nm)){
+          const v=String(a.value||'').trim();
+          const ok=/^(https?:|blob:)/i.test(v)||/^data:image\//i.test(v)||(nm==='href'&&v.charAt(0)==='#');
+          if(!ok||nm==='srcset') n.removeAttribute(a.name);
+        }
+      });
+      if(n.tagName==='A'){ const h=n.getAttribute('href')||'';
+        if(h&&h.charAt(0)!=='#'){ n.setAttribute('target','_blank'); n.setAttribute('rel','noopener noreferrer'); } }
+    });
+  },
+  // .odt: the paragraphs and headings of content.xml, as text
+  async _odt(buf,stage,seq){
+    const zip=await this._zip(buf,seq); if(!zip) return;
+    const cf=zip.file('content.xml'); if(!cf) throw new Error('no content');
+    const xml=await cf.async('string'); if(seq!==this._seq) return;
+    const T='urn:oasis:names:tc:opendocument:xmlns:text:1.0', doc=this._xml(xml), out=[];
+    for(const n of doc.getElementsByTagNameNS(T,'*')){
+      if(n.localName!=='p'&&n.localName!=='h') continue;
+      const par=n.parentNode;
+      if(par&&par.namespaceURI===T&&(par.localName==='p'||par.localName==='h')) continue;
+      const tx=n.textContent||'';
+      out.push(n.localName==='h'?`<h3 dir="auto">${esc(tx)}</h3>`:`<p dir="auto">${esc(tx)||'&nbsp;'}</p>`);
+    }
+    stage.innerHTML=`<div class="fp-fill fp-doc" tabindex="0">${out.join('')||'<p class="fp-muted">המסמך ריק</p>'}</div>`;
+  },
+  _slideCard(n,paras,imgs){
+    return `<section class="fp-slide" aria-label="${esc('שקופית '+n)}"><div class="fp-slide-n">שקופית ${n}</div>`
+      +imgs.map(bu=>`<img class="fp-slide-img" alt="" src="${esc(bu)}">`).join('')
+      +(paras.length?paras.map(t=>`<p dir="auto">${esc(t)}</p>`).join(''):'<p class="fp-muted">אין טקסט בשקופית</p>')
+      +'</section>';
+  },
+  _slidesPaint(stage,cards){
+    if(!cards.length) throw new Error('no slides');
+    stage.innerHTML=`<div class="fp-fill fp-slides" tabindex="0">${cards.join('')}</div>`;
+  },
+  _shown:new Set(['png','jpg','jpeg','gif','bmp','webp','svg']),
+  // ppt/slides/slideN.xml in number order, each slide's text runs and its pictures
+  async _pptx(buf,stage,seq){
+    const zip=await this._zip(buf,seq); if(!zip) return;
+    const A='http://schemas.openxmlformats.org/drawingml/2006/main';
+    const slides=Object.keys(zip.files).map(p=>[p,/^ppt\/slides\/slide(\d+)\.xml$/.exec(p)]).filter(x=>x[1])
+      .sort((a,b)=>(+a[1][1])-(+b[1][1]));
+    const cards=[];
+    for(let s=0;s<slides.length;s++){
+      const num=slides[s][1][1];
+      const doc=this._xml(await zip.file(slides[s][0]).async('string'));
+      if(seq!==this._seq) return;
+      const paras=[...doc.getElementsByTagNameNS(A,'p')]
+        .map(p=>[...p.getElementsByTagNameNS(A,'t')].map(t=>t.textContent).join('')).filter(t=>t.trim());
+      const imgs=[], rel=zip.file('ppt/slides/_rels/slide'+num+'.xml.rels');
+      if(rel){
+        const rd=this._xml(await rel.async('string'));
+        for(const r of rd.getElementsByTagName('Relationship')){
+          if(imgs.length>=6||!/\/image$/.test(r.getAttribute('Type')||'')) continue;
+          const tgt=this._zipPath('ppt/slides/',r.getAttribute('Target')||'');
+          const ex=(tgt.split('.').pop()||'').toLowerCase(), zf=zip.file(tgt);
+          if(!zf||!this._shown.has(ex)) continue;
+          imgs.push(this._blob(await zf.async('uint8array'),this.MIME[ex]||'image/'+ex));
+        }
+        if(seq!==this._seq) return;
+      }
+      cards.push(this._slideCard(s+1,paras,imgs));
+    }
+    this._slidesPaint(stage,cards);
+  },
+  // .odp: draw:page in order, its text:p paragraphs and draw:image pictures
+  async _odp(buf,stage,seq){
+    const zip=await this._zip(buf,seq); if(!zip) return;
+    const cf=zip.file('content.xml'); if(!cf) throw new Error('no content');
+    const doc=this._xml(await cf.async('string')); if(seq!==this._seq) return;
+    const D='urn:oasis:names:tc:opendocument:xmlns:drawing:1.0', T='urn:oasis:names:tc:opendocument:xmlns:text:1.0',
+          X='http://www.w3.org/1999/xlink';
+    const pages=[...doc.getElementsByTagNameNS(D,'page')], cards=[];
+    for(let s=0;s<pages.length;s++){
+      const paras=[...pages[s].getElementsByTagNameNS(T,'p')].map(p=>p.textContent||'').filter(t=>t.trim());
+      const imgs=[];
+      for(const im of pages[s].getElementsByTagNameNS(D,'image')){
+        if(imgs.length>=6) break;
+        const href=(im.getAttributeNS(X,'href')||'').replace(/^\.\//,''), ex=(href.split('.').pop()||'').toLowerCase(), zf=zip.file(href);
+        if(!zf||!this._shown.has(ex)) continue;
+        imgs.push(this._blob(await zf.async('uint8array'),this.MIME[ex]||'image/'+ex));
+      }
+      if(seq!==this._seq) return;
+      cards.push(this._slideCard(s+1,paras,imgs));
+    }
+    this._slidesPaint(stage,cards);
+  },
+  _zipPath(base,target){
+    if(target.charAt(0)==='/') return target.slice(1);
+    const parts=(base+target).split('/'), out=[];
+    parts.forEach(p=>{ if(p==='..') out.pop(); else if(p&&p!=='.') out.push(p); });
+    return out.join('/');
+  },
+
+  /* the cards: no preview, no permission, a link, a file that never arrived */
+  _card(stage,f,o){
+    o=o||{};
+    const ic=o.ic?{ic:o.ic,color:'var(--text-muted)'}:this._icon(f);
+    const may=mayDownloadFiles(), dl=!o.noDl&&!!this._path(f.url)&&may&&!f.dead, zip=o.noDl?'':this._zipHref();
+    const z=this._q('.fp-ztools'); if(z) z.remove();     // nothing left to zoom
+    stage.innerHTML=`<div class="fp-card" role="group" aria-label="${esc(f.name||'')}">`
+      +`<i class="fa-solid ${esc(ic.ic)} fp-card-ic" style="color:${esc(ic.color)}" aria-hidden="true"></i>`
+      +`<div class="fp-card-name" dir="auto">${esc(f.name||'')}</div>`
+      +`<div class="fp-card-msg">${esc(o.msg||'אין תצוגה מקדימה לקובץ מסוג זה')}</div>`
+      +((dl||(zip&&may))?`<div class="fp-card-acts">`
+        +(dl?`<a class="btn btn-primary" ${fileLinkAttrs(f.url,f.name)}><i class="fa-solid fa-download" aria-hidden="true"></i> הורדת הקובץ</a>`:'')
+        +(zip&&may?`<a class="btn btn-ghost fp-zip" href="${esc(zip)}" download><i class="fa-solid fa-file-zipper" aria-hidden="true"></i> הורדת כל הקבצים כ-ZIP</a>`:'')
+        +'</div>':'')
+      +'</div>';
+  },
+  _denied(stage){
+    const z=this._q('.fp-ztools'); if(z) z.remove();
+    stage.innerHTML='<div class="fp-card" role="group"><i class="fa-solid fa-lock fp-card-ic" style="color:var(--text-muted)" aria-hidden="true"></i>'
+      +'<div class="fp-card-msg">אין לך הרשאה לצפות בקובץ זה</div></div>';
+  },
+  /* A file that is an address somewhere else — a SharePoint document, a
+     Drive link brought over by the monday import. Only http(s) is offered as
+     a way out; anything else (javascript:, file:) is named and left inert. */
+  _linkCard(stage,f){
+    let href='', host='';
+    try{ const a=new URL(String(f.url||''),location.href);
+         if(a.protocol==='http:'||a.protocol==='https:'){ href=a.href; host=a.host; } }catch(_){ }
+    stage.innerHTML=`<div class="fp-card fp-link"${href?` data-href="${esc(href)}"`:''}>`
+      +'<i class="fa-solid fa-link fp-card-ic" style="color:var(--primary)" aria-hidden="true"></i>'
+      +`<div class="fp-card-name" dir="auto">${esc(f.name||'')}</div>`
+      +(href
+        ? `<div class="fp-card-msg">הקובץ הזה הוא קישור לכתובת חיצונית${host?` · <bdi dir="ltr">${esc(host)}</bdi>`:''}</div>`
+         +`<div class="fp-card-acts"><a class="btn btn-primary" href="${esc(href)}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> פתיחת הקובץ המקורי</a></div>`
+        : '<div class="fp-card-msg">הקישור אינו כתובת אינטרנט שאפשר לפתוח</div>')
+      +'</div>';
+  },
+
+  /* ---- clicks inside the overlay ---- */
+  toggleMenu(on){
+    const m=this._q('.fp-menu'), b=this._q('.fp-more'); if(!m||!b) return;
+    on=on===undefined?!this._menuOpen:!!on;
+    this._menuOpen=on; m.hidden=!on; b.setAttribute('aria-expanded',on?'true':'false');
+    if(on){ const a=m.querySelector('a'); if(a) a.focus(); }
+  },
+  _click(e){
+    if(this._dragged){ this._dragged=false; return; }      // the end of a pan, not a click
+    const t=e.target; if(!t||!t.classList) return;
+    if(this._menuOpen&&(!t.closest('.fp-menu-wrap')||t.closest('.fp-menu a'))) this.toggleMenu(false);
+    const lc=t.closest('.fp-link[data-href]');
+    if(lc&&!t.closest('a')){ window.open(lc.getAttribute('data-href'),'_blank','noopener'); return; }
+    // the dark backdrop around the file closes, like any lightbox
+    if(t===this.el||t.classList.contains('fp-stage')||t.classList.contains('fp-main')) this.close();
+  },
+
+  /* ---- deleting from inside the preview ---- */
+  remove(){
+    const f=this.files[this.i], c=this.ctx||{}, idx=this.i;
+    if(!f||!this._mayDelete(f)) return;
+    const refocus=()=>{ const b=this._q('.fp-del')||this._q('.fp-x'); if(b) b.focus(); };
+    askConfirm(c.source==='cell'?'הקובץ יוסר מהעמודה. להמשיך?':'הקובץ יימחק לצמיתות. להמשיך?',async()=>{
+      try{
+        if(c.source==='cell'){
+          // the cell's own × path — setCell, the batch rule, the row repaint
+          const before=this.cellFiles(c.taskId,c.colId).length;
+          await removeFile({preventDefault(){},stopPropagation(){}},c.taskId,c.colId,idx);
+          const left=this.cellFiles(c.taskId,c.colId);
+          if(left.length===before){ refocus(); return; }   // refused, and setCell said why
+          this._after(left,idx); toast('הקובץ הוסר');
+        }else{
+          await api('/api/tasks/'+c.taskId+'/files/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe({url:f.url})});
+          if(Chat.taskId===c.taskId){
+            Chat._filesCache=(Chat._filesCache||[]).filter(x=>x.url!==f.url);
+            if(document.getElementById('files-list-wrap')) Chat._paintFiles();
+            const cb=document.getElementById('chat-body');
+            if(c.source==='chat'&&cb) Chat.renderChat(cb);
+          }
+          this._after(this.files.filter((_,j)=>j!==idx),idx); toast('הקובץ נמחק');
+        }
+      }catch(err){ toast(String(err&&err.message||'').includes('403')?'אין לך הרשאה למחוק קובץ זה':'שגיאה במחיקת הקובץ'); refocus(); }
+    },{title:'מחיקת קובץ',confirmText:'מחק',onCancel:refocus});
+  },
+  // after a deletion the preview stays, on the file that took its place
+  _after(list,idx){
+    if(!this.isOpen()) return;
+    if(!list.length){ this.close(); return; }
+    this.files=list.map(f=>f||{name:''}); this.i=Math.min(idx,this.files.length-1); this._show();
+  },
+};
 /* accounts column */
 function accountCell(taskId,colId){
   const v=(findAnyTask(taskId).custom_fields||{})[colId]||{};
@@ -26675,6 +27532,8 @@ const BoardKeys={
     const t=e.target||{}, tag=(t.tagName||'').toLowerCase();
     if(tag==='input'||tag==='textarea'||tag==='select'||t.isContentEditable)return false;
     const m=document.getElementById('modal'); if(m&&m.classList.contains('open'))return false;
+    // Ctrl+A over the file preview is the preview's text, not the board behind it
+    if(typeof FilePreview!=='undefined'&&FilePreview.isOpen())return false;
     return !!document.querySelector('#view .group-head');
   },
   key(e){
@@ -33089,13 +33948,31 @@ const Chat = {
   // attachment thumbnail/preview for a posted comment
   attPreview(f){
     // an imported attachment that never arrived — see filesDisp
-    if(f&&f.dead) return `<span class="att-prev att-file att-dead" title="${esc(f.name+' — '+fileDeadWhy(f))}"><i class="fa-solid fa-link-slash"></i><span class="att-name">${esc(f.name)}</span></span>`;
+    /* Each attachment carries itself in data-fp, so a click can collect its
+       siblings from the comment it sits in (Chat.attSet) and open the preview
+       on them — the dead ones too, so the positions line up. */
+    const fp=` data-fp="${esc(JSON.stringify({name:f&&f.name,url:f&&f.url,type:f&&f.type,size:f&&f.size,dead:f&&f.dead,why:f&&f.why}))}"`;
+    const pv=`${fp} onclick="if(FilePreview.take(event)){const s=Chat.attSet(this);FilePreview.open(s.files,s.index,{taskId:Chat.taskId,source:'chat',opener:this});}"`;
+    if(f&&f.dead) return `<span class="att-prev att-file att-dead"${fp} title="${esc(f.name+' — '+fileDeadWhy(f))}"><i class="fa-solid fa-link-slash"></i><span class="att-name">${esc(f.name)}</span></span>`;
     /* The thumbnail is the file itself, fetched and drawn — so where the file
        may not be fetched there is no thumbnail to draw, and asking for one
        anyway puts a broken-image glyph on the screen instead of an answer.
        The badge says what the file is, which is what is left to say. */
-    if(this.isImg(f.name,f.type)&&mayDownloadFiles()) return `<a class="att-prev" ${fileLinkAttrs(f.url,f.name)} title="${esc(f.name)}"><img src="${esc(f.url)}" alt="${esc(f.name)}" loading="lazy"><span class="att-name">${esc(f.name)}</span></a>`;
-    return `<a class="att-prev att-file" ${fileLinkAttrs(f.url,f.name)} title="${esc(f.name)}">${this.extBadge(f.name,f.type)}<span class="att-name">${esc(f.name)}</span></a>`;
+    if(this.isImg(f.name,f.type)&&mayDownloadFiles()) return `<a class="att-prev" ${fileLinkAttrs(f.url,f.name)}${pv} title="${esc(f.name)}"><img src="${esc(f.url)}" alt="${esc(f.name)}" loading="lazy"><span class="att-name">${esc(f.name)}</span></a>`;
+    return `<a class="att-prev att-file" ${fileLinkAttrs(f.url,f.name)}${pv} title="${esc(f.name)}">${this.extBadge(f.name,f.type)}<span class="att-name">${esc(f.name)}</span></a>`;
+  },
+  /* The attachments of the comment an attachment was clicked in, and where
+     it sits among them. canDeleteFile asks who uploaded a file, and an
+     attachment does not say — the comment's author did, so it is read from
+     the comment that holds this address. */
+  attSet(el){
+    const box=el.closest('.cmt-atts'), nodes=box?[...box.querySelectorAll('[data-fp]')]:[el];
+    const files=nodes.map(n=>{ try{ return JSON.parse(n.getAttribute('data-fp')); }catch(_){ return {name:''}; } });
+    const index=Math.max(0,nodes.indexOf(el)), url=files[index]&&files[index].url;
+    const find=arr=>{ for(const c of arr||[]){ if((c.attachments||[]).some(a=>a&&a.url===url))return c; const r=find(c.replies); if(r)return r; } return null; };
+    const owner=url?find(this.comments):null;
+    if(owner) files.forEach(f=>{ if(f.user_id==null) f.user_id=owner.user_id; });
+    return {files,index};
   },
   renderAtts(){ const el=document.getElementById('comp-atts'); if(!el)return;
     let h=this.atts.map((f,i)=>{
@@ -33187,8 +34064,10 @@ const Chat = {
     const wrap=document.getElementById('files-list-wrap'); if(!wrap)return;
     const q=(this._fileQuery||'').trim().toLowerCase();
     const list=(this._filesCache||[]).filter(f=>!q||(f.name||'').toLowerCase().includes(q));
-    wrap.innerHTML=list.length? `<div class="files-list">${list.map(f=>`
-      <a class="file-row" ${fileLinkAttrs(f.url,f.name)}>
+    // the preview steps through what is listed now — the search narrows it too
+    this._listed=list;
+    wrap.innerHTML=list.length? `<div class="files-list">${list.map((f,i)=>`
+      <a class="file-row" ${fileLinkAttrs(f.url,f.name)} onclick="if(FilePreview.take(event))FilePreview.open(Chat._listed,${i},{taskId:Chat.taskId,source:'tab',opener:this})">
         ${this.extBadge(f.name,f.type)}
         <div style="flex:1;min-width:0"><div class="fr-name">${esc(f.name)}</div><div class="fr-meta">${esc(f.source||'')}${f.user_name?' · '+esc(f.user_name):''}${f.created_at?' · <i class="fa-regular fa-clock" style="font-size:10px"></i> '+fdatetimeY(f.created_at):''}</div></div>
         ${mayDownloadFiles()?'<i class="fa-solid fa-download fr-dl"></i>':''}
@@ -33577,6 +34456,10 @@ document.addEventListener('keydown',e=>{
      print shortcut is answered here rather than beside the thing it belongs
      to, ahead of the Escape this handler exists for and without touching it. */
   try{ Screen.key(e); }catch(_){ }
+  /* The file preview, while open, owns Escape and the arrows and takes them
+     with preventDefault — so BoardKeys and the Escape below, which would
+     close the modal under the preview, both return without acting. */
+  try{ FilePreview.key(e); }catch(_){ }
   try{ BoardKeys.key(e); }catch(_){ }
   if(e.key!=='Escape'||e.defaultPrevented) return;
   const t=e.target||{};
