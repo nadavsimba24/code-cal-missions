@@ -185,7 +185,7 @@ ck('the import keeps its own names for the cover',
 for(const [what, fn, label] of [
       ['a file column', grab('uploadFileCell'), /busyCover\('מעלה את '/],
       ['a workspace icon', src.slice(src.indexOf('uploadLook(){'), src.indexOf('uploadLook(){')+1200), /busyCover\('מעלה את התמונה/],
-      ['a profile photo', src.slice(src.indexOf('async uploadAvatar(userId,file){'), src.indexOf('async uploadAvatar(userId,file){')+2200), /busyCover\('מעלה את התמונה/]]){
+      ['a profile photo', src.slice(src.indexOf('async uploadAvatar(userId,file'), src.indexOf('async uploadAvatar(userId,file')+2400), /busyCover\('מעלה את התמונה/]]){
   ck(`${what} says it is uploading, before it uploads`,
      label.test(fn) && fn.search(label) < (fn.search(/fetch\(|api\(/)>=0?fn.search(/fetch\(|api\(/):1e9), fn.slice(0,200));
   ck(`...gives the page a frame to draw that in`, /paintFirst\(\)/.test(fn));

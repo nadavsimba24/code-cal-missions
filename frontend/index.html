@@ -2531,6 +2531,22 @@ img.pf-av{object-fit:cover;background:#fff}
 .pf-av-btn:hover .pf-av-cam{background:var(--primary);color:#fff}
 .pf-av-rm{position:absolute;inset-inline-start:-2px;bottom:-2px;width:24px;height:24px;border-radius:50%;background:#fff;color:var(--red,#e2445c);display:grid;place-items:center;font-size:11px;box-shadow:0 1px 4px rgba(0,0,0,.3);border:1.5px solid var(--red,#e2445c);cursor:pointer}
 .pf-av-rm:hover{background:var(--red,#e2445c);color:#fff}
+/* the profile photo's frame editor (AvatarEditor): the square that is
+   uploaded, with the circle every avatar shows ringed and the rest dimmed, so
+   the person sees both what is kept and what the circle will cut */
+.ave-hint{font-size:12.5px;color:var(--text-muted);margin-bottom:12px;text-align:center}
+.ave-stage{position:relative;margin:0 auto;border-radius:12px;overflow:hidden;background:#fff;border:1px solid var(--border);touch-action:none}
+.ave-cv{display:block;cursor:grab;touch-action:none}
+.ave-cv.dragging{cursor:grabbing}
+.ave-cv:focus-visible{outline:none}
+.ave-stage:focus-within{box-shadow:0 0 0 2px var(--primary)}
+.ave-ring{position:absolute;inset:0;border-radius:50%;pointer-events:none;
+  box-shadow:0 0 0 999px rgba(0,0,0,.42);border:2px solid #fff}
+.ave-zoom{display:flex;align-items:center;gap:10px;max-width:300px;margin:14px auto 0;color:var(--text-light)}
+.ave-zoom input{flex:1;accent-color:var(--primary)}
+.ave-zoom .fa-image{font-size:12px}
+.ave-zoom .ave-big{font-size:18px}
+.ave-presets{display:flex;justify-content:center;gap:8px;margin-top:10px;flex-wrap:wrap}
 .av img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
 .av-ini{width:100%;height:100%;display:grid;place-items:center;border-radius:50%;color:#fff;font-size:inherit;font-weight:inherit;line-height:1;letter-spacing:.3px;text-transform:uppercase}
 .pf-name{font-size:19px;font-weight:800;line-height:1.2}
@@ -9286,6 +9302,164 @@ async function normalizeAvatar(file, size){
   return blob || file;
 }
 
+/* ===== עריכת גבולות תמונת הפרופיל =====
+   Until this the picked photo was cut to its largest centred square without
+   asking — a portrait lost the top of the head, a group photo lost everybody
+   at the sides, and there was nothing to do about it but crop the file
+   somewhere else and try again.
+
+   Now the photo opens here first, and it opens WHOLE: scaled to fit inside
+   the square, nothing cut, white around what does not fill it. From there the
+   person zooms in (the slider, the wheel, + and −) and drags the picture (the
+   pointer, or the arrow keys) until the circle shows what they want, and the
+   square that is uploaded is exactly what the frame shows.
+
+   The state is a scale and an offset — the picture's centre relative to the
+   frame's centre, in frame pixels — so the preview and the 512px upload are
+   the same drawing at two sizes, and cannot disagree about what was chosen. */
+const AvatarEditor = {
+  OUT:512,          // the uploaded square, as normalizeAvatar has always made it
+  MAX_ZOOM:4,       // past filling the circle — enough to pick a face out of a group
+  userId:null, file:null, img:null, iw:0, ih:0, view:0,
+  zoom:1, ox:0, oy:0, _drag:null,
+
+  async open(userId,file){
+    let img;
+    try{ img=await createImageBitmap(file,{imageOrientation:'from-image'}); }
+    catch(e){
+      try{
+        img=await new Promise((res,rej)=>{ const im=new Image();
+          im.onload=()=>res(im); im.onerror=rej; im.src=URL.createObjectURL(file); });
+      }catch(e2){ return false; }
+    }
+    const iw=img.width||img.naturalWidth, ih=img.height||img.naturalHeight;
+    if(!iw||!ih) return false;
+    Object.assign(this,{userId,file,img,iw,ih,zoom:1,ox:0,oy:0,_drag:null});
+    // the frame is as large as the screen comfortably allows — a phone gets a
+    // smaller one rather than a dialog wider than itself
+    this.view=Math.round(Math.max(200,Math.min(300,window.innerWidth-96)));
+    const V=this.view;
+    showModal(`<h2><i class="fa-solid fa-crop-simple" style="color:var(--primary)"></i> עריכת תמונת פרופיל</h2>
+      <div class="mbody">
+        <div class="ave-hint">גרור את התמונה כדי למקם אותה, והגדל כדי להתמקד. כברירת מחדל מוצגת התמונה כולה.</div>
+        <div class="ave-stage" style="width:${V}px;height:${V}px">
+          <canvas id="ave-cv" class="ave-cv" width="${V*2}" height="${V*2}" style="width:${V}px;height:${V}px"
+            tabindex="0" role="img" aria-label="תצוגה מקדימה של תמונת הפרופיל — חיצים להזזה, פלוס ומינוס להגדלה"
+            onkeydown="AvatarEditor.key(event)"></canvas>
+          <div class="ave-ring" aria-hidden="true"></div>
+        </div>
+        <div class="ave-zoom">
+          <i class="fa-solid fa-image" aria-hidden="true"></i>
+          <input id="ave-z" type="range" min="1" max="${this.maxZoom()}" step="0.01" value="1"
+            aria-label="הגדלה" oninput="AvatarEditor.setZoom(+this.value)">
+          <i class="fa-solid fa-image ave-big" aria-hidden="true"></i>
+        </div>
+        <div class="ave-presets">
+          <button class="btn btn-ghost" onclick="AvatarEditor.fit()"><i class="fa-solid fa-expand"></i> כל התמונה</button>
+          <button class="btn btn-ghost" onclick="AvatarEditor.fill()"><i class="fa-solid fa-circle"></i> מילוי העיגול</button>
+        </div>
+      </div>
+      <div class="mfoot">
+        <button class="btn btn-primary" onclick="AvatarEditor.save()"><i class="fa-solid fa-check"></i> שמור תמונה</button>
+        <button class="btn btn-ghost" onclick="AvatarEditor.cancel()">ביטול</button>
+      </div>`);
+    const cv=document.getElementById('ave-cv');
+    if(cv){
+      cv.addEventListener('pointerdown',e=>this.down(e));
+      cv.addEventListener('pointermove',e=>this.move(e));
+      cv.addEventListener('pointerup',e=>this.up(e));
+      cv.addEventListener('pointercancel',e=>this.up(e));
+      cv.addEventListener('wheel',e=>{ e.preventDefault(); this.setZoom(this.zoom*(e.deltaY<0?1.08:1/1.08)); },{passive:false});
+      cv.focus();
+    }
+    this.draw();
+    return true;
+  },
+  /* zoom 1 is "the whole picture fits"; the picture fills the square at
+     long/short side, and MAX_ZOOM goes that far again past it */
+  fitScale(){ return this.view/Math.max(this.iw,this.ih); },
+  fillZoom(){ return Math.max(this.iw,this.ih)/Math.min(this.iw,this.ih); },
+  maxZoom(){ return +(this.fillZoom()*this.MAX_ZOOM).toFixed(2); },
+  /* The picture may be moved, but never so far that it leaves the frame's
+     centre — past that there is only white to show, and a frame full of
+     white is not a choice anybody means to make. */
+  clamp(){
+    const s=this.fitScale()*this.zoom;
+    const hx=this.iw*s/2, hy=this.ih*s/2;
+    this.ox=Math.max(-hx,Math.min(hx,this.ox));
+    this.oy=Math.max(-hy,Math.min(hy,this.oy));
+  },
+  // the one drawing both the preview and the upload are made from
+  paint(ctx,size){
+    const k=size/this.view, s=this.fitScale()*this.zoom*k;
+    const w=this.iw*s, h=this.ih*s;
+    ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high';
+    ctx.fillStyle='#fff'; ctx.fillRect(0,0,size,size);   // transparency → white, never black
+    ctx.drawImage(this.img, size/2+this.ox*k-w/2, size/2+this.oy*k-h/2, w, h);
+  },
+  draw(){
+    const cv=document.getElementById('ave-cv'); if(!cv)return;
+    this.paint(cv.getContext('2d'),cv.width);
+    const z=document.getElementById('ave-z'); if(z&&+z.value!==this.zoom)z.value=String(this.zoom);
+  },
+  setZoom(z){
+    const prev=this.zoom;
+    this.zoom=Math.max(1,Math.min(this.maxZoom(),z||1));
+    // zoom about the frame's centre: what is under the centre stays there
+    const r=this.zoom/prev; this.ox*=r; this.oy*=r;
+    this.clamp(); this.draw();
+  },
+  fit(){ this.zoom=1; this.ox=0; this.oy=0; this.draw(); },
+  fill(){ this.ox=0; this.oy=0; this.zoom=1; this.setZoom(this.fillZoom()); },
+  down(e){
+    const cv=e.currentTarget;
+    this._drag={x:e.clientX,y:e.clientY,ox:this.ox,oy:this.oy};
+    try{ cv.setPointerCapture(e.pointerId); }catch(_){}
+    cv.classList.add('dragging');
+  },
+  move(e){
+    if(!this._drag)return;
+    this.ox=this._drag.ox+(e.clientX-this._drag.x);
+    this.oy=this._drag.oy+(e.clientY-this._drag.y);
+    this.clamp(); this.draw();
+  },
+  up(e){
+    this._drag=null;
+    if(e&&e.currentTarget&&e.currentTarget.classList)e.currentTarget.classList.remove('dragging');
+  },
+  /* The keyboard can do everything the pointer can. Handled on the canvas
+     itself — the app keeps a single document keydown listener — and stopped
+     here so the board's own shortcuts do not read the arrows too. */
+  key(e){
+    const step=e.shiftKey?40:10;
+    const k=e.key;
+    if(k==='ArrowLeft'){ this.ox-=step; }
+    else if(k==='ArrowRight'){ this.ox+=step; }
+    else if(k==='ArrowUp'){ this.oy-=step; }
+    else if(k==='ArrowDown'){ this.oy+=step; }
+    else if(k==='+'||k==='='){ e.preventDefault(); e.stopPropagation(); this.setZoom(this.zoom*1.1); return; }
+    else if(k==='-'||k==='_'){ e.preventDefault(); e.stopPropagation(); this.setZoom(this.zoom/1.1); return; }
+    else if(k==='Enter'){ e.preventDefault(); e.stopPropagation(); this.save(); return; }
+    else return;
+    e.preventDefault(); e.stopPropagation();
+    this.clamp(); this.draw();
+  },
+  _release(){ if(this.img&&this.img.close)try{this.img.close();}catch(_){} this.img=null; },
+  cancel(){
+    const uid=this.userId; this._release();
+    Profile.open(uid);                       // back to the card the camera was pressed on
+  },
+  async save(){
+    if(!this.img)return;
+    const cv=document.createElement('canvas'); cv.width=cv.height=this.OUT;
+    this.paint(cv.getContext('2d'),this.OUT);
+    const blob=await new Promise(res=>cv.toBlob(res,'image/jpeg',0.92));
+    const uid=this.userId, file=this.file; this._release();
+    if(!blob){ Profile.uploadAvatar(uid,file); return; }   // could not encode — the old path
+    Profile.uploadAvatar(uid,blob,true);
+  },
+};
+
 /* ===== personal profile card (click a user's avatar) ===== */
 const Profile = {
   async open(userId){
@@ -9338,24 +9512,37 @@ const Profile = {
       `);
     document.getElementById('modal').classList.add('profile-modal');
   },
+  /* A picked photo goes to the frame editor first (AvatarEditor), which opens
+     on the whole picture and lets the person decide what the circle shows.
+     A file the browser cannot decode (an HEIC on a desktop browser) has no
+     picture to frame, so it is uploaded as it is — what happened before. */
   pickAvatar(userId){
     const inp=document.createElement('input');
     inp.type='file'; inp.accept='image/*';
-    inp.onchange=()=>{ if(inp.files&&inp.files[0]) this.uploadAvatar(userId,inp.files[0]); };
+    inp.onchange=async()=>{
+      const file=inp.files&&inp.files[0]; if(!file)return;
+      if(file.size>15*1024*1024){ toast('התמונה גדולה מדי (עד 15MB)'); return; }
+      if(!(await AvatarEditor.open(userId,file))) this.uploadAvatar(userId,file);
+    };
     inp.click();
   },
-  async uploadAvatar(userId,file){
+  /* `framed` is the square the frame editor drew — already the final picture,
+     so it is uploaded as it is. Without it (a file nothing could decode) the
+     old normalisation is tried, and failing that the original goes up. */
+  async uploadAvatar(userId,file,framed){
     if(file.size>15*1024*1024){ toast('התמונה גדולה מדי (עד 15MB)'); return; }
     // a phone photo is a decode, a resize and an upload — seconds, under a cover
     busyCover('מעלה את התמונה…');
     await paintFirst();
     try{
-      // Normalise before upload — a center-cropped square at a fixed high
-      // resolution. This is what keeps avatars crisp: one controlled, high
-      // quality downscale instead of the browser squashing a huge, oddly
-      // shaped photo into a tiny circular <img> (which looks soft on Retina).
+      // Normalise before upload — a square at a fixed high resolution. This is
+      // what keeps avatars crisp: one controlled, high quality downscale
+      // instead of the browser squashing a huge, oddly shaped photo into a
+      // tiny circular <img> (which looks soft on Retina).
       let blob=file, fname='avatar.jpg';
-      try{ blob=await normalizeAvatar(file,512); }catch(e){ blob=file; fname=file.name||'avatar'; }
+      if(!framed){
+        try{ blob=await normalizeAvatar(file,512); }catch(e){ blob=file; fname=file.name||'avatar'; }
+      }
       const fd=new FormData(); fd.append('file',blob,fname);
       const up=await api('/api/upload',{method:'POST',body:fd});
       await api('/api/users/'+userId,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({avatar_url:up.url,actor_id:meId()})});
