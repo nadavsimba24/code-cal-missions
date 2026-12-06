@@ -166,3 +166,111 @@ def test_the_date_filter_finds_both_date_templates():
     for rid in ("date_changed_shift_date", "status_stamp_date"):
         t = next(x for x in recipes.catalog() if x["id"] == rid)
         assert "date" in t["tags"], (rid, t["tags"])
+
+
+# ── the count changing, and the count in months (2026-12-06) ──────────────
+# "סיום התקשרות = תחילת התקשרות ועוד «משך חוזה»" went stale from the other
+# side: lengthening the contract left the end date where it was, because the
+# rule heard only the start. And a contract's length is months, which a count
+# of days drifts off the calendar day of. Pinned: the same one rule hears its
+# number column too (and only a rule whose one action is that sum does), and
+# date.add.<date>.<number>.m counts calendar months while the bare code is
+# still days.
+def test_changing_the_count_moves_the_target_again(client, admin_id):
+    bid = _board(client, admin_id)
+    src, num, dst = _cols(client, bid, admin_id,
+                          {"type": "date", "title": "תחילת התקשרות"},
+                          {"type": "number", "title": "משך חוזה"},
+                          {"type": "date", "title": "סיום התקשרות"})
+    _rule(client, bid, admin_id, src, num, dst)
+    tid = client.post("/api/tasks", json={"board_id": bid, "title": "חוזה",
+                                          "user_id": admin_id}).json()["id"]
+    _set(client, tid, admin_id, **{num["id"]: 30})
+    _set(client, tid, admin_id, **{src["id"]: "2026-01-01"})
+    assert _cell(tid, dst["id"]) == "2026-01-31", _runs(client, bid, admin_id)
+
+    # only the count moves, and the end date follows it
+    _set(client, tid, admin_id, **{num["id"]: 60})
+    assert _cell(tid, dst["id"]) == "2026-03-02", _runs(client, bid, admin_id)
+
+
+def test_a_rule_that_also_does_something_else_does_not_hear_the_count(client, admin_id):
+    """A second action is a rule about the start date changing — a change to
+    the number must not send its notification or post its update as well."""
+    bid = _board(client, admin_id)
+    src, num, dst = _cols(client, bid, admin_id,
+                          {"type": "date", "title": "תחילת התקשרות"},
+                          {"type": "number", "title": "משך חוזה"},
+                          {"type": "date", "title": "סיום התקשרות"})
+    r = client.post(f"/api/boards/{bid}/automations?user_id={admin_id}",
+                    json={"recipe_id": "column_changed_set_column",
+                          "config": {"t_column": src["id"], "a_column": dst["id"],
+                                     "a_text": "{{date.add.%s.%s}}" % (src["id"], num["id"]),
+                                     "actions": [{"key": "post_update",
+                                                  "values": {"text": "עודכן"}}]}})
+    assert r.status_code == 200, r.text
+    tid = client.post("/api/tasks", json={"board_id": bid, "title": "חוזה",
+                                          "user_id": admin_id}).json()["id"]
+    _set(client, tid, admin_id, **{num["id"]: 10})
+    _set(client, tid, admin_id, **{src["id"]: "2026-01-01"})
+    assert _cell(tid, dst["id"]) == "2026-01-11", _runs(client, bid, admin_id)
+    _set(client, tid, admin_id, **{num["id"]: 20})
+    assert _cell(tid, dst["id"]) == "2026-01-11", _runs(client, bid, admin_id)
+
+
+def test_the_count_can_be_months(client, admin_id):
+    bid = _board(client, admin_id)
+    src, num, dst = _cols(client, bid, admin_id,
+                          {"type": "date", "title": "תחילת התקשרות"},
+                          {"type": "number", "title": "משך חוזה בחודשים"},
+                          {"type": "date", "title": "סיום התקשרות"})
+    r = client.post(f"/api/boards/{bid}/automations?user_id={admin_id}",
+                    json={"recipe_id": "date_changed_shift_date",
+                          "config": {"t_column": src["id"], "a_column": dst["id"],
+                                     "a_text": "{{date.add.%s.%s.m}}" % (src["id"], num["id"])}})
+    assert r.status_code == 200, r.text
+    tid = client.post("/api/tasks", json={"board_id": bid, "title": "חוזה",
+                                          "user_id": admin_id}).json()["id"]
+    _set(client, tid, admin_id, **{num["id"]: 36})
+    _set(client, tid, admin_id, **{src["id"]: "2026-01-15"})
+    assert _cell(tid, dst["id"]) == "2029-01-15", _runs(client, bid, admin_id)
+
+    # a month that has no such day lands on its last one
+    _set(client, tid, admin_id, **{num["id"]: 1})
+    _set(client, tid, admin_id, **{src["id"]: "2026-01-31"})
+    assert _cell(tid, dst["id"]) == "2026-02-28", _runs(client, bid, admin_id)
+
+    rows = client.get(f"/api/boards/{bid}/automations?user_id={admin_id}").json()["automations"]
+    text = str(next(x for x in rows if x["id"] == r.json()["id"]))
+    assert "«תחילת התקשרות» ועוד מספר החודשים שב«משך חוזה בחודשים»" in text, text
+
+
+def test_the_months_code_is_known_and_the_bare_code_is_still_days():
+    code = "date.add.col_a1.col_b2.m"
+    assert recipes.token_code(code) == code
+    assert recipes.unknown_tokens("{{%s}}" % code) == []
+    assert recipes.date_add_cols(code) == ("col_a1", "col_b2")
+    assert recipes.date_add_unit(code) == "m"
+    assert recipes.date_add_unit("date.add.col_a1.col_b2") == "d"
+    assert recipes.date_add_unit("date.add.col_a1.col_b2.d") == "d"
+    # anything else after the number column is not this token
+    assert recipes.date_add_cols("date.add.col_a1.col_b2.y") is None
+
+
+def test_a_rule_that_writes_into_its_own_date_does_not_hear_it(client, admin_id):
+    """«תחילה» = «תחילה» ועוד «משך», listening to «משך»: a date somebody types
+    into «תחילה» by hand must stay the date they typed."""
+    bid = _board(client, admin_id)
+    src, num = _cols(client, bid, admin_id,
+                     {"type": "date", "title": "תחילה"},
+                     {"type": "number", "title": "משך"})
+    r = client.post(f"/api/boards/{bid}/automations?user_id={admin_id}",
+                    json={"recipe_id": "column_changed_set_column",
+                          "config": {"t_column": num["id"], "a_column": src["id"],
+                                     "a_text": "{{date.add.%s.%s}}" % (src["id"], num["id"])}})
+    assert r.status_code == 200, r.text
+    tid = client.post("/api/tasks", json={"board_id": bid, "title": "חוזה",
+                                          "user_id": admin_id}).json()["id"]
+    _set(client, tid, admin_id, **{num["id"]: 5})
+    _set(client, tid, admin_id, **{src["id"]: "2026-01-01"})
+    assert _cell(tid, src["id"]) == "2026-01-01", _runs(client, bid, admin_id)

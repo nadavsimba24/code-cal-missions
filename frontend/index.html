@@ -14833,11 +14833,12 @@ const Automations = {
     if(code==='now.date'||code==='now'||code==='תאריך ההפעלה'||code==='זמן ההפעלה') return 'היום';
     // a date of the item moved by a number of days another column holds —
     // see recipes.DATE_ADD_RE; a column since deleted keeps the code showing
-    const a=code.match(/^date\.add\.([^.\s{}]+)\.([^.\s{}]+)$/);
+    // — and ".m" at the end counts the number as months (a contract's length)
+    const a=code.match(/^date\.add\.([^.\s{}]+)\.([^.\s{}]+)(?:\.([dm]))?$/);
     if(a){
       const t=id=>{const c=(customColumns()||[]).find(x=>String(x.id)===id); return c&&(c.title||c.id);};
       const d=t(a[1]), n=t(a[2]);
-      return (d&&n)?('«'+d+'» ועוד מספר הימים שב«'+n+'»'):'';
+      return (d&&n)?('«'+d+'» ועוד מספר '+(a[3]==='m'?'החודשים':'הימים')+' שב«'+n+'»'):'';
     }
     // a date of the item moved by a count the rule holds, in days or months
     // — recipes.DATE_FROM_RE, read in the words recipes.token_phrase uses
@@ -14906,14 +14907,15 @@ const Automations = {
           <option value="d">ימים</option><option value="m">חודשים</option></select>
         <button class="rm-item au-days-ok" aria-label="אישור" onclick="Automations.setDateFrom('${into}')"><i class="fa-solid fa-check"></i></button>
       </div>`:''}
-      ${(others.length&&nums.length)?`<div class="rm-note" id="au-date-add-h">תאריך מעמודה ועוד ימים מעמודת מספר</div>
+      ${(others.length&&nums.length)?`<div class="rm-note" id="au-date-add-h">תאריך מעמודה ועוד ימים או חודשים מעמודת מספר</div>
       <div class="au-days-row">
         <select id="au-date-add-d" class="au-in" aria-label="עמודת התאריך" aria-describedby="au-date-add-h">${
           others.map(c=>`<option value="${esc(c.id)}">${esc(c.title||c.id)}</option>`).join('')}</select>
         <span class="au-days-unit">+</span>
-        <select id="au-date-add-n" class="au-in" aria-label="עמודת מספר הימים" aria-describedby="au-date-add-h">${
+        <select id="au-date-add-n" class="au-in" aria-label="עמודת המספר" aria-describedby="au-date-add-h">${
           nums.map(c=>`<option value="${esc(c.id)}">${esc(c.title||c.id)}</option>`).join('')}</select>
-        <span class="au-days-unit">ימים</span>
+        <select id="au-date-add-u" class="au-in" aria-label="יחידה" style="max-width:90px">
+          <option value="d">ימים</option><option value="m">חודשים</option></select>
         <button class="rm-item au-days-ok" aria-label="אישור" onclick="Automations.setDateAdd('${into}')"><i class="fa-solid fa-check"></i></button>
       </div>`:''}
     </div>`;
@@ -14921,10 +14923,12 @@ const Automations = {
   /* "קבע את תאריך היעד ל«תאריך הגשה» ועוד «ימי טיפול»" — both columns are
      the item's own, so each item lands on its own day (recipes.DATE_ADD_RE) */
   setDateAdd(into){
-    const d=document.getElementById('au-date-add-d'), n=document.getElementById('au-date-add-n');
+    const d=document.getElementById('au-date-add-d'), n=document.getElementById('au-date-add-n'),
+          u=document.getElementById('au-date-add-u');
     const dv=d&&d.value, nv=n&&n.value;
     if(!dv||!nv){ toast('יש לבחור עמודת תאריך ועמודת מספר'); return; }
-    const v='{{date.add.'+dv+'.'+nv+'}}';
+    /* days stay the bare code every earlier rule holds; months add ".m" */
+    const v='{{date.add.'+dv+'.'+nv+((u&&u.value==='m')?'.m':'')+'}}';
     this._dateInto(into,v,this._dateLabel(v));
   },
   setDateOffset(into,sign){
@@ -15608,7 +15612,7 @@ const Automations = {
       if(!known.has(name) && !pre.some(p=>name.startsWith(p)&&name.length>p.length)
          && !/^now\.date[+-]\d{1,4}m?$/.test(name)
          && !/^date\.from\.[^.\s{}]+\.[+-]\d{1,4}[dm]$/.test(name)
-         && !/^date\.add\.[^.\s{}]+\.[^.\s{}]+$/.test(name))
+         && !/^date\.add\.[^.\s{}]+\.[^.\s{}]+(?:\.[dm])?$/.test(name))
         bad.push(name);
       return m;
     });

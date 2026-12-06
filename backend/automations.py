@@ -408,13 +408,28 @@ def date_from(code):
 # reader that does not know it leaves it alone rather than writing half of it.
 # A negative number counts back. Neither column id can hold a dot: they are
 # generated (col_xxxxxxxx) or imported from monday, which uses none.
-DATE_ADD_RE = re.compile(r"date\.add\.([^.\s{}]+)\.([^.\s{}]+)")
+#
+# …and the number may be a count of MONTHS. "סיום התקשרות = תחילת התקשרות ועוד
+# «משך חוזה»" is what a contract board asks, and a contract's length is written
+# in months — 36 of them, not 1,095 days that drift off the calendar day as the
+# months go by. The unit rides at the end, date.add.<date>.<number>.m, and a code
+# without it is days, so every rule saved before months existed reads as it did.
+# An older reader refuses the ".m" form as unknown rather than counting the
+# months as days, which is the safe direction for a reader that is behind.
+DATE_ADD_RE = re.compile(r"date\.add\.([^.\s{}]+)\.([^.\s{}]+)(?:\.([dm]))?")
 
 
 def date_add_cols(code):
     """(date col, number col) of a date.add code, or None if it is not one."""
     m = DATE_ADD_RE.fullmatch(str(code or "").strip())
     return (m.group(1), m.group(2)) if m else None
+
+
+def date_add_unit(code):
+    """"m" when a date.add code counts months, "d" when it counts days (the
+    default, and every code written before months could be said)."""
+    m = DATE_ADD_RE.fullmatch(str(code or "").strip())
+    return (m.group(3) or "d") if m else "d"
 
 
 def date_offset(code):
@@ -523,7 +538,8 @@ def token_phrase(text, col_title=None):
         names = [col_title(c) if col_title else None for c in pair]
         if not all(names):
             return str(text or "")
-        return f"«{names[0]}» ועוד מספר הימים שב«{names[1]}»"
+        what = "החודשים" if date_add_unit(code) == "m" else "הימים"
+        return f"«{names[0]}» ועוד מספר {what} שב«{names[1]}»"
     frm = date_from(code)
     if frm:
         name = col_title(frm[0]) if col_title else None

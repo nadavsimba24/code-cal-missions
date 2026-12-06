@@ -22734,6 +22734,30 @@ def _chain_spent(c):
     return ""
 
 
+def _date_add_pair_of(recipe_id, cfg):
+    """(date col, number col) when the rule's one action writes
+    {{date.add.<date>.<number>}} into a column — else None.
+
+    Only a rule whose ONLY action that is, and only when its value is nothing
+    but the token: a rule that also notifies somebody, or writes a sentence
+    with the date in it, is about the trigger column changing, and a change to
+    the number must not start sending that notification as well."""
+    acts = recipes.action_list(recipe_id, cfg or {})
+    if len(acts) != 1 or acts[0]["key"] != "set_column":
+        return None
+    vals = acts[0]["values"] or {}
+    m = recipes.TOKEN_ANY_RE.fullmatch(str(vals.get("text") or "").strip())
+    code = recipes.token_code(m.group(1)) if m else None
+    pair = recipes.date_add_cols(code) if code else None
+    # A rule that writes INTO one of its own two columns ("קבע את «תחילה» ל
+    # «תחילה» ועוד «משך»") would, hearing that column, shift a date somebody
+    # just typed by the count on every edit. Such a rule keeps hearing only
+    # the column it names.
+    if pair and str(vals.get("column") or "") in pair:
+        return None
+    return pair
+
+
 def _automation_matches(a, event):
     r = recipes.recipe(a.recipe_id)
     if not r or r["trigger"] != event.get("type"):
@@ -22763,7 +22787,17 @@ def _automation_matches(a, event):
     if event["type"] == "moved_to_group":
         return str(cfg.get("t_group")) == str(event.get("group_id"))
     if event["type"] == "column_changed":
-        return str(cfg.get("t_column")) == str(event.get("col"))
+        col = str(event.get("col") or "")
+        if str(cfg.get("t_column")) == col:
+            return True
+        # "סיום = תחילה ועוד «משך חוזה»" is one fact about the item, and it
+        # goes stale from EITHER side: lengthening the contract from 12 months
+        # to 24 left the end date where it was, because the rule listened only
+        # to the start. So a rule whose value is that sum hears both of its
+        # columns — said once, in one rule, rather than a second rule somebody
+        # has to know to write and keep in step with the first.
+        pair = _date_add_pair_of(a.recipe_id, cfg)
+        return bool(pair and col and str(cfg.get("t_column")) in pair and col in pair)
     if event["type"] == "mirror_changed":
         # which mirror: the one the trigger names if it names one, else the one
         # the action reads — "the far value changed" is about the mirror this
@@ -24846,7 +24880,8 @@ def _resolve_tokens(db, text, task, board, event=None, actor=None, owner=None):
         if recipes.date_add_cols(name):
             # a date of this item moved by the days another of its columns
             # holds — empty when either is missing, and set_column says which
-            day, _why = _date_add_value(db, board, task, *recipes.date_add_cols(name))
+            day, _why = _date_add_value(db, board, task, *recipes.date_add_cols(name),
+                                        recipes.date_add_unit(name))
             return day.strftime("%d/%m/%Y") if day else ""
         if recipes.date_from(name):
             # a date of this item moved by a count the rule itself holds
@@ -24884,7 +24919,7 @@ def _resolve_tokens(db, text, task, board, event=None, actor=None, owner=None):
     return recipes.TOKEN_ANY_RE.sub(_sub, raw)
 
 
-def _date_add_value(db, board, task, date_col, num_col):
+def _date_add_value(db, board, task, date_col, num_col, unit="d"):
     """(the day, "") for {{date.add.<date>.<number>}} on this item — or
     (None, why) when there is no day to write.
 
@@ -24897,7 +24932,10 @@ def _date_add_value(db, board, task, date_col, num_col):
     The number is rounded to whole days: a date column holds a day, and 2.5
     days from the 3rd is not a day. Bounded to a century either way, so a
     stray 99999999 in the cell is refused here instead of overflowing the date
-    arithmetic and failing the rule as a crash."""
+    arithmetic and failing the rule as a crash.
+
+    `unit` "m" counts calendar months (recipes.shift_day), so a contract of 36
+    months from the 15th ends on the 15th; the same century is the ceiling."""
     cols = {c.get("id"): c for c in (_board_columns(db, board.id) if board else []) or []}
     dc, nc = cols.get(date_col), cols.get(num_col)
     if not dc or not nc:
@@ -24907,13 +24945,14 @@ def _date_add_value(db, board, task, date_col, num_col):
     if not iso:
         return None, f"אין תאריך ב«{dc.get('title') or date_col}»"
     raw = cf.get(num_col)
+    what = "חודשים" if unit == "m" else "ימים"
     try:
-        days = round(float(str(raw).strip()))
+        n = round(float(str(raw).strip()))
     except (TypeError, ValueError):
-        return None, f"אין מספר ימים ב«{nc.get('title') or num_col}»"
-    if abs(days) > 36500:
-        return None, f"מספר הימים ב«{nc.get('title') or num_col}» גדול מדי"
-    return date.fromisoformat(iso) + timedelta(days=days), ""
+        return None, f"אין מספר {what} ב«{nc.get('title') or num_col}»"
+    if abs(n) > (1200 if unit == "m" else 36500):
+        return None, f"מספר ה{what} ב«{nc.get('title') or num_col}» גדול מדי"
+    return recipes.shift_day(date.fromisoformat(iso), n, unit), ""
 
 
 def _date_from_value(db, board, task, date_col, n, unit):
@@ -25658,7 +25697,8 @@ def _run_one_action(db, act, cfg, task, actor_id, board, label, event=None,
             _code = recipes.token_code(_m.group(1)) if _m else None
             _pair = recipes.date_add_cols(_code) if _code else None
             if _pair:
-                _day, _why = _date_add_value(db, board, task, *_pair)
+                _day, _why = _date_add_value(db, board, task, *_pair,
+                                             recipes.date_add_unit(_code))
                 if not _day:
                     raise _Skipped(_why)
             _frm = recipes.date_from(_code) if _code else None
@@ -31673,6 +31713,11 @@ def _rule_listens(o):
     if trig == "status_changes_to":
         return (trig, recipes.status_col_of(cfg, "t_status"))
     if trig == "column_changed":
+        # a date.add sum hears both of its columns (_automation_matches), and
+        # this answers with one — so it says "any column", the safe direction
+        # for a guess, rather than miss a loop that runs through the count
+        if _date_add_pair_of(o.recipe_id, cfg):
+            return (trig, "")
         return (trig, str(cfg.get("t_column") or ""))
     return (trig, "")
 
