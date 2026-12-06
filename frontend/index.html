@@ -22943,10 +22943,12 @@ function filesDisp(files,taskId,colId){
   if(files.length>=3){
     /* The anchor's own onclick only keeps the strip's list from opening; the
        preview is taken on the icon inside it, which fills the anchor, so the
-       click reaches it first and can cancel the download. */
+       click reaches it first and can cancel the download. A key never reaches
+       the icon — Enter on the focused anchor used to download while a click
+       previewed — so the anchor's keydown takes Enter and Space itself. */
     const icons=files.slice(0,3).map((f,i)=>(f&&f.dead)
       ? `<span class="file-ic file-dead-ic"><i class="fa-solid fa-link-slash"></i></span>`
-      : `<a class="file-ic" ${fileLinkAttrs(f&&f.url,f&&f.name)} onclick="event.stopPropagation()"><i class="fa-solid ${fileTypeIcon(f).ic}" style="color:${fileTypeIcon(f).color}" onclick="${pv(i,'this.parentNode')}"></i></a>`).join('');
+      : `<a class="file-ic" ${fileLinkAttrs(f&&f.url,f&&f.name)} onclick="event.stopPropagation()" onkeydown="if(event.key==='Enter'||event.key===' '){${pv(i,'this')}}"><i class="fa-solid ${fileTypeIcon(f).ic}" style="color:${fileTypeIcon(f).color}" onclick="${pv(i,'this.parentNode')}"></i></a>`).join('');
     const more=files.length>3?`<span class="file-more">+${files.length-3}</span>`:'';
     return `<span class="file-icons" data-tipf="${esc(filesTip(files))}" data-tiph="לחץ לרשימת הקבצים" onclick="openFilesList(event,${taskId},'${colId}')">${icons}${more}</span>`+add;
   }
@@ -23084,7 +23086,11 @@ const FilePreview={
     psd:'https://cdn.jsdelivr.net/gh/meltingice/psd.js@3.4.0/dist/psd.min.js',
     jszip:'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
     docx:'https://cdn.jsdelivr.net/npm/docx-preview@0.3.7/dist/docx-preview.min.js',
-    xlsx:'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js',
+    /* SheetJS stopped publishing to npm at 0.18.5, which is open to a
+       prototype pollution from a crafted file (CVE-2023-30533) and a ReDoS
+       (CVE-2024-22363). The fixed builds exist only on SheetJS's own CDN —
+       and a spreadsheet here is by definition a stranger's file. */
+    xlsx:'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js',
   },
   _lib(k){ return loadScript('fp-'+k,this.LIBS[k]); },
 
@@ -23180,8 +23186,32 @@ const FilePreview={
     this._seq++; this._revoke(); this._wb=null; this._menuOpen=false;
     this.el.classList.remove('open');
     this.el.innerHTML='';                       // stops a playing video with it
-    const o=this._opener; this._opener=null; this.files=[]; this.ctx={};
+    const c=this.ctx||{};
+    let o=this._opener; this._opener=null; this.files=[]; this.ctx={};
+    if(!(o&&o.isConnected)) o=this._fallbackFocus(c);
     if(o&&o.isConnected&&typeof o.focus==='function'){ try{ o.focus(); }catch(_){ } }
+  },
+  /* The opener is often gone by the time the preview closes: the cell's list
+     popover closed when the preview opened, a deletion repainted the row. The
+     focus then fell to <body> and a keyboard user started again from the top
+     of the page. It goes to the nearest thing still standing instead — the
+     same cell, the files tab or the item panel, the item's row. */
+  _fallbackFocus(c){
+    if(!c||!c.taskId) return null;
+    try{
+      const ce=v=>(typeof CSS!=='undefined'&&CSS.escape)?CSS.escape(String(v)):String(v).replace(/["\\]/g,'\\$&');
+      const F='a[href],button:not([disabled]),input,[tabindex]:not([tabindex="-1"])';
+      const pick=r=>r?(r.matches&&r.matches(F)?r:r.querySelector(F)):null;
+      const id=ce(c.taskId);
+      if(c.source==='cell'&&c.colId){
+        const n=pick(document.querySelector(`td[data-task="${id}"][data-col="${ce(c.colId)}"]`)); if(n) return n;
+      }
+      if(c.source==='tab'||c.source==='chat'){
+        const p=document.getElementById('chat-panel');
+        if(p&&p.classList.contains('open')){ const n=pick(document.getElementById('files-list-wrap'))||pick(p); if(n) return n; }
+      }
+      return pick(document.querySelector(`tr[data-tid="${id}"],tr[data-sid="${id}"]`));
+    }catch(_){ return null; }
   },
   next(){ if(this.i<this.files.length-1){ this.i++; this._show(); } },
   prev(){ if(this.i>0){ this.i--; this._show(); } },
@@ -23238,8 +23268,12 @@ const FilePreview={
   },
 
   /* ---- drawing ---- */
+  /* The ZIP route packs our own uploads and answers 404 when there are none,
+     which the browser shows as a failed download — so a list of only links
+     and dead files offers no ZIP at all. */
   _zipHref(){
     const c=this.ctx||{}; if(!c.taskId) return '';
+    if(!(this.files||[]).some(x=>x&&!x.dead&&this._path(x.url))) return '';
     return '/api/tasks/'+encodeURIComponent(c.taskId)+'/files/zip'
       +(c.source==='cell'&&c.colId?'?col='+encodeURIComponent(c.colId):'');
   },
@@ -23412,8 +23446,13 @@ const FilePreview={
     if(!this._PSD){
       const had=Object.prototype.hasOwnProperty.call(window,'require'), prev=window.require;
       await this._lib('psd');
-      try{ this._PSD=window.require('psd'); }
-      finally{ if(had) window.require=prev; else { try{ delete window.require; }catch(_){ window.require=undefined; } } }
+      // two PSDs opened at once both wait on the one script; the first back
+      // takes the module and puts the global back, so the second must not
+      // reach for a window.require that is no longer there
+      if(!this._PSD){
+        try{ this._PSD=window.require('psd'); }
+        finally{ if(had) window.require=prev; else { try{ delete window.require; }catch(_){ window.require=undefined; } } }
+      }
     }
     if(seq!==this._seq) return;
     const p=new this._PSD(new Uint8Array(buf));
@@ -23576,8 +23615,18 @@ const FilePreview={
   },
   /* docx-preview builds real markup out of the document, and the document is
      whatever its author put in it — a hyperlink to javascript: is one click
-     away from running in our session. So it renders into a detached element,
-     is cleaned (_sanitize), and only then goes on the screen. */
+     away from running in our session. So it renders into detached elements
+     and is cleaned (_sanitize) first.
+
+     Cleaning is not enough on its own: docx-preview writes the document's own
+     styles out as <style> blocks, and in our page those are global — a
+     crafted file could restyle the whole app, or beacon out through a url().
+     So the result never joins our document. It is written into a frame with
+     no scripts and an opaque origin (sandbox without allow-scripts or
+     allow-same-origin), under a CSP that loads nothing but data: images and
+     fonts. useBase64URL makes the pictures data: URLs, because a blob: URL of
+     ours is unreadable from an opaque origin. A link still opens, in a new
+     tab, outside the sandbox. */
   async _docx(buf,stage,seq){
     await this._lib('jszip'); await this._lib('docx');
     if(seq!==this._seq) return;
@@ -23586,9 +23635,17 @@ const FilePreview={
       {inWrapper:true,breakPages:true,useBase64URL:true,renderHeaders:true,renderFooters:true,experimental:false});
     if(seq!==this._seq) return;
     this._sanitize(host); this._sanitize(sty);
-    stage.innerHTML='<div class="fp-fill fp-wide fp-docx" tabindex="0"></div>';
-    const box=stage.querySelector('.fp-docx');
-    box.appendChild(sty); box.appendChild(host);
+    const doc='<!doctype html><html><head><meta charset="utf-8">'
+      +`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:">`
+      +'<base target="_blank"><style>html,body{margin:0}</style>'
+      +sty.innerHTML+'</head><body>'+host.innerHTML+'</body></html>';
+    const fr=document.createElement('iframe');
+    fr.className='fp-fill fp-wide fp-frame fp-docx';
+    fr.setAttribute('sandbox','allow-popups allow-popups-to-escape-sandbox');
+    fr.setAttribute('title',(this.files[this.i]&&this.files[this.i].name)||'מסמך');
+    fr.srcdoc=doc;
+    stage.innerHTML='';
+    stage.appendChild(fr);
   },
   _sanitize(root){
     root.querySelectorAll('script,iframe,object,embed,frame,frameset,form,base,meta,link').forEach(n=>n.remove());
@@ -23596,10 +23653,16 @@ const FilePreview={
       [...n.attributes].forEach(a=>{
         const nm=a.name.toLowerCase();
         if(nm.startsWith('on')){ n.removeAttribute(a.name); return; }
+        /* An address that loads goes no further than the file's own bytes —
+           blob: or a data: picture, never https, which would be a request out
+           to wherever the author pointed it. A link may only go to the web or
+           to an anchor in the document. */
         if(['href','src','xlink:href','srcset','action','formaction','poster','background'].includes(nm)){
           const v=String(a.value||'').trim();
-          const ok=/^(https?:|blob:)/i.test(v)||/^data:image\//i.test(v)||(nm==='href'&&v.charAt(0)==='#');
-          if(!ok||nm==='srcset') n.removeAttribute(a.name);
+          const pic=/^blob:/i.test(v)||/^data:image\//i.test(v);
+          const link=/^https?:/i.test(v)||v.charAt(0)==='#';
+          const ok=nm==='href'?link:nm==='xlink:href'?(link||/^data:image\//i.test(v)):(nm==='src'||nm==='poster'||nm==='background')?pic:false;
+          if(!ok) n.removeAttribute(a.name);
         }
       });
       if(n.tagName==='A'){ const h=n.getAttribute('href')||'';
@@ -23753,12 +23816,24 @@ const FilePreview={
     askConfirm(c.source==='cell'?'הקובץ יוסר מהעמודה. להמשיך?':'הקובץ יימחק לצמיתות. להמשיך?',async()=>{
       try{
         if(c.source==='cell'){
+          /* removeFile splices the cell's value as it is NOW, and this.files
+             is the cell as it was when the preview opened. A colleague who
+             removed an earlier file in between (a live update) shifted every
+             position after it, and deleting by this.i took the wrong file. So
+             the file is found again by its address, at the moment of delete. */
+          const cur=this.cellFiles(c.taskId,c.colId);
+          const at=cur.findIndex(x=>x&&(f.url?x.url===f.url:(!x.url&&x.name===f.name)));
+          if(at<0){
+            toast('הקובץ כבר אינו בעמודה');
+            const j=this.files.indexOf(f);
+            this._after(this.files.filter((_,k)=>k!==(j<0?idx:j)),j<0?idx:j);
+            return;
+          }
           // the cell's own × path — setCell, the batch rule, the row repaint
-          const before=this.cellFiles(c.taskId,c.colId).length;
-          await removeFile({preventDefault(){},stopPropagation(){}},c.taskId,c.colId,idx);
+          await removeFile({preventDefault(){},stopPropagation(){}},c.taskId,c.colId,at);
           const left=this.cellFiles(c.taskId,c.colId);
-          if(left.length===before){ refocus(); return; }   // refused, and setCell said why
-          this._after(left,idx); toast('הקובץ הוסר');
+          if(left.length===cur.length){ refocus(); return; }   // refused, and setCell said why
+          this._after(left,at); toast('הקובץ הוסר');
         }else{
           await api('/api/tasks/'+c.taskId+'/files/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe({url:f.url})});
           if(Chat.taskId===c.taskId){

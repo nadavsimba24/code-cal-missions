@@ -34858,10 +34858,20 @@ def task_files_zip(task_id: int, col: Optional[str] = None,
       - a column the reader's _col_perm answers "none" for is skipped whole.
         The item view hides that column from them; the archive would otherwise
         be a way round the hiding.
-      - every token is then put through _may_read_file, the same question
-        serve_file asks, so the two doors cannot drift apart. A file that
-        fails it is left out silently rather than failing the whole archive —
-        the rest are still theirs to have.
+      - there is deliberately NO per-file _may_read_file here. Every entry
+        packed comes from this item — its comments' attachments, or a files
+        cell in a column that just passed _col_perm — and the item itself just
+        passed _require_task_view. Those are exactly the two cases in which
+        _may_read_file answers yes (a comment attachment on a visible item; a
+        files cell on a visible item and column), and _refuse_foreign_files
+        made sure the link was the writer's to attach when it was stored. So
+        the answer is already known. Asking anyway cost one pair of LIKE scans
+        over comments and tasks across every board the reader can see, per
+        file — twenty files was twenty of them in one request (code review,
+        2026-12). Without it the route's cost is bounded by the item, not by
+        the reader's boards. If a new source of entries is ever added here
+        that is NOT this item's comments or visible files cells, it needs its
+        own check — or _may_read_file back for that source.
       - entries marked `dead` (an import whose source was gone) and links that
         are not our uploads are skipped: there are no bytes here to pack, and
         fetching a stranger's URL from the server on a user's behalf is not
@@ -34907,18 +34917,26 @@ def task_files_zip(task_id: int, col: Optional[str] = None,
             if _col_perm(c, actor_id, role) == "none":
                 continue
             entries.extend(cf.get(c["id"]) or [])
+        # tokens first, in entry order and deduplicated, so the uploads are
+        # read in one IN query rather than one round trip per file
+        picked, seen_tokens = [], set()
+        for e in entries:
+            if not isinstance(e, dict) or e.get("dead"):
+                continue
+            tok = _stored_file_token(e.get("url"))
+            if not tok or tok in seen_tokens:
+                continue
+            seen_tokens.add(tok)
+            picked.append((tok, e))
+        rows = ({f.token: f for f in db.query(UploadedFile)
+                                    .filter(UploadedFile.token.in_(list(seen_tokens))).all()}
+                if seen_tokens else {})
         buf = io.BytesIO()
-        seen_tokens, used_names, packed = set(), set(), 0
+        used_names, packed = set(), 0
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for e in entries:
-                if not isinstance(e, dict) or e.get("dead"):
-                    continue
-                tok = _stored_file_token(e.get("url"))
-                if not tok or tok in seen_tokens:
-                    continue
-                seen_tokens.add(tok)
-                f = db.query(UploadedFile).filter(UploadedFile.token == tok).first()
-                if f is None or not _may_read_file(db, f, actor_id):
+            for tok, e in picked:
+                f = rows.get(tok)
+                if f is None:
                     continue
                 name = _safe_filename(f.name or e.get("name"))
                 stem, ext = os.path.splitext(name)

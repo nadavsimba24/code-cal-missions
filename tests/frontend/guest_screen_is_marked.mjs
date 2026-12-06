@@ -93,7 +93,7 @@ ck('the shortcut is answered inside the app\'s single keydown listener',
    between the two; what is pinned is that print comes first and Escape after,
    with nothing but such guarded key calls (and comments) in between. */
 ck('…ahead of the Escape that listener is otherwise about',
-   /Screen\.key\(e\); \}catch\(_\)\{ \}\n(  (try\{ \w+\.key\(e\); \}catch\(_\)\{ \}|\/\*[^]*?\*\/)\n)*  if\(e\.key!=='Escape'/.test(src));
+   /Screen\.key\(e\); \}catch\(_\)\{ \}\n(  (try\{ \w+\.key\(e\); \}catch\(_\)\{ \}|\/\*(?:[^*]|\*(?!\/))*\*\/)\n)*  if\(e\.key!=='Escape'/.test(src));
 
 // ── and it keeps up ───────────────────────────────────────────────────────
 ck('the screen is settled once the account and the matrix are both known',
