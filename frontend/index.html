@@ -400,6 +400,13 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
 .sb-folder-head .sb-more:hover{background:rgba(0,0,0,.09);color:var(--text)}
 .sb-folder-boards{padding-inline-start:14px;min-height:2px}
 .sb-folder-boards:empty{min-height:8px}
+/* The boards outside every folder share the drop list's class (that is what
+   lets a board be dragged out of a folder and back), and so they took its
+   indent too: a loose board stood exactly where a folder's board stands and
+   nothing said which was which. They are siblings of the folders, so they sit
+   flush with the folder heads, on the right in RTL, and only what is inside a
+   folder steps in. */
+#sb-root{padding-inline-start:0}
 /* A folder can hold folders (up to MAX_FOLDER_DEPTH levels). Its subfolders
    sit above its own boards and are indented the same step as the boards, so
    each level reads one notch further in — on the start side, which in RTL is
