@@ -388,6 +388,13 @@ body.sb-collapsed #sb-resizer{display:none}   /* nothing to resize at width 0 */
    off the list; the receiving folder lit up; and a closed folder that opens
    when a board is held over it. */
 .sb-item{position:relative}
+/* Pressing a row and moving the mouse used to SELECT its name, like text in
+   a paragraph — the blue highlight ran across the boards before the drag had
+   even started, and it is the first thing she noticed. A sidebar row is a
+   link and a handle, not text anybody copies, so it is not selectable; and
+   nothing on the page is while a board is in hand. */
+.sb-item,.sb-folder-head{-webkit-user-select:none;user-select:none}
+body.sb-dragging,body.sb-dragging *{-webkit-user-select:none!important;user-select:none!important}
 .sb-grip{position:absolute;inset-inline-start:0;top:50%;transform:translateY(-50%);width:10px;
   display:grid;place-items:center;font-size:10px;color:var(--text-light);opacity:0;transition:opacity .12s;cursor:grab}
 .sb-item:hover .sb-grip{opacity:1}
@@ -5677,6 +5684,8 @@ const Folders = {
      so holding a board over its head for a moment opens it. */
   dragStart(){
     document.body.classList.add('sb-dragging');
+    // a selection begun in the few pixels before the drag took over
+    try{ const sel=window.getSelection&&window.getSelection(); if(sel) sel.removeAllRanges(); }catch(e){}
     const list=document.getElementById('board-list'); if(!list)return;
     this._hover=null;
     this._onHover=e=>{

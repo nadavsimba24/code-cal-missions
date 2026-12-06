@@ -183,3 +183,13 @@ def test_a_closed_folder_opens_under_a_held_board_and_the_drop_is_announced():
     assert "openWhileDragging(fid),550" in folders
     assert "'סדר הלוחות נשמר'" in folders
     assert "'הלוח הועבר לתיקייה «'" in folders
+
+
+def test_dragging_a_board_does_not_select_its_name_like_text():
+    """Pressing a row and moving used to paint a text selection across the
+    sidebar before the drag began — the first thing anyone noticed."""
+    css = SRC[SRC.index("/* ── dragging a board in the sidebar ──"):][:3200]
+    assert ".sb-item,.sb-folder-head{-webkit-user-select:none;user-select:none}" in css
+    assert "body.sb-dragging *{-webkit-user-select:none!important;user-select:none!important}" in css
+    start = SRC[SRC.index("  dragStart(){"):][:400]
+    assert "removeAllRanges()" in start
