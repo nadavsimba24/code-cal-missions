@@ -27513,12 +27513,57 @@ function itemRowMenu(e,id){
   // moving is a board-level change: an assigned_editor edits this row and
   // still may not take it to another group (see boardMayEdit)
   const mayMove=typeof boardMayEdit!=='function'||!st.board.my_role||boardMayEdit();
+  /* The same first and third lines the sub-item menu has always had: a link
+     to the row, and a copy of it directly below. Copying a link changes
+     nothing; duplicating adds an item to the board, so it takes the same
+     board-level gate as moving (the server's _require_board_edit decides). */
   const html=`<div class="row-menu">
+    <button class="rm-item" onclick="copyItemLink(event,${id})"><i class="fa-solid fa-link"></i> העתק קישור לפריט</button>
     ${mayMove?sub('fa-arrow-right-arrow-left','העבר',
         sub('fa-layer-group','קבוצה',groupList)+sub('fa-table-columns','לוח',boardList)):''}
+    ${mayMove?`<button class="rm-item" onclick="duplicateItem(event,${id})"><i class="fa-regular fa-copy"></i> שכפל פריט</button>`:''}
+    <div class="rm-sep"></div>
     <button class="rm-item danger" onclick="deleteItem(event,${id})"><i class="fa-regular fa-trash-can"></i> מחק פריט</button>
   </div>`;
   openCellPop(e.currentTarget,html,'row-menu-pop');
+}
+function copyItemLink(e,id){
+  if(e)e.stopPropagation();
+  closeCellPops();
+  copyToClipboard(itemUrl(parseInt(id,10)||0),()=>toast('הקישור הועתק'));
+}
+/* "שכפל פריט" — one copy, directly below the original, through the same
+   /duplicate the sub-item menu uses. Not bulkDuplicate's POST /api/tasks: that
+   path appends at the foot of the group and leaves the item's permissions
+   behind, while /duplicate places the copy under the row the menu was opened
+   on and carries who may see it (see duplicate_task). The item's sub-items
+   are not copied — the server's decision, not this menu's.
+
+   The server renumbered the group with the copy one place below; the rows
+   below it are shifted here too, because the table is ordered by position and
+   a copy tied with its neighbour would be drawn wherever the tie fell. */
+async function duplicateItem(e,id){
+  if(e)e.stopPropagation();
+  closeCellPops();
+  const t=findAnyTask(id); if(!t||window._creatingItem)return;
+  window._creatingItem=true;            // the same double-submit guard the sub-item copy keeps
+  try{
+    const nt=await api('/api/tasks/'+id+'/duplicate',{method:'POST'});
+    if(nt&&nt.id){
+      const rows=loadedRows();
+      if(typeof t.position==='number'){
+        rows.forEach(x=>{ if(x!==t&&x.group_id===t.group_id&&!x.parent_id
+          &&typeof x.position==='number'&&x.position>t.position)x.position++; });
+        nt.position=t.position+1;
+      }
+      const at=rows.indexOf(t);
+      if(at<0)rows.push(nt); else rows.splice(at+1,0,nt);
+      bumpGroupCount(nt.group_id,1);
+      renderView();
+      toast('הפריט שוכפל');
+    }
+  }catch(err){ toast(typeof err.detail==='string'&&err.detail?err.detail:'שגיאה בשכפול הפריט'); }
+  finally{ window._creatingItem=false; }
 }
 /* ===== סימון פריטים =====
    The checkbox marks the row for bulk selection only. The item's actions
