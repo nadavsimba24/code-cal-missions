@@ -25064,6 +25064,12 @@ const STATUS_UNSET_KEY='__unset';
    recolouring shows on every cell at once. The copy stored on the cell is the
    fallback for an option that has since been removed. */
 function statusCellView(v,colId){
+  /* A cell can hold the bare word as well as the whole option: an automation
+     copying a status between boards wrote "פרק א" rather than {id,label,color},
+     and the pill read that as nothing — B3 showed "טרם הוגדר" in every status
+     column of an item whose data held all of them (2026-12-07). Sorting
+     already read the word (colStatusOrder); drawing it now does too. */
+  if(typeof v==='string')v=v.trim()?{label:v.trim()}:null;
   if(!v||!v.label)return null;
   const opts=colId==null?[]:statusColOpts(colId);
   const o=(v.id&&opts.find(x=>x.id===v.id))||opts.find(x=>x.label===v.label);
@@ -25081,7 +25087,8 @@ function statusCellPill(v,colId){
 const POP_GRID_FROM=6;
 function statusCellMenu(e,taskId,colId){
   e.stopPropagation();
-  const cur=((findAnyTask(taskId)||{}).custom_fields||{})[colId];
+  let cur=((findAnyTask(taskId)||{}).custom_fields||{})[colId];
+  if(typeof cur==='string')cur=cur.trim()?{label:cur.trim()}:null;   // the bare word, see statusCellView
   const opts=statusColOpts(colId);
   const isCur=o=>!!cur&&((cur.id&&o.id)?cur.id===o.id:cur.label===o.label);
   let html=opts.map((o,i)=>`<button class="cell-pop-opt" style="background:${o.color}" title="${esc(o.label)}" onclick="pickStatusCell(event,${taskId},'${colId}',${i})">${esc(o.label)}${isCur(o)?' <i class="fa-solid fa-check"></i>':''}</button>`).join('')

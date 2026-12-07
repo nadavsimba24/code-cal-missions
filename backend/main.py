@@ -24097,6 +24097,16 @@ def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
             stored, err = _coerce_cell(db, bid, col, carried)
             if err:
                 return False, err
+            if col.get("type") == "status" and isinstance(stored, str):
+                # Stored as the target's own option, the shape the grid writes
+                # and draws. The bare word was held correctly and drawn as
+                # "טרם הוגדר": every status of an item made on B3 looked empty
+                # while its data held all of them (2026-12-07).
+                hit = next((o for o in (_status_col_options(col.get("options")) or [])
+                            if o["label"] == stored), None)
+                if hit:
+                    stored = {"id": hit["id"], "label": hit["label"],
+                              "color": hit.get("color") or "#c4c4c4"}
         cf = dict(task.custom_fields or {})
         if col.get("type") == "people" and isinstance(stored, list):
             # _coerce_cell held the name to board membership; the item half of
