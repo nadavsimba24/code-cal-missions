@@ -16883,7 +16883,13 @@ def list_board_members(board_id: int, user_id: int = Depends(current_user_id)):
                      if u.id not in member_ids and u.is_active is not False]
             ok = _env_invitable_ids(db, getattr(board, "environment_id", None),
                                     cands)
-            available = [{"id": u.id, "name": u.name} for u in cands if u.id in ok]
+            # The email comes along so the invitation can be searched by it:
+            # two colleagues share a name, or a name is spelled in English in
+            # one place and Hebrew in another, and the address is the one
+            # thing the admin is sure of. Only a board admin gets this list,
+            # and they already see every member's email in the same dialog.
+            available = [{"id": u.id, "name": u.name, "email": u.email or ""}
+                         for u in cands if u.id in ok]
         return {"members": out, "available": available, "can_manage": can_manage}
 
 

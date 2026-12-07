@@ -97,3 +97,18 @@ def test_the_batched_answer_is_the_per_person_rule(client, admin_id, board):
         f"offered but refused on invite: {sorted(offered - expected)}; "
         f"allowed but not offered: {sorted(expected - offered)}")
     assert offered, "nobody at all is invitable — the test proves nothing"
+
+
+def test_everyone_offered_for_invitation_comes_with_their_email(client, admin_id, board):
+    """The invitation is searched by name or by email, and the browser can only
+    match an address the server sent. An entry without it is a person who can
+    be found by name only — exactly the case the email search exists for."""
+    for i in range(4):
+        _user(client, admin_id, i, in_env=True)
+    _, body = _queries(client, admin_id, board)
+    assert body["available"], "nobody at all is invitable — the test proves nothing"
+    with Session(cityos_main.engine) as db:
+        emails = {u.id: (u.email or "") for u in db.query(cityos_main.User).all()}
+    for u in body["available"]:
+        assert "email" in u, f"user {u['id']} is offered without an email"
+        assert u["email"] == emails[u["id"]]

@@ -18518,7 +18518,7 @@ const Members = {
         </div>
         <div class="mem-invite" id="mem-invite" hidden>
           <div class="mem-search"><i class="fa-solid fa-magnifying-glass"></i>
-            <input id="mem-user-q" type="search" placeholder="חיפוש משתתף לפי שם…" aria-label="חיפוש משתתף לפי שם" aria-controls="mem-user" autocomplete="off"
+            <input id="mem-user-q" type="search" placeholder="חיפוש משתתף לפי שם או מייל…" aria-label="חיפוש משתתף לפי שם או מייל" aria-controls="mem-user" autocomplete="off"
               oninput="Members.searchAvail(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();Members.add();}"></div>
           <div class="mem-add">
             <select id="mem-user" aria-label="משתתף להזמנה">${this.availOptionsHTML('')}</select>
@@ -18573,7 +18573,10 @@ const Members = {
   filteredAvail(q){
     q=String(q===undefined?(this.q||''):q).trim().toLowerCase();
     const all=this.sortedAvail();
-    return q?all.filter(u=>String(u.name||'').toLowerCase().includes(q)):all;
+    // by name or by email: the address is what an admin is sure of when two
+    // colleagues share a name, or a name is spelled differently than expected
+    return q?all.filter(u=>String(u.name||'').toLowerCase().includes(q)
+                         ||String(u.email||'').toLowerCase().includes(q)):all;
   },
   /* Typing narrows the picker itself rather than opening a second list beside
      it, and the narrowing is done by rebuilding the options — not by hiding
@@ -18582,7 +18585,9 @@ const Members = {
      names that are not on screen, and an invitation can be sent to one. */
   availOptionsHTML(q){
     const list=this.filteredAvail(q);
-    if(list.length) return list.map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('');
+    // the email beside the name, so a match found by address shows why it
+    // matched, and two people with the same name can be told apart
+    if(list.length) return list.map(u=>`<option value="${u.id}">${esc(u.name)}${u.email?' — '+esc(u.email):''}</option>`).join('');
     // the two empty states say different things: nobody left to invite is a
     // fact about the environment, no match is a fact about what was typed
     return this.sortedAvail().length

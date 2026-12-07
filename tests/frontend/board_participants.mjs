@@ -188,7 +188,7 @@ ck('...with a search line above the picker',
    /id="mem-user-q"[^>]*oninput="Members\.searchAvail\(this\.value\)"/.test(inviteHTML),
    inviteHTML.slice(inviteHTML.indexOf('mem-invite')));
 ck('...which a screen reader can name and tie to the picker it narrows',
-   /id="mem-user-q"[^>]*aria-label="חיפוש משתתף לפי שם"/.test(inviteHTML)
+   /id="mem-user-q"[^>]*aria-label="חיפוש משתתף לפי שם או מייל"/.test(inviteHTML)
    && /id="mem-user-q"[^>]*aria-controls="mem-user"/.test(inviteHTML));
 ck('...and Enter in it sends the invitation rather than reloading the page',
    /id="mem-user-q"[^>]*onkeydown="[^"]*preventDefault\(\);Members\.add\(\);/.test(inviteHTML),
@@ -221,6 +221,32 @@ ck('a search that matches nobody says so, and does not offer a dead name',
    dstub.els['mem-user'].innerHTML);
 ck('...and the invite button goes dead with it',
    dstub.els['mem-add-btn'].disabled===true);
+
+/* The search reads the email too: two colleagues can share a name, and a name
+   may be spelled in English where the admin expects Hebrew — the address is
+   the one thing they are sure of. The option shows the address beside the
+   name, so a match found by it shows why it matched. */
+MI.data.available=[{id:4,name:'תמר לוי',email:'tamar@city.gov.il'},
+                   {id:7,name:'דנה כהן',email:'dana.c@city.gov.il'},
+                   {id:5,name:'דני ברק',email:'dbarak@city.gov.il'}];
+MI.searchAvail('DANA.C@');
+ck('typing part of an email finds the person it belongs to, ignoring case',
+   (dstub.els['mem-user'].innerHTML.match(/<option value="(\d+)"/g)||[]).join()==='<option value="7"',
+   dstub.els['mem-user'].innerHTML);
+ck('...and the option shows the address beside the name',
+   /<option value="7">דנה כהן — dana\.c@city\.gov\.il<\/option>/.test(dstub.els['mem-user'].innerHTML),
+   dstub.els['mem-user'].innerHTML);
+ck('...with the invite button live on it',
+   dstub.els['mem-add-btn'].disabled===false);
+MI.searchAvail('city.gov');
+ck('a domain shared by everyone keeps everyone on the list',
+   (dstub.els['mem-user'].innerHTML.match(/<option value="\d+"/g)||[]).length===3,
+   dstub.els['mem-user'].innerHTML);
+MI.searchAvail('דנ');
+ck('searching by name still works with emails present',
+   (dstub.els['mem-user'].innerHTML.match(/<option value="\d+"/g)||[]).length===2,
+   dstub.els['mem-user'].innerHTML);
+MI.data.available=AVAIL;
 
 /* The two empty states are not the same sentence: nobody left to invite is a
    fact about the environment, no match is a fact about what was typed. */
