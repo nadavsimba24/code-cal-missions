@@ -26546,7 +26546,16 @@ def _log_automation_run(db, board, a, task, event, outcome, reason="", depth=0,
         # trimmed now and then rather than on every write — one count query per
         # hundred runs instead of one per run
         if _runs_logged % 100 == 1:
-            _prune_automation_runs(db, a.board_id)
+            # In a savepoint of its own: on Postgres a statement that fails
+            # aborts the whole transaction, and the except below would then
+            # have "handled" an error while the rule's own work — an item it
+            # just made on another board — was rolled back at commit. Trimming
+            # the log is housekeeping and must not be able to undo the run.
+            try:
+                with db.begin_nested():
+                    _prune_automation_runs(db, a.board_id)
+            except Exception as e:                 # noqa: BLE001
+                print(f"⚠️  automation run log not trimmed ({a.board_id}): {e}", flush=True)
         return row
     except Exception as e:                         # noqa: BLE001
         print(f"⚠️  automation run log failed ({a.id}): {e}", flush=True)
@@ -26758,18 +26767,41 @@ def _prune_automation_runs(db, board_id):
     days = _retention_days(db, board_id, "automation_runs_days",
                            AUTOMATION_RUN_RETENTION_DAYS)
     cutoff = _now_naive() - timedelta(days=days)
-    (db.query(AutomationRun)
-       .filter(AutomationRun.board_id == board_id, AutomationRun.created_at < cutoff)
-       .delete(synchronize_session=False))
+    _drop_runs(db, AutomationRun.board_id == board_id, AutomationRun.created_at < cutoff)
     n = db.query(AutomationRun).filter(AutomationRun.board_id == board_id).count()
     if n <= AUTOMATION_RUN_LOG_MAX:
         return
     cut = (db.query(AutomationRun.id).filter(AutomationRun.board_id == board_id)
            .order_by(AutomationRun.id.desc()).offset(AUTOMATION_RUN_LOG_MAX).first())
     if cut:
-        (db.query(AutomationRun)
-           .filter(AutomationRun.board_id == board_id, AutomationRun.id <= cut[0])
-           .delete(synchronize_session=False))
+        _drop_runs(db, AutomationRun.board_id == board_id, AutomationRun.id <= cut[0])
+
+
+def _drop_runs(db, *crit):
+    """Delete the run rows matching `crit`, and first whatever points at them.
+
+    Two things do: each run's per-action rows (AutomationActionExecution.run_id)
+    and a retry's link back to the attempt it replayed (AutomationRun.retry_of).
+    The runs used to be deleted alone. SQLite, which every test runs on, does
+    not enforce a foreign key and let that through; production's Postgres does,
+    and refused it — so once board 241 passed AUTOMATION_RUN_LOG_MAX runs, every
+    opening of its היסטוריית הפעלות answered 500 ("טעינת ההיסטוריה נכשלה",
+    2026-12-07), because the history route prunes before it reads.
+
+    The action rows go with their run: they are the same facts as the run's
+    result["steps"], and keeping them would keep past the retention policy
+    exactly what the policy drops. A retry that is still kept loses only its
+    pointer — the attempt it replayed is gone, and the retry itself is not.
+    """
+    ids = db.query(AutomationRun.id).filter(*crit)
+    (db.query(AutomationActionExecution)
+       .filter(AutomationActionExecution.run_id.in_(ids.scalar_subquery()))
+       .delete(synchronize_session=False))
+    (db.query(AutomationRun)
+       .filter(AutomationRun.retry_of.in_(ids.scalar_subquery()),
+               ~AutomationRun.id.in_(ids.scalar_subquery()))
+       .update({AutomationRun.retry_of: None}, synchronize_session=False))
+    db.query(AutomationRun).filter(*crit).delete(synchronize_session=False)
 
 
 # ── ownership ───────────────────────────────────────────────────────

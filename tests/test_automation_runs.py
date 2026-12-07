@@ -181,6 +181,57 @@ def test_the_history_is_bounded(client, admin_id, monkeypatch):
     assert n <= 5, f"the log kept {n} rows"
 
 
+def test_trimming_the_history_takes_the_rows_that_point_at_a_run_with_it(
+        client, admin_id, monkeypatch):
+    """Board 241, 2026-12-07: past the row cap, every opening of the history
+    answered 500. The trim deleted run rows that per-action rows and retries
+    still pointed at; Postgres refuses that, SQLite lets it through unless told
+    to enforce foreign keys — which this test does, so it fails the way
+    production did."""
+    from models import AutomationActionExecution
+    monkeypatch.setattr(cityos_main, "AUTOMATION_RUN_LOG_MAX", 5)
+    bid = _mk_board(client, admin_id, "לוח גיזום")
+    _add(client, bid, admin_id, "created_set_priority", {"a_priority": "high"})
+    for i in range(12):
+        _mk_item(client, bid, admin_id, f"פריט {i}")
+    with Session(cityos_main.engine) as db:
+        runs = (db.query(AutomationRun).filter(AutomationRun.board_id == bid)
+                  .order_by(AutomationRun.id).all())
+        assert len(runs) > 5
+        oldest, newest = runs[0], runs[-1]
+        # every run carries its action rows; make sure the oldest one does,
+        # and that a kept run is a retry of an attempt the trim will drop
+        if not db.query(AutomationActionExecution).filter(
+                AutomationActionExecution.run_id == oldest.id).count():
+            db.add(AutomationActionExecution(run_id=oldest.id, board_id=bid,
+                                             action_key="set_priority"))
+        newest.retry_of = oldest.id
+        db.commit()
+        newest_id = newest.id
+    # On a connection of its own, thrown away afterwards: the pragma is per
+    # connection, and handed back to the pool it switched enforcement on for
+    # whichever test drew that connection next (two did, and failed).
+    conn = cityos_main.engine.connect()
+    try:
+        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+        with Session(bind=conn) as db:
+            cityos_main._prune_automation_runs(db, bid)
+            db.commit()
+        conn.commit()               # the session joined this connection's transaction
+    finally:
+        conn.invalidate()
+        conn.close()
+    with Session(cityos_main.engine) as db:
+        left = {r.id for r in db.query(AutomationRun.id).filter(AutomationRun.board_id == bid)}
+        assert len(left) <= 5 and newest_id in left
+        stray = (db.query(AutomationActionExecution)
+                   .filter(AutomationActionExecution.board_id == bid,
+                           ~AutomationActionExecution.run_id.in_(left)).count())
+        assert stray == 0, f"{stray} action rows point at a run that is gone"
+        assert db.get(AutomationRun, newest_id).retry_of is None
+    assert client.get(f"/api/boards/{bid}/automations/runs?user_id={admin_id}").status_code == 200
+
+
 def test_the_creation_tab_is_served_both_ways(client, admin_id):
     """The templates, and the same set indexed trigger → action for building one
     from scratch. Both must resolve to a recipe, or the two paths would store
