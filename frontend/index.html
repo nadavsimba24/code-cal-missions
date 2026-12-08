@@ -15824,7 +15824,7 @@ const Automations = {
       const a=this._mapFrom.find(x=>x.key===p.from), b=this._mapTo.find(x=>x.key===p.to);
       if(a&&b&&!this._mapFits(a,b)){ toast('«'+a.label+'» ו«'+b.label+'» אינם מסוג תואם'); return; }
     }
-    const max=((((this.caps||{}).map)||{}).max_pairs)||20;
+    const max=((((this.caps||{}).map)||{}).max_pairs)||40;
     if(pairs.length>max){ toast('אפשר למלא עד '+max+' שדות'); return; }
     // the one action whose pairing IS the point says so here, not at the save
     if(form.mapRequired&&!pairs.length){ toast('יש לבחור לפחות שדה אחד למילוי'); return; }
@@ -15889,7 +15889,7 @@ const Automations = {
   },
   renderMapRows(){
     const host=document.getElementById('au-map-rows'); if(!host)return;
-    const max=((((this.caps||{}).map)||{}).max_pairs)||20;
+    const max=((((this.caps||{}).map)||{}).max_pairs)||40;
     const opts=(list,sel)=>'<option value="">— בחרו שדה —</option>'
       +list.map(x=>`<option value="${esc(x.key)}"${x.key===sel?' selected':''}>${esc(x.label)}</option>`).join('');
     const rows=this._mapDraft.map((p,i)=>{
@@ -16327,7 +16327,7 @@ const Automations = {
       if(pairs.some(p=>p.to===col.to)){
         toast('לעמודה «'+col.label+'» בלוח היעד כבר ממופה שדה אחר'); return;
       }
-      const max=((((this.caps||{}).map)||{}).max_pairs)||20;
+      const max=((((this.caps||{}).map)||{}).max_pairs)||40;
       if(pairs.length>=max){ toast('אפשר למפות עד '+max+' שדות'); return; }
       pairs.push({from:col.from,to:col.to});
     }

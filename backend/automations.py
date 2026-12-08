@@ -1391,8 +1391,10 @@ MIN_WAIT_MINUTES = 1
 MAX_WAIT_DAYS = 30
 # How many pairs one mapping may carry. A mapping is read as a table by a
 # person before they switch the rule on, and a table nobody reads is not a
-# safeguard.
-MAX_MAP_PAIRS = 20
+# safeguard. Twenty was too few for the boards it is used on: B2 → B3 needed
+# more than that to carry an item whole (2026-12-08), and B3 has some sixty
+# columns. Forty still reads as one table.
+MAX_MAP_PAIRS = 40
 
 
 def map_value(raw):
