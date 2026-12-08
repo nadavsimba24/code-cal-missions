@@ -17246,6 +17246,8 @@ const Env = {
     this.membersFor=id;
     let d={members:[],available:[],can_set_manager:false}; try{ d=await api('/api/environments/'+id+'/members?actor_id='+meId()); }catch(e){}
     this.membersData=d;
+    // a freshly opened dialog is never still filtered by the last search
+    this.q='';
     const roleAdd=d.can_set_manager?`<select id="envm-role"><option value="member">חבר</option><option value="manager">מנהל סביבה</option></select>`:'';
     /* Every workspace is managed here the same way, the primary one included.
        It used to be the exception — everyone was in it by definition, so this
@@ -17257,10 +17259,15 @@ const Env = {
       <div class="mbody">
         <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:12px"><i class="fa-solid fa-circle-info"></i> רק חברי הסביבה רואים אותה ואת לוחותיה, ורק אותם אפשר להזמין ללוחות שבתוכה. <b>מנהל סביבה</b> מנהל חברים, לוחות ותיקיות.${d.can_set_manager?'':' רק מנהל מערכת ממנה מנהל סביבה.'}</div>
         <div id="envm-list">${this.membersHTML()}</div>
+        <div class="mem-invite" id="envm-invite">
+        <div class="mem-search"><i class="fa-solid fa-magnifying-glass"></i>
+          <input id="envm-user-q" type="search" placeholder="חיפוש משתמש לפי שם או מייל…" aria-label="חיפוש משתמש לפי שם או מייל" aria-controls="envm-user" autocomplete="off"
+            oninput="Env.searchAvail(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();Env.addMember();}"></div>
         <div class="mem-add">
-          <select id="envm-user">${this.availableOpts()}</select>
+          <select id="envm-user" aria-label="משתמש להוספה">${this.availableOpts()}</select>
           ${roleAdd}
-          <button class="btn btn-primary" onclick="Env.addMember()" ${d.available.length?'':'disabled'}><i class="fa-solid fa-plus"></i> הוסף</button>
+          <button class="btn btn-primary" id="envm-add-btn" onclick="Env.addMember()" ${d.available.length?'':'disabled'}><i class="fa-solid fa-plus"></i> הוסף</button>
+        </div>
         </div>
       </div>`);
   },
@@ -17270,7 +17277,33 @@ const Env = {
      'he' collation puts Hebrew names in א-ב order, Latin ones after them by
      their own alphabet; sensitivity:'base' keeps case from splitting a name. */
   byName(list){ return (list||[]).slice().sort((a,b)=>(a.name||'').localeCompare(b.name||'','he',{numeric:true,sensitivity:'base'})); },
-  availableOpts(){ return this.byName(this.membersData.available).map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')||'<option value="">— כל המשתמשים כבר בסביבה —</option>'; },
+  /* The search line works exactly like a board's invitation (Members): typing
+     narrows the picker by name or by email, by rebuilding its options rather
+     than hiding them — a hidden <option> is still reachable with the arrow
+     keys and in Safari, so somebody not on screen could be added. */
+  filteredAvail(q){
+    q=String(q===undefined?(this.q||''):q).trim().toLowerCase();
+    const all=this.byName(this.membersData.available);
+    return q?all.filter(u=>String(u.name||'').toLowerCase().includes(q)
+                         ||String(u.email||'').toLowerCase().includes(q)):all;
+  },
+  availableOpts(q){
+    const list=this.filteredAvail(q);
+    // the email beside the name, so a match found by address shows why it
+    // matched, and two people with the same name can be told apart
+    if(list.length) return list.map(u=>`<option value="${u.id}">${esc(u.name)}${u.email?' — '+esc(u.email):''}</option>`).join('');
+    // nobody left to add is a fact about the environment; no match is a fact
+    // about what was typed — the two empty states say different things
+    return (this.membersData.available||[]).length
+      ? '<option value="">— אין שם שמתאים לחיפוש —</option>'
+      : '<option value="">— כל המשתמשים כבר בסביבה —</option>';
+  },
+  searchAvail(q){
+    this.q=q;
+    const sel=document.getElementById('envm-user'); if(sel)sel.innerHTML=this.availableOpts(q);
+    // a button left live over an empty picker would send user 0
+    const b=document.getElementById('envm-add-btn'); if(b)b.disabled=!this.filteredAvail(q).length;
+  },
   membersHTML(){ const canSet=this.membersData.can_set_manager;
     return this.byName(this.membersData.members).map(m=>`<div class="mem-row">
       <span class="av" style="background:var(--primary)">${avatarInner(m)}</span>
@@ -17282,7 +17315,10 @@ const Env = {
     </div>`).join('')||'<div style="padding:16px;text-align:center;color:var(--text-light);font-size:12.5px">אין משתמשים מורשים עדיין</div>'; },
   async refreshMembers(){ try{ this.membersData=await api('/api/environments/'+this.membersFor+'/members?actor_id='+meId()); }catch(e){}
     const l=document.getElementById('envm-list'); if(l)l.innerHTML=this.membersHTML();
-    const s=document.getElementById('envm-user'); if(s)s.innerHTML=this.availableOpts();
+    // after adding someone the search is cleared, so the picker offers
+    // everybody again instead of an empty "no match" for the name just added
+    const qi=document.getElementById('envm-user-q'); if(qi)qi.value='';
+    this.searchAvail('');
     this.load(); },
   async addMember(){ const uid=+document.getElementById('envm-user').value; if(!uid){toast('בחר משתמש');return;}
     const rs=document.getElementById('envm-role'); const role=rs?rs.value:'member';

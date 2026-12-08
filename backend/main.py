@@ -17934,8 +17934,13 @@ def environment_members(env_id: int, actor_id: int = Depends(current_user_id)):
                    for uid in shown if uid in users]
         members.sort(key=lambda x: (x["role"] != "manager", x["name"]))
         member_ids = {m["user_id"] for m in members}
-        # never offer a deactivated account as somebody to add
-        available = [{"id": u.id, "name": u.name} for u in users.values()
+        # never offer a deactivated account as somebody to add.
+        # The email comes along so the invitation can be searched by it, the
+        # same as a board's: two colleagues share a name, or a name is spelled
+        # in English in one place and Hebrew in another. Only a system admin or
+        # this environment's manager reaches this list (checked above).
+        available = [{"id": u.id, "name": u.name, "email": u.email or ""}
+                     for u in users.values()
                      if u.id not in member_ids and u.is_active is not False]
         # only a system admin may hand out the manager role; a plain env manager can add members
         can_set_manager = _can_admin_envs(db, actor_id)
