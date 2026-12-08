@@ -2236,6 +2236,18 @@ RECIPES = [
     {"id": "cond_created_no_due_notify_person", "trigger": "item_created",
      "action": "notify_person", "conds": ["no_due_date"],
      "fields": [_f("a_person", "recipient", "נמען")]},
+    # Two statuses deciding where an item goes: "כאשר סטטוס ההליך משתנה ל«הכל
+    # חתום» וערבות ביצוע היא «נשלחה דרישה לספק», העבר ל«השלמת ערבויות»"
+    # (B91, 2026-12-08). Every piece of it could already be built by hand — a
+    # status trigger, a column condition, a move — but only by knowing that
+    # "תנאים נוספים" exists under the sentence, and the person asking for it
+    # went looking in the library for a template that says it whole. The
+    # condition is a column one rather than status_is, because the second
+    # status is a column of the board's own and status_is asks about the
+    # built-in status only.
+    {"id": "cond_status_column_move", "trigger": "status_changes_to",
+     "action": "move_to_group", "conds": ["column_is"], "needs": ("column",),
+     "fields": [_f("t_status", "status", "סטטוס"), _f("a_group", "group", "קבוצה")]},
 
     # ── the recommended templates that had no recipe ──
     # A sub-item finishing reaches the rule as an event on the PARENT, so
@@ -2698,6 +2710,8 @@ EXTRA_TEMPLATES = [
      "כל כמה ימים, סנכרן עמודת אנשים בלוח מתוך עמודת מראה"),
     ("status_create_in_board_and_move",
      "כאשר סטטוס משתנה, צור פריט בלוח אחר והעבר את הפריט לקבוצה"),
+    ("cond_status_column_move",
+     "כאשר סטטוס משתנה ועמודה אחרת היא ערך מסוים, העבר את הפריט לקבוצה"),
 ]
 
 LIBRARY_TEMPLATES = MVP_TEMPLATES + EXTRA_TEMPLATES
