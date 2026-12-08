@@ -23604,9 +23604,22 @@ def _map_side(db, board_id, name):
     kind = recipes.column_kind(col.get("type"))
     if not kind:
         return None, f"שדה מסוג '{col.get('type')}' אינו נתמך במיפוי"
-    if col.get("type") in AUTOMATION_UNWATCHABLE_COLUMNS:
+    # A connect column is the one unwatchable type a mapping may carry: the
+    # links ARE its value, and "the new item is for the same customer" is a
+    # thing people build the rule to say (B2 «לקוחות» → B3 «לקוחות»,
+    # 2026-12-08). A mirror and a formula are computed elsewhere and stay out.
+    if col.get("type") in AUTOMATION_UNWATCHABLE_COLUMNS and col.get("type") != "connect":
         return None, f"אי אפשר לכתוב לעמודת {col.get('title') or name}"
     return kind, (col.get("title") or name)
+
+
+def _map_link_boards(db, board_id, name):
+    """The boards a connect column on one side of a mapping links to."""
+    col = _find_col(db, board_id, str(name)) if name not in MAP_BUILTINS else None
+    if not col or col.get("type") != "connect":
+        return set()
+    return {int(b) for b in (_connect_cfg(col).get("board_ids") or [])
+            if str(b).lstrip("-").isdigit()}
 
 
 def _map_problems(db, src_board_id, dst_board_id, mapping):
@@ -23630,6 +23643,12 @@ def _map_problems(db, src_board_id, dst_board_id, mapping):
             continue
         if ka != kb:
             out.append(f"'{la}' ו'{lb}' אינם מסוג תואם")
+            continue
+        # two connect columns carry links only when they link to the same
+        # board: a customer item has nowhere to live in a column of projects
+        if ka == "link" and not (_map_link_boards(db, src_board_id, a)
+                                 & _map_link_boards(db, dst_board_id, b)):
+            out.append(f"'{la}' ו'{lb}' מקשרות ללוחות שונים")
     return out
 
 
@@ -23817,6 +23836,13 @@ def _map_read(db, task, name):
         return task.description
     if name == "assignees":
         return [u.id for u in list(task.assignees or [])]
+    col = _find_col(db, task.board_id, str(name))
+    if col and col.get("type") == "connect":
+        # a two-way cell keeps its links as rows, not in the cell
+        if _is_two_way(col):
+            return _linked_ids(db, task.id, col["id"])
+        return [i for i in ((task.custom_fields or {}).get(str(name)) or [])
+                if isinstance(i, int)]
     return (task.custom_fields or {}).get(str(name))
 
 
@@ -24047,6 +24073,47 @@ def _map_write(db, task, name, value, actor_id, board_id=None, label=None):
             cf[str(name)] = stored
             task.custom_fields = cf
             return True, ""
+        if ctype == "connect":
+            # The same items, linked from the new one. What the column cannot
+            # hold is left off and SAID, as a person a board may not hold is
+            # (2026-12-01 rule) — by count, not by name: the run's history is
+            # read by people who may not see those items.
+            #
+            # The new item itself is never one of them: the rule's own link
+            # column already points at it by the time the mapping runs, and a
+            # mapping that reads that column would link the item to itself.
+            ids = [i for i in (value if isinstance(value, list) else [value])
+                   if isinstance(i, int) and i != task.id]
+            fits = _links_the_column_allows(db, col, ids)
+            # an item in the recycle bin is not linked for the first time here,
+            # as the picker and the API do not link one either
+            live = {i for (i,) in db.query(Task.id).filter(Task.id.in_(fits),
+                                                           Task.deleted_at == None)}  # noqa: E711
+            fits = [i for i in fits if i in live]
+            unreachable = len(ids) - len(fits)
+            if unreachable:
+                _map_unfit_note(db, bid, name,
+                                f"{unreachable} פריטים אינם בלוח שהעמודה מקשרת אליו או נמחקו",
+                                partly=bool(fits))
+            if not _is_multi(col):
+                current = (_linked_ids(db, task.id, col["id"]) if _is_two_way(col)
+                           else [i for i in ((task.custom_fields or {}).get(col["id"]) or [])
+                                 if isinstance(i, int)])
+                if current and fits:
+                    # A one-link cell that already holds a link — the rule's own
+                    # back-link, when this is its reverse column — is not
+                    # replaced by a mapping: that would undo the link the rule
+                    # was built to make.
+                    _map_unfit_note(db, bid, name, "בעמודה כבר יש קישור, ובה נבחר פריט אחד")
+                    return False, ""
+                if len(fits) > 1:
+                    _map_unfit_note(db, bid, name,
+                                    f"בעמודה נבחר פריט אחד — {len(fits) - 1} נוספים לא קושרו",
+                                    partly=True)
+                    fits = fits[:1]
+            if not fits:
+                return False, ""
+            return bool(_apply_automation_link(db, task, col, fits, actor_id)), ""
         if ctype in ("file", "files"):
             # A files column is a "check" to the mapping's kind table, so its
             # list went through _coerce_cell's yes/no and the new item's cell
@@ -29823,6 +29890,10 @@ def automation_capabilities(board_id: int = 0, user_id: int = Depends(current_us
                 # all until somebody decides what it should do
                 "note": "" if m else "סוג שדה שאינו במטריצה — לא זמין עד בדיקת תאימות",
             })
+            if t == "connect":
+                # which boards it links to — a mapping pairs two connect
+                # columns only when they share one (see _map_problems)
+                cols[-1]["board_ids"] = sorted(_map_link_boards(db, b.id, c.get("id")))
         # The built-ins this board has taken off itself (a monday import hides
         # all four). The mapping screen listed סטטוס, עדיפות, תאריך יעד and
         # אחראים on every board, so a board that has none of them offered them

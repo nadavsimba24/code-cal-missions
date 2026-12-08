@@ -15590,8 +15590,10 @@ const Automations = {
      apply. The server stays the authority: it checks again at the save and
      once more before every run, because a column can be deleted or re-typed
      under a rule that was right when it was written. */
-  // the three the engine will not write into, whatever kind they report
-  MAP_UNMAPPABLE:['mirror','connect','formula'],
+  /* the two the engine will not write into, whatever kind they report. A
+     connect column is carried since 2026-12-08 — its links are its value, and
+     it pairs only with a column linking to the same board (_mapFits). */
+  MAP_UNMAPPABLE:['mirror','formula'],
   /* `hidden` is the built-ins that board has taken off itself: a board with
      no סטטוס column does not offer סטטוס as a field. `keep` is the keys a
      rule already uses, which stay listed even so — leaving them out would
@@ -15604,9 +15606,19 @@ const Automations = {
                           type:this.MAP_BUILTIN_TYPE[b.key]||b.kind}));
     (cols||[]).forEach(c=>{
       if(!c.kind||this.MAP_UNMAPPABLE.includes(c.type))return;
-      out.push({key:String(c.id),label:c.title||c.id,kind:c.kind,type:c.type});
+      out.push({key:String(c.id),label:c.title||c.id,kind:c.kind,type:c.type,
+                boards:c.board_ids||null});
     });
     return out;
+  },
+  /* Whether source field `s` can fill target field `t`: the same kind, and
+     for two connect columns a board they both link to — the rule the server
+     holds a mapping to at the save and before every run (_map_problems). */
+  _mapFits(s,t){
+    if(s.kind!==t.kind)return false;
+    if(s.type!=='connect'&&t.type!=='connect')return true;
+    if(s.type!==t.type)return false;
+    return (s.boards||[]).some(b=>(t.boards||[]).includes(b));
   },
   /* What each built-in IS, in the column-type vocabulary, so it wears the
      same icon a column of that type wears in the board's own header. */
@@ -15742,7 +15754,7 @@ const Automations = {
        a refusal afterwards. A pairing chosen before a column changed type
        stays selected and is named, so it can be seen and cleared. */
     const rows=this._mapTo.map((t,i)=>{
-      const fit=this._mapFrom.filter(s=>s.kind===t.kind||s.key===fill[t.key]);
+      const fit=this._mapFrom.filter(s=>this._mapFits(s,t)||s.key===fill[t.key]);
       const opts='<option value="">— נשאר ריק —</option>'+fit.map(s=>
         `<option value="${esc(s.key)}"${s.key===fill[t.key]?' selected':''}>${esc(s.label)}</option>`).join('');
       return `<div class="au-item-row">
@@ -15810,7 +15822,7 @@ const Automations = {
     });
     for(const p of pairs){
       const a=this._mapFrom.find(x=>x.key===p.from), b=this._mapTo.find(x=>x.key===p.to);
-      if(a&&b&&a.kind!==b.kind){ toast('«'+a.label+'» ו«'+b.label+'» אינם מסוג תואם'); return; }
+      if(a&&b&&!this._mapFits(a,b)){ toast('«'+a.label+'» ו«'+b.label+'» אינם מסוג תואם'); return; }
     }
     const max=((((this.caps||{}).map)||{}).max_pairs)||20;
     if(pairs.length>max){ toast('אפשר למלא עד '+max+' שדות'); return; }
@@ -15846,6 +15858,12 @@ const Automations = {
     this._mapFrom=this._mapSides((this.caps||{}).columns,(this.caps||{}).hidden_builtins,
                                  usedPairs.map(p=>p.from));
     this._mapTo=this._mapSides(cols,this._mapTargetHidden(bid),usedPairs.map(p=>p.to));
+    /* A connect column is offered as a source only where the target board has
+       a connect column it can go into (_mapFits) — otherwise it is a choice
+       with nothing on the other side. One a rule already uses stays listed. */
+    const usedFrom=new Set(usedPairs.map(p=>String(p.from)));
+    this._mapFrom=this._mapFrom.filter(s=>s.type!=='connect'||usedFrom.has(s.key)
+                                          ||this._mapTo.some(t=>this._mapFits(s,t)));
     this._mapDraft=(Array.isArray(cur)?cur:[])
       .map(p=>({from:String((p||{}).from||''),to:String((p||{}).to||'')}));
     if(!this._mapDraft.length) this._mapDraft.push({from:'',to:''});
@@ -15882,8 +15900,8 @@ const Automations = {
          already chosen stays in its own list even when it no longer fits, so
          the row goes on saying what it says and the mismatch is named
          underneath instead of the select quietly emptying itself. */
-      const fit=this._mapTo.filter(x=>!src||x.kind===src.kind||x.key===p.to);
-      const bad=src&&dst&&src.kind!==dst.kind;
+      const fit=this._mapTo.filter(x=>!src||this._mapFits(src,x)||x.key===p.to);
+      const bad=src&&dst&&!this._mapFits(src,dst);
       return `<div class="au-map-row">
         <select class="lm-sel" aria-label="השדה בפריט המקור"
                 onchange="Automations.setMapSide(${i},'from',this.value)">${opts(this._mapFrom,p.from)}</select>
@@ -15906,7 +15924,7 @@ const Automations = {
     // reach is let go here rather than carried to the save to be refused
     if(side==='from'&&p.to){
       const a=this._mapFrom.find(x=>x.key===p.from), b=this._mapTo.find(x=>x.key===p.to);
-      if(a&&b&&a.kind!==b.kind) p.to='';
+      if(a&&b&&!this._mapFits(a,b)) p.to='';
     }
     this.renderMapRows();
   },
@@ -15931,7 +15949,7 @@ const Automations = {
       if(seen[p.to]){ toast('אותו שדה יעד מופיע פעמיים במיפוי'); return; }
       seen[p.to]=1;
       const a=this._mapFrom.find(x=>x.key===p.from), b=this._mapTo.find(x=>x.key===p.to);
-      if(a&&b&&a.kind!==b.kind){
+      if(a&&b&&!this._mapFits(a,b)){
         toast('«'+a.label+'» ו«'+b.label+'» אינם מסוג תואם'); return;
       }
     }
@@ -16276,7 +16294,7 @@ const Automations = {
           const to=this._mapSides(await this._mapTargetCols(bid))
                      .filter(x=>/^col_/.test(x.key));
           this._copyCols=from.map(a=>{
-            const b=to.find(t=>norm(t.label)===norm(a.label)&&t.kind===a.kind);
+            const b=to.find(t=>norm(t.label)===norm(a.label)&&this._mapFits(a,t));
             return b?{from:a.key,to:b.key,label:a.label}:null;
           }).filter(Boolean);
         }catch(e){ this._copyCols=[]; this._copyErr=true; }
