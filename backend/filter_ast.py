@@ -80,6 +80,14 @@ DATE_TOKENS = ("today", "yesterday", "tomorrow", "this_week", "next_week",
                "last_7", "last_30")
 
 _ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A date column that carries a time stores it as the board's own wall clock,
+# "2026-12-10T14:00" — to the minute, no seconds, no zone. That shape is
+# written nowhere else: a timestamp the database wrote has seconds on it. It
+# matters because day_in_zone reads a zoneless time as UTC and moves it to the
+# viewer, so 23:30 on a board in Jerusalem would land on the NEXT day in every
+# filter and condition — the cell says the tenth, and "on the tenth" would
+# refuse it.
+_WALL_MINUTE = re.compile(r"^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}$")
 
 
 class BadFilter(ValueError):
@@ -218,6 +226,9 @@ def day_in_zone(v, offset_min):
         return None
     if _ISO_DAY.match(s):
         return s
+    wall = _WALL_MINUTE.match(s)
+    if wall:
+        return wall.group(1)       # a wall clock on the board: its day is its own
     try:
         iso = s.replace(" ", "T").replace("Z", "+00:00")
         d = _dt.datetime.fromisoformat(iso)

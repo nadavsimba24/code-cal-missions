@@ -20,6 +20,12 @@ os.environ["CITYOS_UPLOAD_DIR"] = os.path.join(_TMP, "uploads")
 # Identity now comes from the transport, never from a request parameter. The
 # suite runs in dev mode, where the X-CityOS-User header carries it.
 os.environ["CITYOS_AUTH_MODE"] = "dev"
+# No background date ticker. The app starts a thread that sweeps every board's
+# date rules once a minute; under the suite that thread would fire rules on its
+# own schedule, in the middle of tests that count runs after a deliberate sweep,
+# and the counts would depend on when the minute happened to turn. A test that
+# wants a tick calls main._due_tick_once() itself (test_date_column_with_time.py).
+os.environ["CITYOS_DUE_TICK_SECONDS"] = "0"
 
 # The suite must not send mail. Inviting somebody to a board is an ordinary
 # thing for a test to do, and _send_email is real: with a provider key in the

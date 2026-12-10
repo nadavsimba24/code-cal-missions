@@ -11770,17 +11770,31 @@ def get_board(board_id: int, user_id: int = Depends(current_user_id)):
             raise HTTPException(404, "Board not found")
         if b.deleted_at:                     # in the recycle bin — restore it first
             raise HTTPException(404, "הלוח נמצא בסל המחזור")
-        # date-based automations have no scheduler — opening the board is when
-        # "the due date arrived" is noticed (each rule fires once per item)
-        _sweep_due_date_automations(db, board_id, user_id)
-        _lap("sweep_due")
-        # and the same for the rules on a clock, which come round again rather
-        # than firing once (see _sweep_recurring_automations)
-        _sweep_recurring_automations(db, board_id, user_id)
-        _lap("sweep_recurring")
-        # and the rules watching for an item nobody has written on
-        _sweep_chat_idle_automations(db, board_id, user_id)
-        _lap("sweep_idle")
+        # date-based automations are swept here as well as by the ticker
+        # (_due_tick_once) — opening the board still notices "the due date
+        # arrived" at once, ticker or no ticker (each rule fires once per item).
+        # Under the board's sweep lock, and only if it is free: a tick sweeping
+        # this board at this moment is doing the same work, and running it
+        # twice at once is how one date would fire twice. A reader never waits
+        # on the ticker for that — the board opens without it.
+        _sweep_lk = _timed_sweep_lock(board_id)
+        _swept = _sweep_lk.acquire(blocking=False)
+        try:
+            if _swept:
+                _sweep_due_date_automations(db, board_id, user_id)
+            _lap("sweep_due")
+            # and the same for the rules on a clock, which come round again
+            # rather than firing once (see _sweep_recurring_automations)
+            if _swept:
+                _sweep_recurring_automations(db, board_id, user_id)
+            _lap("sweep_recurring")
+            # and the rules watching for an item nobody has written on
+            if _swept:
+                _sweep_chat_idle_automations(db, board_id, user_id)
+            _lap("sweep_idle")
+        finally:
+            if _swept:
+                _sweep_lk.release()
         my_role = _board_role(db, board_id, user_id)
         if user_id is not None and my_role is None:
             raise HTTPException(403, "אין לך גישה ללוח זה")
@@ -15133,6 +15147,14 @@ def update_board(board_id: int, data: dict, actor_id: int = Depends(current_user
                     # ever clear it from the editor.
                     "inactive_options": _dropdown_inactive(opts, c.get("inactive_options"))
                                         if c["type"] == "dropdown" else None,
+                    # "תאריך" with a time of day: the cell then holds the
+                    # board's wall clock to the minute, and a date rule on the
+                    # column fires at that minute rather than at DUE_DEFAULT_HOUR.
+                    # Saved here because this is the one path every column
+                    # goes through — the editor, a duplicated board and a
+                    # template all post their columns to it — and a key this
+                    # dict does not name is a key the next save drops.
+                    "with_time": bool(c.get("with_time")) if c["type"] == "date" else None,
                     "perms": c.get("perms") or {},
                 })
             _conn_n = sum(1 for c in cols if c.get("type") == "connect")
@@ -18472,6 +18494,18 @@ def create_task(data: dict, request: Request = None,
         # derived `created_by` column needs nothing — it reads task.created_by.
         creator = actor_id
         cf = dict(data.get("custom_fields") or {})
+        # The same shape update_task stores (see _date_cell_store): an item
+        # created with a time in a date cell — a duplicate of one, a form, a
+        # paste — must not hold a value the edit path would never have kept.
+        _cf_cols = {c.get("id"): c for c in ((board.settings or {}).get("columns") or [])} \
+            if board else {}
+        for _k, _v in list(cf.items()):
+            _dc = _cf_cols.get(_k) or {}
+            if _dc.get("type") == "date" and isinstance(_v, str) and _v.strip():
+                try:
+                    cf[_k] = _date_cell_store(_dc, _v, _board_tz(db, board))
+                except ValueError:
+                    raise HTTPException(400, "השעה שבתאריך אינה תקינה")
         _filter_people_values(db, board_id, cf, None, task)   # invited members only
         # …and the circles, when they are NOT the perm column: on such a board
         # being in them gives no access, so an assigned_only member placed
@@ -20123,6 +20157,7 @@ def column_retype(board_id: int, col_id: str, data: dict,
             c.update({"type": to, "options": p["options"],
                       # settings the old type carried and the new one cannot
                       "number": c.get("number") if to == "number" else None,
+                      "with_time": c.get("with_time") if to == "date" else None,
                       "copy_mode": None, "connect": None, "mirror_of": None})
         s = dict(b.settings or {})
         s["columns"] = cols
@@ -24338,6 +24373,84 @@ def _cell_date_iso(raw):
     return ""
 
 
+# A day, then optionally a time to the minute (seconds tolerated and dropped),
+# then optionally a zone. The day half is whatever _cell_date_iso reads, so
+# "10/12/2026 14:30" — which is what {{זמן ההפעלה}} resolves to — parses the
+# same as "2026-12-10T14:30".
+_CELL_CLOCK = re.compile(
+    r"^(?P<day>[^\sT]+)(?:[T ](?P<h>\d{1,2}):(?P<m>\d{2})(?::\d{2}(?:\.\d+)?)?"
+    r"\s*(?P<z>Z|[+-]\d{2}:?\d{2})?)?$")
+
+
+def _cell_wall_clock(raw, tz=None):
+    """(ISO day, "HH:MM" or None) for a value on its way into, or out of, a
+    date cell — or None when it is not a date at all.
+
+    The time is a WALL CLOCK in the board's zone, not UTC. A date column that
+    carries a time is read by people in one place, and "14:00" in the cell has
+    to stay 14:00 on the board through both changes of clock a year; storing an
+    instant would have it drift by an hour twice a year in every view that
+    shows it. So nothing here converts — except a value that names its own
+    zone ("…Z", "…+02:00"), which is an instant somebody else produced, and is
+    moved onto the board's clock when `tz` says what that is.
+
+    Raises ValueError for a time that is not one (25:00, 14:75): that is a bad
+    argument, and the caller decides whether that is a 400 or a refused write.
+    """
+    s = str(raw or "").strip()
+    m = _CELL_CLOCK.match(s) if s else None
+    if not m:
+        return None
+    day = _cell_date_iso(m.group("day"))
+    if not day:
+        return None
+    # _cell_date_iso checks the SHAPE of an ISO day, not that the day exists —
+    # "2026-02-30" passes it. A bare impossible day is left to be what it was
+    # before (not a date, stored untouched); one with a time is somebody
+    # asking for a moment that has no instant, and that is refused like 25:00
+    # — the sweep would otherwise meet it later, as a crash on a board read.
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        if m.group("h") is None:
+            return None
+        raise ValueError("not a day")
+    if m.group("h") is None:
+        return day, None
+    h, mi = int(m.group("h")), int(m.group("m"))
+    if h > 23 or mi > 59:
+        raise ValueError("not a time of day")
+    if m.group("z") and tz is not None:
+        z = m.group("z")
+        off = timezone.utc if z == "Z" else timezone(
+            (1 if z[0] == "+" else -1)
+            * timedelta(hours=int(z[1:3]), minutes=int(z[-2:])))
+        y, mo, d = (int(x) for x in day.split("-"))
+        local = datetime(y, mo, d, h, mi, tzinfo=off).astimezone(tz)
+        return local.strftime("%Y-%m-%d"), local.strftime("%H:%M")
+    return day, f"{h:02d}:{mi:02d}"
+
+
+def _date_cell_store(col, raw, tz=None):
+    """What a date cell keeps when `raw` is written into it.
+
+    Only a value that carries a time is touched. A column with a time of day
+    keeps it, to the minute, as "YYYY-MM-DDTHH:MM"; a column without one keeps
+    the day alone, which is all it ever showed — a stray time in a day column
+    is a value every reader then has to agree to ignore. A bare day, and
+    anything that is not a date at all, is returned as it came, exactly as
+    this write stored it before columns had times: the shape of those values
+    is not this function's to change.
+    """
+    if not isinstance(raw, str):
+        return raw
+    got = _cell_wall_clock(raw, tz)
+    if not got or got[1] is None:
+        return raw
+    day, hm = got
+    return f"{day}T{hm}" if (col or {}).get("with_time") else day
+
+
 def _coerce_cell(db, board_id, col, value):
     """(stored value, error) for writing `value` into this column.
 
@@ -24392,6 +24505,22 @@ def _coerce_cell(db, board_id, col, value):
         iso = _cell_date_iso(raw)
         if not iso:
             return None, f"'{raw}' אינו תאריך — לא נכתב לעמודה"
+        # A column with a time of day keeps the time a rule wrote, so
+        # {{זמן ההפעלה}} stamps the minute and not just the day. The token
+        # already resolves on the board's clock (_resolve_tokens), which is the
+        # clock the cell holds; the zone is looked up only for a value that
+        # names its own. Read for every date column, timed or not, because a
+        # moment that does not exist — 30/02 at ten, 14:75 — is refused
+        # whichever column it was aimed at.
+        timed = col.get("type") == "date" and col.get("with_time")
+        try:
+            tz = (_board_tz(db, db.query(Board).filter(Board.id == board_id).first())
+                  if timed and re.search(r"(Z|[+-]\d{2}:?\d{2})$", raw) else None)
+            got = _cell_wall_clock(raw, tz)
+        except ValueError:
+            return None, f"'{raw}' אינו תאריך ושעה תקינים — לא נכתב לעמודה"
+        if timed and got and got[1]:
+            return f"{got[0]}T{got[1]}", None
         return iso, None
     if kind == "check":
         return (raw not in ("0", "false", "לא", "")), None
@@ -25014,11 +25143,11 @@ def _resolve_tokens(db, text, task, board, event=None, actor=None, owner=None):
             # holds — empty when either is missing, and set_column says which
             day, _why = _date_add_value(db, board, task, *recipes.date_add_cols(name),
                                         recipes.date_add_unit(name))
-            return day.strftime("%d/%m/%Y") if day else ""
+            return _moved_day_text(task, recipes.date_add_cols(name)[0], day)
         if recipes.date_from(name):
             # a date of this item moved by a count the rule itself holds
             day, _why = _date_from_value(db, board, task, *recipes.date_from(name))
-            return day.strftime("%d/%m/%Y") if day else ""
+            return _moved_day_text(task, recipes.date_from(name)[0], day)
         if name in ("event.old", "event.new"):
             key = "was" if name.endswith("old") else "now"
             v = (event or {}).get(key)
@@ -25049,6 +25178,25 @@ def _resolve_tokens(db, text, task, board, event=None, actor=None, owner=None):
         return one(code) if code else m.group(0)
 
     return recipes.TOKEN_ANY_RE.sub(_sub, raw)
+
+
+def _moved_day_text(task, date_col, day):
+    """A date moved by days or months, as the token's text — with the time of
+    day the source cell carried, when it carried one.
+
+    Moving "15/12/2026 14:00" by a week is "22/12/2026 14:00", not the 22nd at
+    nine: the count is of days, and the hour was never part of what moved. The
+    time rides along as text and the target column decides what to keep of it
+    (_coerce_cell) — a column with a time keeps 14:00, a day column the day.
+    """
+    if not day:
+        return ""
+    try:
+        got = _cell_wall_clock((task.custom_fields or {}).get(date_col))
+    except ValueError:
+        got = None
+    hm = got[1] if got else None
+    return day.strftime("%d/%m/%Y") + (f" {hm}" if hm else "")
 
 
 def _date_add_value(db, board, task, date_col, num_col, unit="d"):
@@ -28436,9 +28584,10 @@ def _due_window_reached(trigger, days, due, now):
 def _sweep_due_date_automations(db, board_id, actor_id):
     """Fire the date rules for items whose moment has come.
 
-    There is no scheduler here, so this runs when the board is read. Each rule
-    remembers which items it already fired for, so re-opening a board cannot
-    notify the same person about the same item twice.
+    This runs when the board is read, and once a minute from the ticker
+    (_due_tick_once) with `actor_id` None. Each rule remembers which items it
+    already fired for, so re-opening a board cannot notify the same person
+    about the same item twice.
     """
     if _automation_freeze(db, board_id) is not None:
         return
@@ -28495,8 +28644,41 @@ def _sweep_due_date_automations(db, board_id, actor_id):
                     iso = _cell_date_iso(raw if isinstance(raw, str) else "")
                     if not iso:
                         continue
-                    d = datetime.strptime(iso, "%Y-%m-%d")
-                    if d <= cutoff:
+                    # A cell with a time of day fires at the minute in it — a
+                    # wall clock on THIS board, so it is localised in the
+                    # board's zone here and handed on as an aware instant. It
+                    # must not reach _due_moment naive: that branch reads a
+                    # naive time as UTC, which is right for Task.due_date and
+                    # would be two or three hours wrong for this. fold=0 is the
+                    # same choice _due_moment makes for the repeated hour.
+                    #
+                    # Whatever the column's with_time says now. The time is in
+                    # the cell, and the marker of a firing is keyed on it: a
+                    # column whose time was switched off would otherwise read
+                    # every timed cell at nine, which is a new key for each of
+                    # them, and every rule on the column would fire again.
+                    #
+                    # One cell that is not a real day — 30/02 from an import or
+                    # an old write — is skipped, not raised: this runs inside
+                    # the board read and the ticker, and one bad cell must not
+                    # cost a whole board either of them.
+                    try:
+                        got = _cell_wall_clock(raw, tz)
+                        if got and got[1]:
+                            iso, hm = got      # a zoned value lands on the board's day
+                            y, mo, dd = (int(x) for x in iso.split("-"))
+                            d = datetime(y, mo, dd, int(hm[:2]), int(hm[3:]),
+                                         tzinfo=tz, fold=0)
+                            # the prefilter is in the column's naive terms; an
+                            # aware instant is compared as the UTC it names, so
+                            # an item due at 23:00 today is never dropped by it
+                            near = d.astimezone(timezone.utc).replace(tzinfo=None) <= cutoff
+                        else:
+                            d = datetime.strptime(iso, "%Y-%m-%d")
+                            near = d <= cutoff
+                    except ValueError:
+                        continue
+                    if near:
                         hits[tid] = d
             tasks = (db.query(Task).filter(Task.id.in_(list(hits))).all()
                      if hits else [])
@@ -28515,14 +28697,16 @@ def _sweep_due_date_automations(db, board_id, actor_id):
         fired = list(state.get("fired") or [])
         seen = set(fired)
         since = _as_utc(a.activated_at, tz)
+        live = set()           # the markers that still name an item's moment
         for t, day in due:
-            # a finished item is not "overdue" in any sense the user cares about
-            if _st_of(t) in ("done", "cancelled"):
-                continue
             # a day with no time is read the way the built-in date is — at
             # DUE_DEFAULT_HOUR in the board's zone — so the two agree
             when = _due_moment(day, tz)
             if when is None:
+                continue
+            live.add(_due_key(t.id, when))
+            # a finished item is not "overdue" in any sense the user cares about
+            if _st_of(t) in ("done", "cancelled"):
                 continue
             # The marker is the item AND the moment it fired for, so moving a
             # date cancels the schedule that was made for the old one: a new
@@ -28545,8 +28729,20 @@ def _sweep_due_date_automations(db, board_id, actor_id):
             fired.append(key)
             seen.add(key)
             fired_any = True
+        # The bound on the marker may only ever forget what cannot fire again.
+        # It used to keep the last _DUE_FIRED_MAX keys, full stop — so on a
+        # board with more reached items than that, the oldest keys fell off the
+        # front, those items were "not yet fired" on the next sweep, fired, and
+        # pushed the next ones off: every sweep re-fired a slice of the board,
+        # and a ticker sweeping once a minute made that a flood. A key that
+        # still names a live item's moment stays, however many there are; only
+        # the keys of moments that are gone — a date moved, an item archived —
+        # are trimmed, and only those count against the bound.
         if len(fired) > _DUE_FIRED_MAX:
-            fired = fired[-_DUE_FIRED_MAX:]
+            stale = [k for k in fired if k not in live]
+            room = max(0, _DUE_FIRED_MAX - (len(fired) - len(stale)))
+            drop = set(stale[:len(stale) - room]) if len(stale) > room else set()
+            fired = [k for k in fired if k not in drop]
         state["fired"] = fired
         a.state = state
     if fired_any:
@@ -28788,6 +28984,132 @@ def _due_key(task_id, moment):
     nothing here: an item with no date is not in the sweep at all.
     """
     return f"{int(task_id)}@{moment.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M')}"
+
+
+# ── the clock that does not wait for a reader ───────────────────────────────
+# The date sweep ran only when somebody opened the board, which was good
+# enough while a date was a day: "the first time anybody looks after nine in
+# the morning" is close to nine on a board people use. It is not good enough for
+# "14:00" — a reminder set for two o'clock that arrives when somebody happens to
+# open the board at five is a reminder that did not work. So a thread walks the
+# boards that have a date rule, once a minute by default, and runs on each the
+# date sweep a board read runs.
+#
+# The date rules only. The interval and the silence rules stay on the board
+# read as they were: neither has a minute in it to be late for, and the
+# silence rule's marker is bounded in a way a sweep every minute would turn
+# into re-firing on a large board.
+#
+# CITYOS_DUE_TICK_SECONDS sets the interval; 0 or less switches it off, which
+# is what the suite does (a tick in the middle of a test that counts runs would
+# make the count depend on the clock). Read once, when the server starts.
+
+# One lock per board for the timed sweeps. The fired-markers live in each
+# rule's `state`, read and written in a session of its own — a tick and a board
+# read sweeping the same board at once would both read the marker before
+# either committed it, and both would fire. The single process the Dockerfile
+# runs makes an in-process lock enough.
+_TIMED_SWEEP_LOCKS = {}
+_TIMED_SWEEP_GUARD = threading.Lock()
+_DUE_TICKER = None
+_DUE_TICK_EVERY = 0        # the interval the running ticker was started with
+
+
+def _timed_sweep_lock(board_id):
+    with _TIMED_SWEEP_GUARD:
+        lk = _TIMED_SWEEP_LOCKS.get(board_id)
+        if lk is None:
+            lk = _TIMED_SWEEP_LOCKS[board_id] = threading.Lock()
+        return lk
+
+
+def _due_tick_seconds():
+    """How often the ticker sweeps, or 0 when no ticker is running.
+
+    What is RUNNING and not what the environment asks for: a process that never
+    started one — a script, the suite, a serverless instance — has nothing
+    sweeping its dates, and a screen that said "every minute" there would be
+    promising reminders nobody is going to send.
+    """
+    t = _DUE_TICKER
+    return max(1, int(round(_DUE_TICK_EVERY))) if (t is not None and t.is_alive()) else 0
+
+
+def _due_tick_once():
+    """One pass of the ticker. Returns how many boards were swept.
+
+    Only boards that are not in the recycle bin and carry an active date rule.
+    Each board is swept in a session of its own and under its own try, so a
+    board whose rules are broken in some new way costs that board this minute
+    and nothing else. Nobody is reading, so nobody is recorded as having set
+    the rules off: `actor_id` is None, which the run log reads as the system.
+    What a rule does is done as the engine's own account either way (see
+    _fire_rule, rule 3).
+    """
+    try:
+        with Session(engine) as db:
+            rows = (db.query(Automation.board_id, Automation.recipe_id)
+                      .join(Board, Board.id == Automation.board_id)
+                      .filter(Automation.is_active == True,                # noqa: E712
+                              Board.deleted_at == None).all())             # noqa: E711
+    except Exception as e:                                                 # noqa: BLE001
+        print(f"⚠️  due tick: could not list boards: {e}", flush=True)
+        return 0
+    boards = sorted({bid for bid, rid in rows
+                     if (recipes.recipe(rid) or {}).get("trigger") in _DUE_TRIGGERS})
+    swept = 0
+    for bid in boards:
+        lk = _timed_sweep_lock(bid)
+        # A reader sweeping this board right now is doing this board's tick
+        # for it; waiting a little and then skipping is better than queueing
+        # behind a slow board and running a minute late everywhere else.
+        if not lk.acquire(timeout=10):
+            continue
+        try:
+            with Session(engine) as db:
+                b = db.query(Board).filter(Board.id == bid).first()
+                if b is None or b.deleted_at:
+                    continue
+                _sweep_due_date_automations(db, bid, None)
+            swept += 1
+        except Exception as e:                                             # noqa: BLE001
+            print(f"⚠️  due tick: board {bid} failed: {e}", flush=True)
+        finally:
+            lk.release()
+    return swept
+
+
+def _due_ticker_loop(every):
+    while True:
+        time.sleep(every)
+        try:
+            _due_tick_once()
+        except Exception as e:                                             # noqa: BLE001
+            # nothing may end this thread: a dead ticker is silent, and the
+            # next anybody hears of it is a reminder that never came
+            print(f"⚠️  due tick failed: {e}", flush=True)
+
+
+@app.on_event("startup")
+def _start_due_ticker():
+    """Start the ticker with the server — not at import.
+
+    At import would be every process that imports this module: the healthcheck,
+    the scripts that read another environment's database through it, the test
+    suite. A script that only meant to read must not start firing rules. The
+    startup event is the server's own, and it runs once.
+    """
+    global _DUE_TICKER, _DUE_TICK_EVERY
+    try:
+        every = float(os.getenv("CITYOS_DUE_TICK_SECONDS", "60"))
+    except ValueError:
+        every = 60.0
+    if every <= 0 or _DUE_TICKER is not None:
+        return
+    _DUE_TICK_EVERY = every
+    _DUE_TICKER = threading.Thread(target=_due_ticker_loop, args=(every,),
+                                   name="due-ticker", daemon=True)
+    _DUE_TICKER.start()
 
 
 def _fan_out_linked_status(db, task, status_key, actor_id, depth=0, chain=""):
@@ -29928,6 +30250,10 @@ def org_settings(user_id: int = Depends(current_user_id)):
                                           or _zone(DEFAULT_TZ_NAME) or _IL_TZ),
                 "default_timezone": DEFAULT_TZ_NAME,
                 "due_default_hour": DUE_DEFAULT_HOUR,
+                # how often the date rules are swept without anybody reading
+                # the board — 0 when nothing does, and then "at 14:00" means
+                # "the first time the board is opened after 14:00"
+                "due_tick_seconds": _due_tick_seconds(),
                 "retention": _org_retention(cfg),
                 "audit": dict(cfg.get("audit") or {"store_ip": False}),
                 "quota": {"monthly_runs": int((cfg.get("quota") or {}).get("monthly_runs")
@@ -30307,7 +30633,8 @@ def list_board_automations(board_id: int, include_deleting: bool = False,
                 # that was — the board's own, or the organisation's
                 "timezone": str(_board_tz(db, b)),
                 "timezone_own": bool((b.settings or {}).get("timezone")),
-                "due_default_hour": DUE_DEFAULT_HOUR}
+                "due_default_hour": DUE_DEFAULT_HOUR,
+                "due_tick_seconds": _due_tick_seconds()}
 
 
 def _check_automation_people_col(db, board_id, recipe_id, cfg):
@@ -33205,9 +33532,19 @@ def automations_health(user_id: int = Depends(current_user_id)):
                 "max_attempts": OUTBOX_MAX_ATTEMPTS},
             # There is no worker process. Saying so is the honest answer: the
             # queues are drained by the reads that touch a board, and a board
-            # nobody opens is a board nothing moves on.
-            "workers": {"processes": 0, "drain": "on-read",
-                        "note": "אין Worker נפרד — התורים מתנקזים בקריאות ללוח"},
+            # nobody opens is a board nothing moves on — EXCEPT for the date
+            # rules, which a thread inside this process sweeps on its own
+            # clock (_due_tick_once), and which drains the queue of each board
+            # it sweeps on the way. Both halves are said, and the ticker's
+            # interval is the one actually running, 0 where none is.
+            "workers": (lambda tick: {
+                "processes": 0,
+                "drain": "on-read+due-tick" if tick else "on-read",
+                "due_tick_seconds": tick,
+                "note": (f"אין Worker נפרד — התורים מתנקזים בקריאות ללוח; כללי "
+                         f"תאריך נבדקים ברקע כל {tick} שניות" if tick else
+                         "אין Worker נפרד — התורים מתנקזים בקריאות ללוח")})(
+                _due_tick_seconds()),
             "retry": {"in_flight": len(retries),
                       "delays_minutes": list(AUTOMATION_RETRY_DELAYS),
                       "max_auto": AUTOMATION_MAX_AUTO_RETRIES},
@@ -33816,6 +34153,22 @@ def update_task(task_id: int, data: dict, request: Request = None,
             for _k, _v in data["custom_fields"].items():
                 if (cols.get(_k) or {}).get("type") == "timeline" and _timeline_backwards(_v):
                     raise HTTPException(400, "מועד הסיום לא יכול להיות לפני מועד ההתחלה")
+            # A date cell is stored in the shape its column promises: to the
+            # minute where the column carries a time, the day alone where it
+            # does not (see _date_cell_store). Done here, before anything reads
+            # the new value, so the history, the change triggers and the date
+            # sweep all see the value that is actually kept.
+            _cf_tz = None
+            for _k, _v in list(data["custom_fields"].items()):
+                _dc = cols.get(_k) or {}
+                if _dc.get("type") != "date" or not isinstance(_v, str) or not _v.strip():
+                    continue
+                if _cf_tz is None:
+                    _cf_tz = _board_tz(db, db.query(Board).filter(Board.id == task.board_id).first())
+                try:
+                    data["custom_fields"][_k] = _date_cell_store(_dc, _v, _cf_tz)
+                except ValueError:
+                    raise HTTPException(400, "השעה שבתאריך אינה תקינה")
             # Optimistic concurrency, for connect cells only. The client sends
             # the whole desired list, so two people editing the same cell means
             # the second save silently erases the first — the picker was opened

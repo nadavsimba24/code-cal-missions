@@ -1683,6 +1683,27 @@ body.coldragging .col-grip{opacity:1}
    only way left to pick and dateCellPick hands the cell over to it */
 .cc-datewrap.cc-fallback .cc-date-native{opacity:1;pointer-events:auto}
 .cc-datewrap.cc-fallback .cc-date-txt,.cc-datewrap.cc-fallback .cc-date-cal{visibility:hidden}
+/* A date column set to "כולל שעה": the day box and a time box in one row. The
+   day keeps the gutter for its calendar and gives up width first (min-width:0)
+   so the pair fits a column that was sized for a day alone; the time is five
+   digits and never shrinks. Its own clock icon is hidden — the segments take
+   typing and the arrow keys, a phone opens its own wheel on a tap, and in a
+   150px column the icon is the difference between the time fitting and the
+   day being cut. dir="ltr" on the element keeps 09:30 from reading 30:09 on an
+   RTL board. */
+.cc-datewrap-t{display:flex;align-items:center}
+/* The time stands at the inline start — to the RIGHT of the day on this RTL
+   board, which is where it was asked for (10.12): "14:30 10/12/2026" reads
+   hour first. The calendar therefore moves to the inline END, with the day's
+   gutter flipped to match; left at the start it would sit on top of the time. */
+.cc-datewrap-t .cc-date-txt{flex:1 1 auto;min-width:0;padding-inline:5px 21px}
+.cc-datewrap-t .cc-date-cal{inset-inline-start:auto;inset-inline-end:2px}
+.cc-datewrap-t .cc-date-time{order:-1;flex:0 0 auto;width:auto;padding-inline:3px;font-size:12px;
+  color:var(--text-muted);font-variant-numeric:tabular-nums}
+.cc-datewrap-t .cc-date-time::-webkit-calendar-picker-indicator{display:none}
+/* in the fallback the borrowed date control covers the wrap; the time box is
+   not part of what it stands in for, so it stays on top and usable */
+.cc-datewrap-t.cc-fallback .cc-date-time{position:relative;z-index:1}
 .rating{display:inline-flex;gap:3px;color:var(--yellow);font-size:14px;cursor:pointer}
 .rating .fa-regular{color:var(--border-strong)}
 .rating i:hover{transform:scale(1.18)}
@@ -12414,7 +12435,19 @@ const Automations = {
     return `<div style="font-size:12px;color:var(--text-light);margin-bottom:8px">
       <i class="fa-solid fa-globe"></i> תזמון לפי אזור הזמן ${
         d.timezone_own?'של הלוח':'של הארגון'} — <b>${esc(d.timezone)}</b>.
-      תאריך ללא שעה מתוזמן ל-${String(d.due_default_hour==null?9:d.due_default_hour).padStart(2,'0')}:00.</div>`;
+      עמודת תאריך שהוגדרה "כולל שעה" מופעלת בשעה שרשומה בתא;
+      תאריך ללא שעה מתוזמן ל-${String(d.due_default_hour==null?9:d.due_default_hour).padStart(2,'0')}:00.
+      ${this.tickLine(d.due_tick_seconds)}</div>`;
+  },
+  /* How often the server looks at the dates, as the server itself reports it.
+     Claiming "every minute" unconditionally was wrong wherever the ticker is
+     configured off (CITYOS_DUE_TICK_SECONDS=0) — there the rules still wait
+     for somebody to open the board, and the screen has to say so. */
+  tickLine(sec){
+    const s=Number(sec)||0;
+    if(s<=0) return 'כללי תאריך נבדקים כשהלוח נפתח.';
+    const every=s<60?`${s} שניות`:(s===60?'דקה':(s%60===0?`${s/60} דקות`:`${s} שניות`));
+    return `כללי תאריך נבדקים ברקע בכל ${esc(every)}, גם כשאיש אינו פותח את הלוח.`;
   },
 
   condLine(x){
@@ -21544,12 +21577,18 @@ const BUILTIN_COLS=[
 ];
 /* only a board admin gets the drag handle; others just see the header */
 function resizerHTML(key){return isBoardAdmin()?`<span class="col-resizer" data-colkey="${key}" title="גרור לשינוי רוחב העמודה"></span>`:'';}
+/* The narrowest a "כולל שעה" date column is drawn by default: the whole of
+   DD/MM/YYYY, the HH:MM box beside it and the calendar's gutter, with no
+   ellipsis. */
+const DATE_TIME_COL_W=190;
 function colWidthMap(){ return _memoCols('widths',_colWidthMap); }
 function _colWidthMap(){
   const saved=(st.board&&st.board.col_widths)||{};
   const m={};
   BUILTIN_COLS.forEach(c=>m[c.key]=saved[c.key]||c.w);
-  customColumns().forEach(c=>m[c.id]=saved[c.id]||150);
+  // a "כולל שעה" date holds the day AND a time box; at the 150px a bare day
+  // was sized for, the day lost its year to an ellipsis (seen 10.12)
+  customColumns().forEach(c=>m[c.id]=saved[c.id]||((c.type==='date'&&c.with_time)?DATE_TIME_COL_W:150));
   if(isBoardAdmin())m['__add']=saved['__add']||44;
   return m;
 }
@@ -21834,6 +21873,31 @@ const fdateVal = d=>{
   const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(d==null?'':d));
   return m?`${m[3]}/${m[2]}/${m[1]}`:'';
 };
+/* A date column set to "כולל שעה" stores YYYY-MM-DDTHH:MM — the wall clock of
+   the board's zone, with no offset, because the automations fire at the hour
+   written on the board and not at an instant somebody's browser worked out.
+   So the time is read off the string exactly as the day is, never through a
+   Date: parsing it would move it by the viewer's own offset.
+   A day with no time keeps reading as the day alone. */
+function fdateTimeVal(v){
+  const s=String(v==null?'':v), day=fdateVal(s);
+  if(!day) return '';
+  const t=/^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})/.exec(s);
+  return t?`${day} ${t[1]}:${t[2]}`:day;
+}
+/* Does this date column carry a time of day? Off unless the admin turned it on
+   in the column's settings, so every date column that existed before keeps
+   being a day and nothing more. */
+function colWithTime(c){ return !!(c && c.type==='date' && c.with_time); }
+/* The one value a date-with-time cell stores: the day and the time joined, or
+   the day alone when no time has been given. No day means no value at all — a
+   time by itself is not a moment anything can fire at. */
+function dateTimeJoin(day,time){
+  const d=String(day||'').slice(0,10);
+  if(!d) return '';
+  const t=/^(\d{2}):(\d{2})/.exec(String(time||''));
+  return t?`${d}T${t[1]}:${t[2]}`:d;
+}
 /* A date somebody typed. DD/MM/YYYY is what the cell draws, so that is what it
    reads back — along with the near misses that can only mean the same thing:
    1.2.26, 1-2-2026, 01022026, a day and month with the year left off (this
@@ -21865,6 +21929,28 @@ function parseTypedDate(s){
 function dateCellHTML(value,onchange,opts){
   const o=opts||{};
   const iso=value?String(value).slice(0,10):'';
+  /* A column set to "כולל שעה" gets a time box beside the day. The hidden input
+     then carries the whole value — day and time joined — so the cell's own
+     onchange still receives ONE string, whichever of the two was edited, and
+     every caller that reads this.value keeps working unchanged. The time box
+     is a native time control and not a typed one like the day: its HH:MM is
+     the same in every locale that matters here, and it is only drawn on the
+     columns that asked for it, not on every date of every row. */
+  if(o.withTime){
+    const tm=/^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})/.exec(String(value||''));
+    const hhmm=(iso&&tm)?`${tm[1]}:${tm[2]}`:'';
+    return `<span class="cc-datewrap cc-datewrap-t${o.cls?' '+o.cls:''}">`
+      +`<input class="cc-inp cc-date-txt" value="${fdateVal(iso)}" placeholder="DD/MM/YYYY"`
+      +` inputmode="numeric" autocomplete="off" title="הקלד תאריך או בחר מלוח השנה"`
+      +` onkeydown="dateCellKey(event)" onchange="dateTyped(this)">`
+      +`<button type="button" class="cc-date-cal" tabindex="-1" title="בחר מלוח השנה"`
+      +` onclick="dateCellPick(event)"><i class="fa-regular fa-calendar"></i></button>`
+      +`<input type="time" class="cc-inp cc-date-time" dir="ltr" step="60" value="${hhmm}"`
+      +` aria-label="שעה" title="שעה (24 שעות)"`
+      +` onkeydown="dateTimeKey(event)" onchange="dateTimeChanged(this)" onblur="dateTimeCommit(this)">`
+      +`<input type="hidden"${o.id?` id="${esc(o.id)}"`:''} class="cc-date" value="${esc(dateTimeJoin(iso,hhmm))}" onchange="${onchange}">`
+      +`</span>`;
+  }
   return `<span class="cc-datewrap${o.cls?' '+o.cls:''}">`
     +`<input class="cc-inp cc-date-txt" value="${fdateVal(iso)}" placeholder="DD/MM/YYYY"`
     +` inputmode="numeric" autocomplete="off" title="הקלד תאריך או בחר מלוח השנה"`
@@ -21884,6 +21970,18 @@ function dateTyped(inp){
   const iso=raw?parseTypedDate(raw):'';
   if(raw&&!iso){ inp.value=fdateVal(cur); toast('תאריך לא תקין — הקלד בתבנית DD/MM/YYYY'); return; }
   inp.value=fdateVal(iso);                 // 1/2/26 is shown back as 01/02/2026
+  /* With a time box beside it, the day is joined to whatever time the box
+     holds, and the two go out as one value. A day cleared clears the time
+     with it: a time with no day is not something the cell can store. */
+  const tm=wrap.querySelector('input.cc-date-time');
+  if(tm){
+    if(!iso) tm.value='';
+    const next=dateTimeJoin(iso,tm.value);
+    if(next===String(nat.value||'')) return;
+    nat.value=next;
+    nat.dispatchEvent(new Event('change'));
+    return;
+  }
   if(iso===cur) return;
   nat.value=iso;
   // the handler may re-render the cell from under us, so this goes last
@@ -21898,6 +21996,46 @@ function dateCellKey(e){
     const nat=wrap&&wrap.querySelector('input.cc-date');
     e.currentTarget.value=nat?fdateVal(nat.value):'';
     e.currentTarget.blur();
+  }
+}
+/* The time box of a "כולל שעה" cell.
+   A native time control fires change on every segment that completes — type
+   0 9 3 0 and it has said 09:03 and then 09:30 — so saving on each change
+   would write two values and two lines in the log for one edit. While the box
+   has focus the change is only noted, and it is saved when the box is left
+   (or Enter, which leaves it). A change that arrives while the box is NOT
+   focused — set from code, or by a picker that has already let go — is saved
+   at once, since no blur is coming to do it. */
+function dateTimeChanged(inp){
+  inp._pending=true;
+  if(document.activeElement!==inp) dateTimeCommit(inp);
+}
+function dateTimeCommit(inp){
+  if(!inp._pending) return;
+  inp._pending=false;
+  const wrap=inp.closest('.cc-datewrap'); if(!wrap) return;
+  const nat=wrap.querySelector('input.cc-date'); if(!nat) return;
+  const day=String(nat.value||'').slice(0,10);
+  /* No day yet: the time stays in its box, and is saved with the day when one
+     is picked or typed — dateTyped joins the two. */
+  if(!day){ if(inp.value) toast('יש לבחור תאריך — השעה תישמר יחד איתו'); return; }
+  const next=dateTimeJoin(day,inp.value);
+  if(next===String(nat.value||'')) return;
+  nat.value=next;
+  nat.dispatchEvent(new Event('change'));
+}
+/* Enter saves, Escape puts back the time the cell holds — the same two keys
+   the day box answers to. */
+function dateTimeKey(e){
+  const inp=e.currentTarget;
+  if(e.key==='Enter'){ e.preventDefault(); inp.blur(); }
+  else if(e.key==='Escape'){
+    const wrap=inp.closest('.cc-datewrap');
+    const nat=wrap&&wrap.querySelector('input.cc-date');
+    const t=/T(\d{2}):(\d{2})/.exec(String((nat&&nat.value)||''));
+    inp.value=t?`${t[1]}:${t[2]}`:'';
+    inp._pending=false;
+    inp.blur();
   }
 }
 /* The calendar button, and the picker it opens — built here, on the press, and
@@ -21919,12 +22057,30 @@ function dateCellPick(e){
   let nat=wrap.querySelector('input.cc-date-native');
   if(!nat){
     nat=document.createElement('input');
-    nat.type='date'; nat.className='cc-date-native'; nat.value=val.value||'';
+    /* A "כולל שעה" cell opens the browser's date-AND-time picker, so the hour
+       is chosen in the same window as the day — asked for on 10.12, because
+       picking a day in the calendar and then hunting for the separate time box
+       beside it read as two edits for one moment. A plain date cell keeps the
+       day-only widget, which would refuse a value carrying a time anyway. */
+    const tm=wrap.querySelector('input.cc-date-time');
+    const cur=String(val.value||'');
+    if(tm){
+      nat.type='datetime-local';
+      // a day with no time yet opens on the hour the rules would read it at
+      const day=cur.slice(0,10), hm=(tm.value||cur.slice(11,16)||'09:00');
+      nat.value=day?`${day}T${hm}`:'';
+    }else{
+      nat.type='date'; nat.value=cur.slice(0,10);
+    }
+    nat.className='cc-date-native';
     nat.onchange=()=>{
-      const iso=nat.value||'';
+      const picked=nat.value||'';
+      let iso=picked.slice(0,10);
       const txt=wrap.querySelector('.cc-date-txt'); if(txt) txt.value=fdateVal(iso);
       nat.remove();                       // its weight does not belong in the row
-      if(iso!==String(val.value||'')){ val.value=iso; val.dispatchEvent(new Event('change')); }
+      // the time comes from the picker itself, and the box beside it follows
+      if(tm){ tm.value=iso?picked.slice(11,16):''; iso=dateTimeJoin(iso,tm.value); }
+      if(iso!==cur){ val.value=iso; val.dispatchEvent(new Event('change')); }
     };
     // dismissed without choosing: take it out again rather than leave a widget
     // per cell behind, one dismissed picker at a time
@@ -22015,7 +22171,11 @@ function customCellHTML(c,t){
   if(c.type==='phone')  return `<td class="cell cell-custom"><div class="cc-mailwrap">${v?`<a class="cc-mail" href="tel:${esc(String(v).replace(/[^0-9+]/g,''))}" title="התקשר" onclick="event.stopPropagation()"><i class="fa-solid fa-phone"></i></a>`:''}<input class="cc-inp" type="tel" dir="ltr" value="${esc(v==null?'':v)}" placeholder="—" onchange="setCell(${id},'${c.id}',this.value)"></div></td>`;
   if(c.type==='email')  return `<td class="cell cell-custom"><div class="cc-mailwrap">${v?`<a class="cc-mail" href="mailto:${esc(v)}" title="שלח דוא&quot;ל" onclick="event.stopPropagation()"><i class="fa-solid fa-envelope"></i></a>`:''}<input class="cc-inp" type="email" value="${esc(v==null?'':v)}" placeholder="—" onchange="setEmailCell(${id},'${c.id}',this)"></div></td>`;
   if(c.type==='number') return `<td class="cell cell-custom"><input class="cc-inp cc-num" ${cc} inputmode="decimal" data-raw="${v==null?'':esc(v)}" value="${esc(fnum(v,c))}" placeholder="—" onfocus="numFocus(this)" onblur="numBlur(this)" onchange="setNumCell(${id},'${c.id}',this)"></td>`;
-  if(c.type==='date')   return `<td class="cell cell-custom">${dateCellHTML(v,`setCell(${id},'${c.id}',this.value||null)`)}</td>`;
+  /* with_time is read straight off the column rather than through
+     colWithTime: the type was checked on this very line, and the harnesses
+     lift customCellHTML out on its own with only the date helpers beside it,
+     so a call to one more global would fail there and nowhere else */
+  if(c.type==='date')   return `<td class="cell cell-custom">${dateCellHTML(v,`setCell(${id},'${c.id}',this.value||null)`,{withTime:!!c.with_time})}</td>`;
   if(c.type==='rating') return `<td class="cell cell-custom">${ratingStars(id,c.id,+v||0)}</td>`;
   if(c.type==='status') return `<td class="cell cell-custom"><span class="status-clik" onclick="statusCellMenu(event,${id},'${c.id}')">${statusCellPill(v,c)}</span></td>`;
   if(c.type==='timeline')return `<td class="cell cell-custom" ${cc}><div class="tl-cell" onclick="openTimeline(event,${id},'${c.id}')" style="cursor:pointer">${timelineBar(v)}</div></td>`;
@@ -22156,7 +22316,9 @@ function exportCell(c,t){
     case 'text':
     case 'email':    return v==null?'':String(v);
     case 'number':   return (v==null||v==='')?'':(isNaN(Number(v))?String(v):Number(v));
-    case 'date':     return v?{v,t:'date'}:'';
+    // a cell that carries a time (a "כולל שעה" column) goes out as a datetime,
+    // or the workbook would print the day and silently drop the hour
+    case 'date':     return v?{v,t:String(v).includes('T')?'datetime':'date'}:'';
     case 'rating':   return v?Number(v):'';
     case 'status':{
       const m=statusCellView(v,col);
@@ -26453,8 +26615,16 @@ function colMenu(e,colId){
       <div class="pop-subm"><button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();itemIdSettings('${colId}')"><i class="fa-solid fa-hashtag"></i> התאמות עמודת מזהה פריט</button></div>
     </div>
     <button class="cell-pop-opt2" onclick="duplicateColumn(event,'${colId}')"><i class="fa-regular fa-clone"></i> שכפל עמודה</button>`:'';
+  /* "תאריך": הגדרות ← הגדרות עמודת תאריך — whether the column carries a time
+     of day. Admin only, as the item-id settings are: it changes what every
+     cell of the column holds and when the column's automations fire. */
+  const dateSettings=(isAdmin&&c&&c.type==='date')?`<div class="pop-sub">
+      <button class="cell-pop-opt2" onclick="togglePopSub(event)"><i class="fa-solid fa-sliders"></i> הגדרות<i class="fa-solid fa-chevron-left pop-sub-caret"></i></button>
+      <div class="pop-subm"><button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();dateColSettings('${colId}')"><i class="fa-regular fa-clock"></i> הגדרות עמודת תאריך</button></div>
+    </div>`:'';
   const html=`<button class="cell-pop-opt2" onclick="closeCellPops();startColRename('custom','${colId}')"><i class="fa-solid fa-pen"></i> שנה שם</button>`
     +idSettings
+    +dateSettings
     +addColLeftHTML(colId,e.currentTarget)
     +colTypeOptsHTML(c,colId,isAdmin)
     /* Column permissions are offered wherever the column's menu is, the
@@ -27507,6 +27677,59 @@ async function saveItemIdSettings(colId){
   const cols=customColumns().map(x=>x.id===colId?{...x,copy_mode}:x);
   closeModals();
   await saveColumns(cols); toast('ההגדרה נשמרה');
+}
+/* "הגדרות עמודת תאריך" — one setting: whether the column carries a time of
+   day beside the day. It is a setting of the column and not of each cell
+   because it decides when the column's automations fire — "כשמגיע התאריך"
+   on a column with a time fires at the hour in the cell, in the board's time
+   zone; on one without, at the board's default hour. Turning it off keeps
+   whatever times the cells already hold (the day is still read off the first
+   ten characters everywhere), it only stops offering the time box. */
+function dateColSettings(colId){
+  const c=customColumns().find(x=>x.id===colId); if(!c||c.type!=='date')return;
+  if(!isBoardAdmin()){toast('רק מנהל הלוח');return;}
+  const d=(typeof Automations!=='undefined'&&Automations.data)||{};
+  const hr=String(d.due_default_hour==null?9:d.due_default_hour).padStart(2,'0')+':00';
+  showModal(`<h2><i class="fa-regular fa-clock" style="color:var(--primary)"></i> הגדרות עמודת תאריך</h2>
+    <div class="mbody">
+      <label class="subc-opt" style="align-items:flex-start">
+        <input type="checkbox" id="dcs-with-time" ${colWithTime(c)?'checked':''} aria-describedby="dcs-with-time-d">
+        <span style="display:flex;flex-direction:column;gap:2px"><b style="font-weight:600">כולל שעה</b>
+          <small id="dcs-with-time-d" style="color:var(--text-light);font-size:11.5px">לצד התאריך יופיע שדה שעה (24 שעות).</small></span>
+      </label>
+      <div style="font-size:12.5px;color:var(--text-muted);margin-top:12px"><i class="fa-solid fa-circle-info"></i>
+        אוטומציות על עמודה זו יופעלו בשעה שרשומה בתא, לפי אזור הזמן של הלוח.
+        תא שאין בו שעה יופעל בשעת ברירת המחדל (${esc(hr)}).</div>
+    </div>
+    <div class="mfoot">
+      <button class="btn btn-primary" onclick="saveDateColSettings('${colId}')"><i class="fa-solid fa-check"></i> שמור</button>
+      <button class="btn btn-ghost" onclick="closeModals()">ביטול</button>
+    </div>`);
+}
+async function saveDateColSettings(colId){
+  const el=document.getElementById('dcs-with-time');
+  const with_time=!!(el&&el.checked);
+  const cols=customColumns().map(x=>x.id===colId?{...x,with_time}:x);
+  closeModals();
+  if(!await saveColumns(cols)) return;
+  /* saveColumns redraws the board, and the cells read with_time off the
+     column, so the time box is already there or gone. A server older than
+     this page drops a key it does not know with a 200, which would read as
+     saved and change nothing — so what came back is checked, not assumed. */
+  const back=customColumns().find(x=>x.id===colId);
+  if(colWithTime(back)!==with_time){ toast('השרת לא שמר את ההגדרה — ייתכן שהוא לא עודכן'); return; }
+  /* A column somebody had already dragged narrower keeps that saved width over
+     the new default, and at it the day is cut to dots the moment the time box
+     appears — so switching the time on widens it once, to what the pair needs.
+     Only ever wider: a width chosen above that is left alone. */
+  const saved=((st.board&&st.board.col_widths)||{})[colId];
+  if(with_time&&saved&&saved<DATE_TIME_COL_W){
+    st.board.col_widths=Object.assign({},st.board.col_widths,{[colId]:DATE_TIME_COL_W});
+    try{ await api('/api/boards/'+st.board.id,{method:'PATCH',headers:{'Content-Type':'application/json'},
+                   body:withMe({col_widths:st.board.col_widths})}); }catch(e){}
+    renderView();
+  }
+  toast('ההגדרה נשמרה');
 }
 /* "הגדרות עמודת מספר" — a unit beside the figure, and whether the thousands are
    grouped. Both are presentation: the cell goes on storing a number, so this
