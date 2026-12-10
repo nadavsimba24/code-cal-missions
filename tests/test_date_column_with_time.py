@@ -33,7 +33,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 
 import main as cityos_main
-from models import (Automation, AutomationRun, Board, BoardMember, Group, Priority, Task,
+from models import (Automation, AutomationRun, Board, Priority, Task,
                     TaskStatus)
 
 UTC = timezone.utc
@@ -127,13 +127,16 @@ def _wall(tz, delta):
 
 
 def _drop(bid):
+    """Put the board in the recycle bin, the way deleting it does.
+
+    Not a hard delete: SQLite hands a deleted row's id to the next board made,
+    and that board then inherits every row still keyed to the old id — the
+    audit trail of its automations among them, which is how a hard delete here
+    once failed test_automation_audit.py. A board in the bin keeps its id, and
+    the ticker and every board listing pass it by."""
     with Session(cityos_main.engine) as db:
-        db.query(AutomationRun).filter(AutomationRun.board_id == bid).delete()
-        db.query(Automation).filter(Automation.board_id == bid).delete()
-        db.query(Task).filter(Task.board_id == bid).delete()
-        db.query(Group).filter(Group.board_id == bid).delete()
-        db.query(BoardMember).filter(BoardMember.board_id == bid).delete()
-        db.query(Board).filter(Board.id == bid).delete()
+        db.query(Board).filter(Board.id == bid).update(
+            {Board.deleted_at: datetime.now(UTC).replace(tzinfo=None)})
         db.commit()
 
 

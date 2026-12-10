@@ -751,6 +751,11 @@ body.dash-on-board #tb-clear,body.dash-on-board #toolbar .tb-sep{display:none}
 .au-blank:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .au-dot{width:11px;height:11px;border-radius:50%;flex-shrink:0;display:inline-block}
 .au-hint{font-size:11.5px;color:var(--text-light);margin-top:9px}
+/* the once-only line under a fixed moment: wraps inside the popup rather than
+   widening it past a phone's screen */
+.au-at-hint{max-width:260px;white-space:normal;line-height:1.45}
+/* a rule on a fixed moment that has already run — finished, not failing */
+.au-done{font-size:11px;color:var(--green);background:color-mix(in srgb, var(--green) 12%, transparent);border-radius:10px;padding:1px 8px;white-space:nowrap}
 .av.av-xs{width:20px;height:20px;font-size:9px;border-width:1px;margin:0}
 .au-recipe{display:block;width:100%;text-align:start;background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:11px 13px;margin-bottom:8px;cursor:pointer;font-size:13.5px;line-height:1.6;color:var(--text);font-family:inherit;transition:.12s}
 .au-recipe:hover{border-color:var(--primary);background:color-mix(in srgb, var(--primary) 6%, var(--bg))}
@@ -12230,6 +12235,7 @@ const Automations = {
     const bid=st.board.id, q=meId()?('?user_id='+meId()):'';
     try{ this.data=await api('/api/boards/'+bid+'/automations'+q); }
     catch(e){ this.data={automations:[],can_manage:false}; }
+    (this.data.automations||[]).forEach(a=>{ if(a&&a.sentence) a.sentence=this._momentsInText(a.sentence); });
     if(!this.recipes.length){
       try{
         const d=await api('/api/automations/recipes'+q);
@@ -13420,6 +13426,7 @@ const Automations = {
     try{
       const d=await api('/api/boards/'+st.board.id+'/automations/runs'+(qs.length?'?'+qs.join('&'):''));
       this.runs=d.runs||[]; this.runCounts=d.counts||{};
+      this.runs.forEach(r=>{ if(r&&r.sentence) r.sentence=this._momentsInText(r.sentence); });
       this.runStatuses=d.statuses||[];
       if(d.can_manage) await this.loadIncidents();
       if(d.can_export!==undefined) this.data.can_export=d.can_export;
@@ -13719,6 +13726,11 @@ const Automations = {
       ? `<div class="au-lack"><i class="fa-solid fa-circle-info"></i> חסרים שדות חובה: ${esc((a.missing_fields||[]).join(', '))} — לא ניתן להפעיל עד שיושלמו</div>`:'';
     // rule 4 of the ownership rules — an indicator, never a status change
     const gap=a.needs_owner?`<span class="oa-flag" title="${esc(a.owner_problem||'')}"><i class="fa-solid fa-user-slash"></i> דורשת שיוך בעלים</span>`:'';
+    /* A rule on a fixed moment runs once. After that it is not broken and not
+       waiting: it is done, and saying so saves somebody wondering why a live
+       rule has gone quiet. */
+    const done=!!a.at_done
+      ?`<span class="au-done" title="המועד הגיע והאוטומציה כבר פעלה"><i class="fa-solid fa-check"></i> בוצע</span>`:'';
     const owner=a.owner_name?`בעלים: <b>${esc(a.owner_name)}</b>${a.owner_is_creator?' (גם היוצר)':''}`:'';
     const by=a.created_by_name?` · נוצר ע"י ${esc(a.created_by_name)}`:'';
     const upd=a.updated_by_name?` · שונה לאחרונה ע"י ${esc(a.updated_by_name)}`:'';
@@ -13726,7 +13738,7 @@ const Automations = {
       ${can?`<input type="checkbox" class="au-pick-box" ${this.picked.has(a.id)?'checked':''}
              onclick="Automations.pickToggle(${a.id})" title="בחר לפעולה מרובה">`:''}
       <div class="am-main">
-        <div class="am-head">${this.headBitsHTML(a)}${named?`<span class="am-name"><bdi>${esc(a.display_name)}</bdi></span>`:''}${gap}</div>
+        <div class="am-head">${this.headBitsHTML(a)}${named?`<span class="am-name"><bdi>${esc(a.display_name)}</bdi></span>`:''}${gap}${done}</div>
         <div class="au-sent" style="margin-top:5px" dir="auto"
              aria-label="${esc(plain)}">${sent}</div>
         ${a.description?`<div class="am-desc"><i class="fa-solid fa-quote-right" style="font-size:9px"></i> ${esc(a.description)}</div>`:''}
@@ -14136,6 +14148,8 @@ const Automations = {
     }
     if(f.type==='text') return mk(this.tokensToNames(v));
     if(f.type==='days') return mk(v);
+    // a fixed moment reads the way a date-with-time cell does: 15/12/2026 14:00
+    if(f.type==='datetime') return mk(fdateTimeVal(v)||v);
     if(f.type==='wait')   return mk(this.waitHe(+v||0));
     if(f.type==='map')    return mk(this.mapLabel(v));
     // the chip says THAT there is a wording, never the wording itself — it
@@ -14336,6 +14350,7 @@ const Automations = {
       : `<div class="au-group-h">אוטומציה חדשה</div>`;
     return head+`
       <div class="au-build">${sent}</div>
+      ${r.fields.some(f=>f.type==='datetime')?`<div class="au-hint"><i class="fa-regular fa-clock"></i> ${esc(this.AT_HINT)}</div>`:''}
       ${ready?'':'<div class="au-hint"><i class="fa-solid fa-circle-info"></i> לחץ על כל שדה מודגש כדי להשלים אותו</div>'}
       ${this.condsHTML()}
       ${this.moreActsHTML()}
@@ -15131,6 +15146,8 @@ const Automations = {
            of something; the line underneath reads "כל 7 ימים", which is the
            sentence the rule will actually run under.
          · almost every answer is one of four. Typing is for the fifth. */
+    /* ---- מועד קבוע ---- "כאשר מגיע 15/12/2026 14:00" ---- */
+    if(f.type==='datetime'){ this.pickDateTime(anchor,key,f); return; }
     if(f.type==='days'){
       const cur=this.building.values[key];
       const lo=(typeof f.min==='number')?f.min:0;
@@ -16338,6 +16355,58 @@ const Automations = {
     n=Math.min(365,n);
     this.building.values[key]={v:n,label:String(n),color:''};
     closeCellPops(); this.render();
+  },
+  /* The blank of "כאשר מגיע {at}" — one moment, picked as a day and a time
+     together in a datetime-local box, the same control a "כולל שעה" cell's
+     calendar opens. The value is the box's own YYYY-MM-DDTHH:MM, which is
+     exactly what the server stores: a wall clock read in the board's zone,
+     never converted through the browser's.
+     `min` is now on this machine's clock, so the picker does not offer a
+     moment that has gone — the server checks again on the board's clock and
+     has the last word ("המועד שנבחר כבר עבר"), which save() shows as it is. */
+  _localNowMin(){
+    const d=new Date(), p=n=>String(n).padStart(2,'0');
+    return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  },
+  AT_HINT:'בשעה הזו האוטומציה תפעל פעם אחת על כל פריט בלוח (או רק על אלה שעונים לתנאים), לפי אזור הזמן של הלוח.',
+  pickDateTime(anchor,key,f){
+    const cur=this.building.values[key];
+    const v=(cur&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(String(cur.v||'')))?String(cur.v).slice(0,16):'';
+    openCellPop(anchor,`<div class="row-menu au-days" onclick="event.stopPropagation()">
+      <div class="rm-note" id="au-at-h">${esc((f&&f.label)||'תאריך ושעה')}</div>
+      <div class="au-days-row">
+        <input id="au-at" class="au-in" type="datetime-local" step="60" dir="ltr"
+               min="${esc(this._localNowMin())}" value="${esc(v)}"
+               aria-label="תאריך ושעה" aria-describedby="au-at-d"
+               onkeydown="if(event.key==='Enter'){event.preventDefault();Automations.setDateTime('${key}');}">
+        <button class="rm-item au-days-ok" onclick="Automations.setDateTime('${key}')"><i class="fa-solid fa-check"></i> אישור</button>
+      </div>
+      <div class="rm-note au-at-hint" id="au-at-d">${esc(this.AT_HINT)}</div>
+    </div>`,'row-menu-pop');
+    setTimeout(()=>{const i=document.getElementById('au-at'); if(i) i.focus();},30);
+  },
+  setDateTime(key){
+    const el=document.getElementById('au-at');
+    const v=String((el&&el.value)||'').slice(0,16);
+    if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)){ toast('יש לבחור תאריך ושעה'); if(el)el.focus(); return; }
+    /* Only a moment plainly gone is refused here. The clock that decides is the
+       BOARD's zone, which the server reads; this browser's may be hours ahead
+       of it, and refusing by it would turn away a moment the board still has
+       to come. A day's slack covers every zone gap — the server answers the
+       rest ("המועד שנבחר כבר עבר"). Same-format strings compare as moments. */
+    const ago=new Date(Date.now()-864e5), p=n=>String(n).padStart(2,'0');
+    const floor=`${ago.getFullYear()}-${p(ago.getMonth()+1)}-${p(ago.getDate())}T${p(ago.getHours())}:${p(ago.getMinutes())}`;
+    if(v<floor){ toast('המועד שנבחר כבר עבר'); if(el)el.focus(); return; }
+    this.building.values[key]={v,label:fdateTimeVal(v),color:''};
+    closeCellPops(); this.render();
+  },
+  /* The server writes a rule's sentence, and a fixed moment inside it may
+     come back as the stored YYYY-MM-DDTHH:MM. Read on the board, every other
+     moment is DD/MM/YYYY HH:MM, so the sentence is brought into line once,
+     where it is loaded, rather than at each of the places it is drawn. A
+     sentence that already says it the board's way is left as it is. */
+  _momentsInText(s){
+    return String(s==null?'':s).replace(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::\d{2})?\b/g,(_,m)=>fdateTimeVal(m));
   },
   setField(key,idx){
     const it=(this._popItems||[])[idx]; if(!it)return;

@@ -22,7 +22,7 @@ import filter_ast          # pure, like this module: no app imports, no database
 # board → one of the boards that connect column points at.
 # mirror → a עמודת מראה on this board, which a rule READS (never writes).
 FIELD_TYPES = ("status", "priority", "person", "recipient", "group", "text",
-               "connect", "item", "board", "mirror")
+               "connect", "item", "board", "mirror", "datetime")
 
 # ── conditions ("רק אם") ────────────────────────────────────────────
 # A recipe pairs one trigger with one action, and for a long time that pair was
@@ -1279,6 +1279,13 @@ TRIGGERS = {
     # "עדכן שדה בפריט האב" every action the catalog already has rather than a
     # new one that writes somewhere else.
     "subitem_done":         "כאשר תת־פריט הושלם",
+    # ── a moment written in the rule itself ──
+    # "כאשר מגיע 15/12/2026 14:00, העבר לקבוצה «ארכיון»". Every date rule above
+    # waits for a date written on the ITEM; this one waits for a date written on
+    # the RULE, and when it comes the rule acts once on every item the board
+    # had at that moment and the conditions pass. It is a scheduled board
+    # operation, said as a rule so it has an owner, a history and a pause.
+    "at_datetime":          "כאשר מגיע {at}",
 }
 
 ACTIONS = {
@@ -1441,6 +1448,54 @@ MIN_EVERY_DAYS = 1
 # that greys the day after somebody wrote in it says nothing about the item.
 MIN_IDLE_DAYS = 1
 CHAT_STALE_DAYS_DEFAULT = 7
+
+# The one shape a "תאריך ושעה" blank is stored in: a wall clock to the minute,
+# "2026-12-15T14:00", read in the BOARD's zone when the rule runs — the same
+# shape and the same reading a date column with a time of day keeps. No zone in
+# it on purpose: "14:00" is what the author chose on the board's clock, and it
+# has to stay 14:00 across a change of clocks between saving and firing.
+DATETIME_INVALID = "התאריך והשעה אינם תקינים"
+_DATETIME_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?$")
+_DATETIME_DMY_RE = re.compile(
+    r"^(\d{1,2})[/.](\d{1,2})[/.](\d{4})\s+(\d{1,2}):(\d{2})$")
+
+
+def datetime_value(raw):
+    """"YYYY-MM-DDTHH:MM" for a date and time that exist, else None.
+
+    Both spellings the product writes are read — the ISO the picker sends and
+    the DD/MM/YYYY HH:MM a person reads off the board — and the day is checked
+    to exist: 30/02 at ten is not a moment, and a rule waiting for it would
+    wait for ever while looking scheduled."""
+    s = str(raw or "").strip()
+    m = _DATETIME_RE.match(s)
+    if m:
+        y, mo, d, h, mi = (int(x) for x in m.groups())
+    else:
+        m = _DATETIME_DMY_RE.match(s)
+        if not m:
+            return None
+        d, mo, y, h, mi = (int(x) for x in m.groups())
+    # The year as well as the day: year 0 is no year to datetime(), and 9999
+    # leaves no room for the zone arithmetic that turns the wall clock into an
+    # instant — either one was a 500 where it should have been this refusal.
+    if h > 23 or mi > 59 or not 1 <= y <= 9998:
+        return None
+    try:
+        if not 1 <= d <= _calendar.monthrange(y, mo)[1]:
+            return None
+    except ValueError:                    # a thirteenth month
+        return None
+    return f"{y:04d}-{mo:02d}-{d:02d}T{h:02d}:{mi:02d}"
+
+
+def datetime_label(v):
+    """The stored moment as this product writes one: 15/12/2026 14:00."""
+    iso = datetime_value(v)
+    if not iso:
+        return str(v or "")
+    return f"{iso[8:10]}/{iso[5:7]}/{iso[0:4]} {iso[11:16]}"
 
 COPY_FIELDS = {
     "status":      "סטטוס",
@@ -2168,6 +2223,18 @@ RECIPES = [
     {"id": "due_move_group", "trigger": "due_date_arrives", "action": "move_to_group",
      "fields": [_f("a_group", "group", "קבוצה")]},
 
+    # ── במועד שנקבע ──
+    # A moment chosen in the rule, not read off a cell — see TRIGGERS. Two
+    # actions, the two a scheduled board operation is made of: file the items
+    # away, or move their status. Deliberately NOT a notification: the rule
+    # acts on every item the board has at once, and "tell the people on it"
+    # over a board of thousands is thousands of messages in one minute — to
+    # the same few people, about the same moment.
+    {"id": "at_datetime_move_group", "trigger": "at_datetime", "action": "move_to_group",
+     "fields": [_f("t_at", "datetime", "תאריך ושעה"), _f("a_group", "group", "קבוצה")]},
+    {"id": "at_datetime_set_status", "trigger": "at_datetime", "action": "set_status",
+     "fields": [_f("t_at", "datetime", "תאריך ושעה"), _f("a_status", "status", "סטטוס")]},
+
     # ── links between boards ──
     # linking on creation, and creating-then-linking, which is the same recipe
     # with the far item made rather than chosen
@@ -2564,6 +2631,8 @@ _TRIGGER_TAGS = {
     # "ימים ללא עדכון" is a clock, like the two above it — a number of days
     # is what a person searching for it has in mind
     "chat_idle_days":           ("date",),
+    # a moment chosen in the rule is a date to anybody searching for it
+    "at_datetime":              ("date",),
 }
 _ACTION_TAGS = {
     "notify_person":    ("notify",),
@@ -2805,7 +2874,7 @@ def _sentence_halves(r, config=None, on_trigger=None, on_action=None):
         # column's key is derived (t_status_col, t_person_col) rather than
         # being a blank of the recipe's own
         trig = COL_TEXT[r["trigger"]].replace("{col}", "{" + col_key_of(r, "t") + "}")
-    for k in ("status", "priority", "group", "column", "days"):
+    for k in ("status", "priority", "group", "column", "days", "at"):
         trig = trig.replace("{" + k + "}", "{t_" + k + "}")
     act = ACTIONS[r["action"]]
     want = col_of(r, config, "a") if on_action is None else on_action
@@ -3077,6 +3146,16 @@ def validate_partial(recipe_id, config):
                 continue
             clean[f["key"]] = v
             continue
+        elif f["type"] == "datetime":
+            # Not "simply not kept" like a half-typed number: a picker sends a
+            # whole moment or nothing, so a value that is not one is somebody
+            # asking for 30/02, and they are told now rather than finding a
+            # draft that silently lost its date.
+            v = datetime_value(v)
+            if not v:
+                return None, DATETIME_INVALID
+            clean[f["key"]] = v
+            continue
         elif f["type"] == "recipient":
             v, rerr = recipient_value(v)
             if rerr:
@@ -3244,6 +3323,12 @@ def validate(recipe_id, config):
                 v = max(int(f.get("min") or 0), min(int(v), MAX_TRIGGER_DAYS))
             except (TypeError, ValueError):
                 return None, f"חסר ערך בשדה '{f['label']}'"
+        elif f["type"] == "datetime":
+            if v in (None, ""):
+                return None, f"חסר ערך בשדה '{f['label']}'"
+            v = datetime_value(v)
+            if not v:
+                return None, DATETIME_INVALID
         elif f["type"] in ("person", "group", "item", "board", "target_group"):
             try:
                 v = int(v)

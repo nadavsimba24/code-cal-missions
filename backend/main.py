@@ -11782,6 +11782,14 @@ def get_board(board_id: int, user_id: int = Depends(current_user_id)):
         try:
             if _swept:
                 _sweep_due_date_automations(db, board_id, user_id)
+                # and the rules waiting for a moment of their own — but only
+                # where nothing else will: with the ticker running, the pass
+                # is the ticker's, and a reader who happened to open the board
+                # does not get to stand in a request while it runs over every
+                # item. Nobody reading "set it off" either way, so the actor is
+                # None: the pass is the schedule's (source "schedule").
+                if _due_tick_seconds() == 0:
+                    _sweep_at_datetime_automations(db, board_id, None)
             _lap("sweep_due")
             # and the same for the rules on a clock, which come round again
             # rather than firing once (see _sweep_recurring_automations)
@@ -22458,6 +22466,12 @@ def _refuse_incomplete_activation(db, board, a):
     missing = recipes.missing_fields(a.recipe_id, a.config or {})
     if missing:
         raise HTTPException(400, "לא ניתן להפעיל — חסרים שדות חובה: " + ", ".join(missing))
+    # a rule on a moment of its own has to be switched on BEFORE that moment:
+    # switched on after it, rule 2 says the moment is behind it and it would
+    # sit "active" for ever having nothing to do — and one that already ran
+    # its pass must not be switched back on to run it a second time
+    _check_at_moment(db, board, a.recipe_id, a.config or {}, need_future=True,
+                     spent=(a.state or {}).get("at_done"))
     blockers = _automation_blockers(db, board, a)
     if blockers:
         raise HTTPException(400, "לא ניתן להפעיל — " + " · ".join(b["text"] for b in blockers[:3]))
@@ -22705,12 +22719,15 @@ def _restore_choice(db, task, field, value):
 # skipped), and the shared id is what puts them back together afterwards.
 AUTOMATION_SOURCES = ("item", "create", "bulk", "api", "automation", "import",
                       "migration", "repair", "manual", "date", "link", "form",
-                      "backfill")
+                      "backfill", "schedule")
 AUTOMATION_SOURCE_HE = {
     "item": "עריכה", "create": "יצירת פריט", "bulk": "עריכה מרובה", "api": "API",
     "automation": "אוטומציה אחרת", "import": "ייבוא", "migration": "מיגרציה",
     "repair": "תיקון מערכתי", "manual": "הפעלה ידנית", "date": "תאריך יעד",
     "link": "קישור", "form": "טופס", "backfill": "מילוי פריטים קיימים",
+    # a moment chosen in the rule itself arriving (at_datetime) — not an item's
+    # due date, which is what "date" says
+    "schedule": "מועד שנקבע",
 }
 
 
@@ -24591,6 +24608,10 @@ def _shown_value(db, board, ftype, v, col_id="", target=None):
         return e["label"] if e else str(v)
     if ftype == "wait":
         return _duration_he(v)
+    if ftype == "datetime":
+        # the moment a rule waits for, written the way the board writes one —
+        # 15/12/2026 14:00, not the ISO it is stored in
+        return recipes.datetime_label(v)
     if ftype == "map":
         # The target side is a column of the TARGET board, so it is titled
         # from there — `target` is that board's id. Without it the history read
@@ -28986,6 +29007,190 @@ def _due_key(task_id, moment):
     return f"{int(task_id)}@{moment.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M')}"
 
 
+# ── a moment chosen in the rule ─────────────────────────────────────────────
+# "כאשר מגיע 15/12/2026 14:00, העבר לקבוצה «ארכיון»". The date rules above wait
+# for a date on each ITEM; this one waits for a date on the RULE, and when it
+# comes it is one pass over the board: every item the board had at that moment,
+# each through the rule's conditions, each acted on once — and then the rule is
+# spent.
+#
+# Why its marker is not the date rules' list of fired keys. That list is
+# bounded, and a bound on "who has this already happened to" is a re-firing
+# waiting for a board bigger than the bound. Here the whole of what has to be
+# remembered after the pass is ONE value — the moment it completed for,
+# state["at_done"] — and while the pass runs, how far it got: the last item id
+# it dealt with (state["at_items"]), committed as it goes, so a pass cut short
+# by a restart or a suspension carries on where it stopped instead of starting
+# again. Keying the done mark on
+# the moment is also what re-arms the rule: moved to a new moment it is a
+# different value, and the rule is waiting again; saved again unchanged, it is
+# the same value and stays spent.
+_AT_TRIGGERS = ("at_datetime",)
+# how many items a pass acts on between two commits of its progress
+_AT_COMMIT_EVERY = 50
+AT_PAST = "המועד שנבחר כבר עבר"
+
+
+def _at_moment(tz, at_iso):
+    """The instant a stored "YYYY-MM-DDTHH:MM" names on a board in `tz` — the
+    wall clock localised there (fold=0, the earlier of a repeated hour, as
+    _due_moment chooses) — or None for a value that is not a moment."""
+    iso = recipes.datetime_value(at_iso)
+    if not iso:
+        return None
+    return datetime(int(iso[0:4]), int(iso[5:7]), int(iso[8:10]),
+                    int(iso[11:13]), int(iso[14:16]), tzinfo=tz, fold=0)
+
+
+def _at_rule_done(a):
+    """Whether this rule already made its pass for the moment it now holds."""
+    if (recipes.recipe(a.recipe_id) or {}).get("trigger") not in _AT_TRIGGERS:
+        return False
+    at = recipes.datetime_value((a.config or {}).get("t_at"))
+    return bool(at) and (a.state or {}).get("at_done") == at
+
+
+def _check_at_moment(db, board, recipe_id, cfg, need_future=True, spent=None):
+    """400 when a rule on a moment of its own names one that cannot work.
+
+    A value that is not a real date and time is refused whenever it is given.
+    `need_future` is creation and (re)activation: a moment already behind the
+    board's clock is one the rule would never act on — rule 2 keeps a rule from
+    acting on what happened before it was switched on — so it is said now, and
+    not discovered as a rule that sat "active" and did nothing.
+
+    `spent` is the moment the rule already made its pass for (state["at_done"]).
+    That one is not asked to be in the future: it is a rule that ran, being
+    renamed or saved or switched back on, and it will not run again — refusing
+    it would leave a finished rule that cannot be touched. Every other moment,
+    a changed one included, has to be ahead of the clock.
+    """
+    if (recipes.recipe(recipe_id) or {}).get("trigger") not in _AT_TRIGGERS:
+        return
+    raw = (cfg or {}).get("t_at")
+    if raw in (None, ""):
+        return                       # a draft may not have chosen one yet
+    when = _at_moment(_board_tz(db, board), raw)
+    if when is None:
+        raise HTTPException(400, recipes.DATETIME_INVALID)
+    if need_future and recipes.datetime_value(raw) == recipes.datetime_value(spent):
+        return
+    if need_future and when <= datetime.now(timezone.utc):
+        raise HTTPException(400, AT_PAST)
+
+
+def _sweep_at_datetime_automations(db, board_id, actor_id):
+    """Make the pass of every "כאשר מגיע <מועד>" rule whose moment has come.
+
+    Run by the ticker, and by the board read only where no ticker runs
+    (_due_tick_seconds() == 0) — always under the board's sweep lock (see
+    _timed_sweep_lock), and always with `actor_id` None.
+
+    The items are the board's own (not sub-items — a sub-item is its parent's
+    business, and the catalog has triggers of its own for them), not archived,
+    not deleted, and already on the board AT the moment: an item made at 14:05
+    was not there when "14:00" happened, and a pass finishing late — the board
+    was large, the server restarted — must not reach it.
+    """
+    if _automation_freeze(db, board_id) is not None:
+        return
+    rules = [a for a in db.query(Automation).filter(
+                Automation.board_id == board_id,
+                Automation.is_active == True)                              # noqa: E712
+                .order_by(Automation.run_order, Automation.activated_at,
+                          Automation.id).all()
+             if (recipes.recipe(a.recipe_id) or {}).get("trigger") in _AT_TRIGGERS]
+    if not rules:
+        return
+    now = datetime.now(timezone.utc)
+    board = db.query(Board).filter(Board.id == board_id).first()
+    tz = _board_tz(db, board)
+    for a in rules:
+        at = recipes.datetime_value((a.config or {}).get("t_at"))
+        if not at:
+            continue
+        state = dict(a.state or {})
+        if state.get("at_done") == at:
+            continue                                   # spent for this moment
+        when = _at_moment(tz, at)
+        if when is None or now < when:
+            continue
+        since = _as_utc(a.activated_at, tz)
+        if since and when < since:
+            # Rule 2: the moment came while the rule was off, and it is not one
+            # it gets to act on. Marked spent so it is not weighed again on
+            # every read — moving it to a new moment re-arms it, as ever.
+            state["at_done"] = at
+            state.pop("at_items", None)
+            a.state = state
+            db.commit()
+            continue
+        # Where the pass got to: the highest item id it has dealt with, the
+        # items going in id order. One number however large the board, and a
+        # pass that stopped — a restart, a suspension — carries on after it.
+        prog = state.get("at_items") or {}
+        last_id = int(prog.get("last_id") or 0) if prog.get("at") == at else 0
+        cut = when.astimezone(timezone.utc).replace(tzinfo=None)
+        items = (db.query(Task).filter(
+                    Task.board_id == board_id,
+                    Task.id > last_id,
+                    Task.parent_id == None,                                # noqa: E711
+                    Task.is_archived == False,                             # noqa: E712
+                    Task.deleted_at == None,                               # noqa: E711
+                    or_(Task.created_at == None, Task.created_at <= cut))  # noqa: E711
+                   .order_by(Task.id).all())
+        conds = (a.config or {}).get(recipes.CONDITION_KEY)
+        group_op = (a.config or {}).get(recipes.CONDITION_GROUP_KEY) or "and"
+
+        def _mark(n):
+            # Read back off the rule rather than from the copy taken above: a
+            # firing writes the rule's state too (the owner notices), and the
+            # older copy would put back what it took out.
+            cur = dict(a.state or {})
+            cur["at_items"] = {"at": at, "last_id": n}
+            a.state = cur
+            db.commit()
+
+        stopped = False
+        since_commit = 0
+        for t in items:
+            # The conditions are asked HERE, before the rule is fired, and an
+            # item they do not hold for leaves no trace. _fire_rule would write
+            # a "skipped" run row for it — the right thing for an event that
+            # happened to one item, and a flood for a pass over a board: "רק אם
+            # הסטטוס הוא «הושלם»" over twenty thousand items is twenty thousand
+            # rows saying nothing happened. What did happen is in the log.
+            ok, _why = _conditions_hold(db, board, t, conds, group_op)
+            if ok:
+                _fire_rule(db, a, t, _event("at_datetime", "schedule", moment=at),
+                           actor_id, 0)
+                # A firing can take the rule out of service — a permission gone,
+                # failures in a row (_suspend_blocked, _suspend_if_broken) — and
+                # somebody may have paused it while the pass ran. Asked of the
+                # database, which a pause from another request has reached and
+                # the copy in hand has not. A rule that stopped stops here: what
+                # it did so far is recorded, and it is NOT marked done — switched
+                # back on, it carries on after this item rather than being spent.
+                if db.query(Automation.status).filter(
+                        Automation.id == a.id).scalar() != "active":
+                    _mark(t.id)
+                    stopped = True
+                    break
+            since_commit += 1
+            if since_commit >= _AT_COMMIT_EVERY:
+                # the progress and what the items had done to them, together:
+                # a pass that stops here resumes after these and not before
+                _mark(t.id)
+                since_commit = 0
+        if stopped:
+            continue
+        cur = dict(a.state or {})
+        cur.pop("at_items", None)
+        cur["at_done"] = at
+        a.state = cur
+        db.commit()
+
+
 # ── the clock that does not wait for a reader ───────────────────────────────
 # The date sweep ran only when somebody opened the board, which was good
 # enough while a date was a day: "the first time anybody looks after nine in
@@ -29038,7 +29243,8 @@ def _due_tick_seconds():
 def _due_tick_once():
     """One pass of the ticker. Returns how many boards were swept.
 
-    Only boards that are not in the recycle bin and carry an active date rule.
+    Only boards that are not in the recycle bin and carry an active date rule
+    — one waiting for an item's date, or for a moment of its own.
     Each board is swept in a session of its own and under its own try, so a
     board whose rules are broken in some new way costs that board this minute
     and nothing else. Nobody is reading, so nobody is recorded as having set
@@ -29056,7 +29262,8 @@ def _due_tick_once():
         print(f"⚠️  due tick: could not list boards: {e}", flush=True)
         return 0
     boards = sorted({bid for bid, rid in rows
-                     if (recipes.recipe(rid) or {}).get("trigger") in _DUE_TRIGGERS})
+                     if (recipes.recipe(rid) or {}).get("trigger")
+                     in _DUE_TRIGGERS + _AT_TRIGGERS})
     swept = 0
     for bid in boards:
         lk = _timed_sweep_lock(bid)
@@ -29071,6 +29278,7 @@ def _due_tick_once():
                 if b is None or b.deleted_at:
                     continue
                 _sweep_due_date_automations(db, bid, None)
+                _sweep_at_datetime_automations(db, bid, None)
             swept += 1
         except Exception as e:                                             # noqa: BLE001
             print(f"⚠️  due tick: board {bid} failed: {e}", flush=True)
@@ -29417,6 +29625,12 @@ def _automation_json(db, board, a, may_log=None):
         "description": a.description or "",
         "trigger": r.get("trigger"), "action": r.get("action"),
         "fields": r.get("fields", []), "config": a.config or {},
+        # "כאשר מגיע 15/12/2026 14:00" has a moment after which it has nothing
+        # left to do: the pass ran over the board and the rule is spent. The
+        # list says so ("בוצע") instead of leaving an active rule that looks as
+        # though it is still waiting. True only for the moment it holds now —
+        # a rule moved to a new moment is waiting again (see _at_rule_done).
+        "at_done": _at_rule_done(a),
         # the extra conditions as stored, and as read — the UI shows the second
         # and edits the first
         "conditions": (a.config or {}).get(recipes.CONDITION_KEY) or [],
@@ -30829,6 +31043,15 @@ def validate_automation(board_id: int, data: dict,
         clean, err = recipes.validate(recipe_id, cfg_in)
         if err:
             errors.append(err)
+        else:
+            # the board's clock is the one check on a moment the catalog cannot
+            # make; a rule that is not switched on yet is still told it is late
+            try:
+                _check_at_moment(db, b, recipe_id, clean, need_future=True,
+                                 spent=((existing.state or {}).get("at_done")
+                                        if existing else None))
+            except HTTPException as e:
+                errors.append(str(e.detail))
         missing = recipes.missing_fields(recipe_id, cfg_in)
         # the three checks that need the board rather than the catalog
         for fn, args in ((_check_automation_person, (db, board_id, clean or cfg_in)),
@@ -30876,6 +31099,8 @@ def create_automation(board_id: int, data: dict, request: Request = None,
             data.get("recipe_id"), data.get("config") or {})
         if err:
             raise HTTPException(400, err)
+        # a rule on a moment of its own is born before that moment, draft or not
+        _check_at_moment(db, b, data.get("recipe_id"), cfg, need_future=True)
         _check_automation_person(db, board_id, cfg)
         _check_automation_people_col(db, board_id, data["recipe_id"], cfg)
         _check_automation_map(db, board_id, data["recipe_id"], cfg)
@@ -31112,6 +31337,12 @@ def update_automation(automation_id: int, data: dict, request: Request = None,
                         else recipes.validate)(a.recipe_id, data.get("config") or {})
             if err:
                 raise HTTPException(400, err)
+            # A moment other than the one the rule already spent has to be ahead
+            # of the clock — that is the re-arming of a rule, and a re-arm for a
+            # moment already gone is one that would never fire. The spent moment
+            # saved again is not asked: it stays spent (see _check_at_moment).
+            _check_at_moment(db, b, a.recipe_id, cfg, need_future=True,
+                             spent=(a.state or {}).get("at_done"))
             _check_automation_person(db, a.board_id, cfg)
             _check_automation_people_col(db, a.board_id, a.recipe_id, cfg)
             _check_automation_map(db, a.board_id, a.recipe_id, cfg)
@@ -33870,8 +34101,17 @@ def bulk_automations(board_id: int, data: dict, user_id: int = Depends(current_u
                 elif a.status == "active":
                     row["message"] = "פעילה כבר"
                 else:
-                    _set_automation_status(a, "active")
-                    row["message"] = "הופעלה"
+                    # the same refusal the single switch gives a rule whose
+                    # own moment is behind it (see _refuse_incomplete_activation)
+                    try:
+                        _check_at_moment(db, b, a.recipe_id, a.config or {},
+                                         need_future=True,
+                                         spent=(a.state or {}).get("at_done"))
+                    except HTTPException as e:
+                        row.update(ok=False, message=str(e.detail))
+                    else:
+                        _set_automation_status(a, "active")
+                        row["message"] = "הופעלה"
             else:
                 if a.owner_id == owner_id:
                     row["message"] = "הבעלות כבר שלו"
