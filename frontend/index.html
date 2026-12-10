@@ -34,6 +34,19 @@
 <style>html{background:var(--bg,#f6f7fb)}html:not(.fonts-ready) body{opacity:0}body{transition:opacity .18s ease}
 </style>
 <script>window.__revealFonts=function(){document.documentElement.classList.add('fonts-ready');};setTimeout(window.__revealFonts,1200);</script>
+<!-- Auth gate: nothing of the app is painted until the server has said who is
+     asking. The font gate above lets the shell show after at most 1.2s, and
+     the identity check only starts after that — so somebody signed out who
+     opened a link saw the sidebar and the board frame for a moment, and then
+     the Entra sign-in replaced them. That reads as "the system let me in and
+     then threw me out". The gate is lifted by Auth.reveal() once identity is
+     settled one way or the other; a redirect to sign-in never lifts it.
+     The class is set by script, not in the markup, so a browser that runs no
+     script at all still sees the page instead of a permanently blank one.
+     The long safety timer exists for the same reason: if boot itself dies, a
+     blank screen forever is worse than a late flash. -->
+<style>html.auth-pending body{visibility:hidden}</style>
+<script>document.documentElement.classList.add('auth-pending');setTimeout(function(){if(!window.__authBouncing)document.documentElement.classList.remove('auth-pending');},15000);</script>
 <script type="importmap">
 {
   "imports": {
@@ -4884,10 +4897,15 @@ async function boot(){
     let me=null;
     try{ me=await api('/api/auth/me'); }catch(e){ me=null; }
     if(!me){
+      // A 401 has already sent the browser to sign in (Auth.onUnauthenticated).
+      // Drawing the "not identified" screen now would only flash it on the way
+      // out — the very thing the auth gate in <head> is there to prevent.
+      if(Auth._bouncing) return;
       // dev: let the developer pick. production: Entra has not identified us,
       // or the account is not provisioned — there is nothing to pick from.
       if(AUTH.mode==='dev'){ await Auth.loadPickerUsers(); Auth.showLogin(); }
       else Auth.showSignedOut();
+      Auth.reveal();
       return;
     }
     st.me=me;
@@ -4902,11 +4920,13 @@ async function boot(){
     }catch(e){}
     renderMe();
     Screen.sync();            // the matrix and the account are both known by here
+    Auth.reveal();            // identity settled, account and guest marking drawn — the shell may show
     await enterApp();
     Trash.load().catch(()=>{});   // recycle-bin counter, non-blocking
     try{ Live.start(); }catch(e){}   // live updates — events, with polling as the fallback
   }catch(e){
     document.getElementById('view').innerHTML='<div class="empty"><i class="fa-solid fa-plug-circle-xmark"></i><div>השרת לא זמין</div><div style="font-size:12px">'+esc(e.message)+'</div></div>';
+    if(!Auth._bouncing) Auth.reveal();
   }
 }
 /* The switcher and the open board are one statement about where you are, so a
@@ -5151,8 +5171,15 @@ const Auth = {
     // redirect rather than fighting over location.href.
     if(AUTH.mode!=='dev' && !Auth._bouncing){
       Auth._bouncing=true;
+      window.__authBouncing=true;   // the <head> safety timer must not unhide the page mid-redirect
       location.href=loginUrl();
     }
+  },
+  /* Lift the auth gate set in <head>. Called once identity is settled: the app
+     is entered, or a screen that IS the answer (the dev picker, "not
+     identified") is up. Never on the way to the sign-in redirect. */
+  reveal(){
+    document.documentElement.classList.remove('auth-pending');
   },
   async login(id){
     const u=(this._pickerUsers||[]).find(x=>x.id===id); if(!u)return;
