@@ -35471,6 +35471,13 @@ def _board_activity_page(db, board_id, user_id=None, date=None, limit=400, viewe
     # alone, which is what undo_activity enforces. Offered to nobody else.
     _may_undo = _may_undo_on_board(db, board_id, viewer) if viewer else False
     users = {u.id: u.name for u in db.query(User).all()}
+    # The engine's own account. A rule's rows carry origin "automation" only
+    # since 2026-10-25 (see _audit); every older one was signed by this account
+    # and nothing else, so the account is what still names them. Read, never
+    # created here — _automation_identity makes it, and a GET has no business
+    # writing a user.
+    _engine_uid = (db.query(User.id)
+                   .filter(User.email == AUTOMATION_IDENTITY_EMAIL).scalar())
     cols = {c.get("id"): c for c in _board_columns(db, board_id)}
     _bun = _unseen_builtins_on(db, board_id, viewer) if viewer else set()
     # Which deletion lines can still be undone. A column's definition is kept
@@ -35547,6 +35554,16 @@ def _board_activity_page(db, board_id, user_id=None, date=None, limit=400, viewe
                         # that value onto the item now — from a button that looks
                         # exactly like every other undo on the page.
                         "origin": (og or {}).get("source") or "",
+                        # The rule that wrote it, by name. user_name is the
+                        # engine's own account for every rule alike; the log
+                        # draws the automations face in the avatar's place and
+                        # names the rule in its tooltip.
+                        "automation_name": ((og or {}).get("author") or ""
+                                            if (og or {}).get("source") == "automation"
+                                            else ""),
+                        "by_automation": ((og or {}).get("source") == "automation"
+                                          or (_engine_uid is not None
+                                              and l.changed_by == _engine_uid)),
                         "can_undo": (_may_undo and not on_board and l.action == "update"
                                      and (og or {}).get("source") in (None, "", "automation")),
                         # One edit over many selected items is one line to the
@@ -35758,6 +35775,43 @@ def board_seen_by(board_id: int, actor_id: int = Depends(current_user_id)):
         return {"seen": out, "never": never, "total_members": len(members)}
 
 
+# The log's exports read dates the way the log on screen does: DD/MM/YYYY, and
+# the moment of each line in Jerusalem time. They used to write the stored
+# value as it was — "2026-03-04 08:05:00", in UTC, so a line from 23:30 landed
+# on the wrong day — and a changed date column as its raw ISO "2026-03-04".
+# A custom column's value is stored as JSON, so a date may arrive in quotes.
+_LOG_ISO_DAY = re.compile(
+    r'^"?(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?"?$')
+
+
+def _log_when(dt):
+    """When a log line happened, as DD/MM/YYYY HH:MM in Jerusalem time.
+    Stored timestamps are naive UTC."""
+    if not dt:
+        return ""
+    if isinstance(dt, str):
+        try:
+            dt = datetime.fromisoformat(dt)
+        except ValueError:
+            return dt
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(_IL_TZ).strftime("%d/%m/%Y %H:%M")
+
+
+def _log_value(v):
+    """An old/new value for the export: a date becomes DD/MM/YYYY (with its
+    time only when it has one), anything else goes through unchanged."""
+    if v is None:
+        return ""
+    m = _LOG_ISO_DAY.match(str(v).strip())
+    if not m:
+        return v
+    y, mo, d, hh, mm = m.groups()
+    day = f"{d}/{mo}/{y}"
+    return f"{day} {hh}:{mm}" if hh and (hh, mm) != ("00", "00") else day
+
+
 @app.get("/api/boards/{board_id}/activity/export")
 def export_board_activity(board_id: int, actor_id: int = Depends(current_user_id),
                           user_id: Optional[int] = None, date: Optional[str] = None):
@@ -35777,8 +35831,9 @@ def export_board_activity(board_id: int, actor_id: int = Depends(current_user_id
         w = _csv_writer(buf)
         w.writerow(["תאריך", "פריט", "משתמש", "פעולה", "שדה", "מ-", "ל-"])
         for r in rows:
-            w.writerow([r["created_at"], r["task_title"], r["user_name"],
-                        r["action"], r["field"] or "", r["old"] or "", r["new"] or ""])
+            w.writerow([_log_when(r["created_at"]), r["task_title"], r["user_name"],
+                        r["action"], r["field"] or "", _log_value(r["old"]),
+                        _log_value(r["new"])])
         return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition":
                                  f'attachment; filename="board-{board_id}-activity.csv"'})
@@ -35801,8 +35856,9 @@ def export_activity(task_id: int, actor_id: int = Depends(current_user_id)):
         w.writerow(["תאריך", "משתמש", "פעולה", "שדה", "מ-", "ל-"])
         for l in logs:
             u = db.query(User).filter(User.id == l.changed_by).first()
-            w.writerow([str(l.created_at)[:19], u.name if u else "מערכת", l.action,
-                        l.field_name or "", l.old_value or "", l.new_value or ""])
+            w.writerow([_log_when(l.created_at), u.name if u else "מערכת", l.action,
+                        l.field_name or "", _log_value(l.old_value),
+                        _log_value(l.new_value)])
         return Response(content=buf.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f"attachment; filename=activity_task_{task_id}.csv"})
 

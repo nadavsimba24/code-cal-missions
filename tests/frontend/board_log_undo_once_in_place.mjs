@@ -73,7 +73,7 @@ function sandbox({answer='ok'} = {}){
     PRIORITY:{},
     boardStatusMap:()=>({}), boardPriorityMap:()=>({}),
     avatarInner:u=>esc(u.user_name||u.name||''),
-    fdatetime:d=>String(d), _utc:d=>d,
+    fdatetime:d=>String(d), fdatetimeY:d=>String(d), fdateVal:d=>{ const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(String(d==null?"":d)); return m?`${m[3]}/${m[2]}/${m[1]}`:""; }, _utc:d=>d,
     withMe:o=>JSON.stringify(o),
     toast:m=>env.toasts.push(m),
     showModal:()=>{ env.modals++; },

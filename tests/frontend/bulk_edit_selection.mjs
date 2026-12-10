@@ -96,8 +96,8 @@ const stubs = {
   toastAction: (m, o) => actions.push({m, o}),
   Live: {replace: () => false, busy: () => false, dropsOutOfView: () => false, patchRow: () => true},
   renderView: () => {}, advAnswerStale: () => {}, pagedSortStale: () => {},
-  Chat: {markOpenRow: () => {}, fieldHe: f => f},
-  fdatetime: v => String(v), avatarInner: () => 'A',
+  Chat: {markOpenRow: () => {}, fieldHe: f => f, transVal: (f, v) => String(v)},
+  fdatetime: v => String(v), fdatetimeY: v => String(v), avatarInner: () => 'A',
   boardPeople: () => [{id: 5, name: 'א'}, {id: 6, name: 'ב'}, {id: 7, name: 'ג'}],
 };
 const names = Object.keys(stubs);
