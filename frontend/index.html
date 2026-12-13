@@ -1068,6 +1068,9 @@ body.dash-on-board #tb-clear,body.dash-on-board #toolbar .tb-sep{display:none}
 .notif-readall{font-size:12px;font-weight:600;color:var(--primary);cursor:pointer}
 .notif-readall:hover{text-decoration:underline}
 .notif-list{max-height:60vh;overflow-y:auto}
+.notif-more{display:block;width:100%;padding:10px 14px;font-size:12.5px;font-weight:600;color:var(--primary);text-align:center;cursor:pointer;border-top:1px solid var(--border)}
+.notif-more:hover:not([disabled]){background:var(--row-hover)}
+.notif-more[disabled]{color:var(--text-muted);cursor:default}
 .notif-row{display:flex;align-items:flex-start;gap:10px;padding:11px 14px;border-bottom:1px solid var(--border);cursor:pointer;position:relative}
 .notif-row:last-child{border-bottom:none}
 .notif-row:hover{background:var(--row-hover)}
@@ -11663,12 +11666,39 @@ document.addEventListener('click',e=>{_popInside=!!(e.target&&e.target.closest&&
 document.addEventListener('click',()=>{if(!_popInside)closePops();_popInside=false;});
 /* ===== in-app notifications (bell) ===== */
 const Notif={
-  items:[], unread:0, _timer:null,
+  items:[], unread:0, _timer:null, hasMore:false, _more:false,
+  /* The bell used to hold the thirty newest and stop there: scrolling reached
+     the end of them and anything older could not be got to at all. It is
+     paged now — load() is the newest page, loadMore() the one after the last
+     row shown (the server pages by that row, so a notification arriving while
+     somebody scrolls does not push a row they have seen into the next page).
+     load() runs on a timer and on every live event, so it must not throw
+     away pages somebody scrolled down to: the rows older than the newest page
+     are kept under it, and so is whether there are more.
+     Only when the fresh page REACHES them, though. A burst of more than a page
+     at once (an automation notifying about many items) leaves a stretch
+     between the new top page and the rows held from before; keeping those
+     would leave that stretch unseen for good, since paging continues below
+     them. Then the held pages are dropped and paging starts over from the
+     new top. "Older" is the server's own order — created_at, then id — not
+     the id alone, which on Postgres can be handed out out of commit order. */
+  _before(a,b){ return a.created_at<b.created_at||(a.created_at===b.created_at&&a.id<b.id); },
   async load(){
     if(!meId())return;
     this._lastLoad=Date.now();
-    try{ const d=await api('/api/notifications?user_id='+meId()); this.items=d.notifications||[]; this.unread=d.unread_count||0; }
-    catch(e){ this.items=[]; this.unread=0; }
+    try{
+      const d=await api('/api/notifications?user_id='+meId());
+      const first=d.notifications||[];
+      const ids=new Set(first.map(n=>n.id));
+      const held=new Set(this.items.map(n=>n.id));
+      const reaches=!d.has_more||first.some(n=>held.has(n.id));
+      const floor=first[first.length-1];
+      const older=(reaches&&floor)?this.items.filter(n=>!ids.has(n.id)&&this._before(n,floor)):[];
+      this.items=first.concat(older);
+      this.hasMore=older.length?this.hasMore:!!d.has_more;
+      this.unread=d.unread_count||0;
+    }
+    catch(e){ this.items=[]; this.unread=0; this.hasMore=false; }
     this.badge();
     const ctl=document.getElementById('ctl-notif'); if(ctl&&ctl.classList.contains('open'))this.render();
   },
@@ -11679,7 +11709,46 @@ const Notif={
     const head=`<div class="notif-head"><span><i class="fa-regular fa-bell"></i> התראות</span>${this.unread?`<button class="notif-readall" onclick="Notif.readAll(event)">סמן הכל כנקרא</button>`:''}</div>`;
     const body=this.items.length? this.items.map(n=>this.rowHTML(n)).join('')
       : '<div class="notif-empty"><i class="fa-regular fa-bell-slash"></i><div>אין התראות</div></div>';
-    el.innerHTML=head+`<div class="notif-list">${body}</div>`;
+    /* The footer is both ways down: reaching it by scrolling asks for the
+       next page by itself, and the button is there for a keyboard, which
+       does not scroll a list it is not inside. */
+    const more=(this.items.length&&this.hasMore)
+      ?`<button class="notif-more" onclick="Notif.loadMore(event)" ${this._more?'disabled':''}>${this._more?'<i class="fa-solid fa-spinner fa-spin"></i> טוען…':'הצג התראות קודמות'}</button>`:'';
+    // A redraw (a row marked read, a page appended) keeps the place in the
+    // list; it used to jump back to the top, which was harmless only while
+    // the list was too short to scroll far.
+    const prev=el.querySelector('.notif-list'); const top=prev?prev.scrollTop:0;
+    // …and keeps the keyboard where it was: the redraw replaces the button
+    // that had focus, which used to drop it to the top of the page after the
+    // first press, so the next page cost a walk through the whole toolbar.
+    const hadFocus=!!(document.activeElement&&document.activeElement.classList&&document.activeElement.classList.contains('notif-more')&&el.contains(document.activeElement));
+    el.innerHTML=head+`<div class="notif-list" onscroll="Notif.onScroll(this)" tabindex="-1">${body}${more}</div>`;
+    const list=el.querySelector('.notif-list'); if(list&&top)list.scrollTop=top;
+    if(hadFocus){ const b=el.querySelector('.notif-more')||list; if(b)b.focus({preventScroll:true}); }
+  },
+  onScroll(list){
+    if(!this.hasMore||this._more)return;
+    if(list.scrollTop+list.clientHeight>=list.scrollHeight-120)this.loadMore();
+  },
+  async loadMore(e){
+    if(e)e.stopPropagation();
+    if(this._more||!this.hasMore||!this.items.length||!meId())return;
+    this._more=true; this.render();
+    const last=this.items[this.items.length-1].id;
+    try{
+      const d=await api('/api/notifications?user_id='+meId()+'&before='+last);
+      const have=new Set(this.items.map(n=>n.id));
+      this.items=this.items.concat((d.notifications||[]).filter(n=>!have.has(n.id)));
+      this.hasMore=!!d.has_more;
+      if(typeof d.unread_count==='number'){ this.unread=d.unread_count; this.badge(); }
+    }catch(err){
+      // most likely the anchor row is gone (deleted under us): the button is
+      // taken away rather than left to fail the same way every time, and the
+      // next load() from the top offers it again if there is more
+      this.hasMore=false; toast('טעינת התראות קודמות נכשלה');
+    }
+    this._more=false;
+    const ctl=document.getElementById('ctl-notif'); if(ctl&&ctl.classList.contains('open'))this.render();
   },
   /* The item's name as it is NOW, where the written-down text does not already
      carry it. A notification's body is frozen at the moment it was sent, and

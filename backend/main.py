@@ -17213,11 +17213,36 @@ def _live_item_titles(db, notifs, user_id):
     return out
 
 @app.get("/api/notifications")
-def list_notifications(user_id: int = Depends(current_user_id), limit: int = 30):
+def list_notifications(user_id: int = Depends(current_user_id), limit: int = 30,
+                       before: Optional[int] = None):
+    """The bell, one page at a time, newest first.
+
+    It used to be the thirty newest and nothing else: the panel scrolled to
+    the end of them and stopped, so anything older than a busy afternoon could
+    not be reached at all. `before` is the id of the last row the panel
+    already shows, and the next page is what comes after it in the same order
+    — created_at, then id, both descending, so two notifications written in
+    the same instant are neither skipped nor shown twice. An offset would
+    shift under a notification that arrives while somebody is scrolling, and
+    hand them a row they had already seen.
+
+    `has_more` says whether to ask again. The unread count is about the whole
+    bell, never about one page, and is the same on every page."""
     if user_id is None:
         raise HTTPException(400, "user_id required")
     with Session(engine) as db:
         q = db.query(Notification).filter(Notification.user_id == user_id)
+        # The anchor must be one of THEIR notifications: someone else's id
+        # would page by a timestamp it has no business reading. Unknown and
+        # not-theirs answer alike, so the reply does not say which ids exist.
+        page = q
+        if before is not None:
+            anchor = q.filter(Notification.id == before).first()
+            if anchor is None:
+                raise HTTPException(404, "notification not found")
+            page = q.filter(or_(Notification.created_at < anchor.created_at,
+                                and_(Notification.created_at == anchor.created_at,
+                                     Notification.id < anchor.id)))
         # A notification's body quotes the item's title as it was, so hiding
         # only the LIVE title (below) is not enough for an assigned_only
         # member who has since been taken off the item: the frozen sentence
@@ -17240,7 +17265,11 @@ def list_notifications(user_id: int = Depends(current_user_id), limit: int = 30)
         _ao = _assigned_only_boards(db, user_id)
         if not _ao:
             unread = q.filter(Notification.is_read == False).count()   # noqa: E712
-            items = q.order_by(Notification.created_at.desc()).limit(lim).all()
+            # one row past the page answers has_more without a second count
+            items = (page.order_by(Notification.created_at.desc(), Notification.id.desc())
+                         .limit(lim + 1).all())
+            has_more = len(items) > lim
+            items = items[:lim]
         else:
             _boards = {x.id: x for x in db.query(Board).filter(Board.id.in_(_ao)).all()}
             _key = str(user_id)
@@ -17277,20 +17306,23 @@ def list_notifications(user_id: int = Depends(current_user_id), limit: int = 30)
                                     ~Notification.task_id.in_(gone))).count()
                       if gone else uq.count())
             # the page, filled past any rows that drop out
+            # (one visible row past the page, for has_more, as above)
             items, off = [], 0
-            ordered = q.order_by(Notification.created_at.desc(), Notification.id.desc())
-            while len(items) < lim:
+            ordered = page.order_by(Notification.created_at.desc(), Notification.id.desc())
+            while len(items) <= lim:
                 chunk = ordered.offset(off).limit(lim).all()
                 if not chunk:
                     break
                 off += len(chunk)
                 _judge({n.task_id for n in chunk})
                 items += [n for n in chunk if not (n.task_id and _hidden.get(n.task_id))]
+            has_more = len(items) > lim
             items = items[:lim]
         live = _live_item_titles(db, items, user_id)
         return {"notifications": [_serialize_notif(n, live.get(n.task_id))
                                   for n in items],
-                "unread_count": unread}
+                "unread_count": unread,
+                "has_more": has_more}
 
 @app.post("/api/notifications/{nid}/read")
 def read_notification(nid: int, data: dict, actor_id: int = Depends(current_user_id)):
