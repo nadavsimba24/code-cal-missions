@@ -160,6 +160,9 @@ def _fresh_rate_limits():
     else a 429 would be a test reading its neighbours' traffic."""
     cityos_main._rl_hits.clear()
     cityos_main._form_hits.clear()
+    # and with nobody's colleagues remembered: a test that adds a person to a
+    # board must not read the list another test cached a moment before
+    cityos_main._colleague_cache.clear()
     yield
 
 

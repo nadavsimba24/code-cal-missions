@@ -7,7 +7,9 @@ with the member deactivating their own account and locking themselves out.
 
 Pinned here: a member cannot change their own status, role or department; a
 request mixing an allowed field with a forbidden one is refused as a whole and
-changes nothing; resending a value unchanged is not a change; and the last
+changes nothing; a member who so much as names email, role, department or
+status is refused even when the value is unchanged, while an administrator's
+whole-row save of unchanged values is not a change; and the last
 active system administrator cannot be deactivated or demoted.
 """
 
@@ -49,14 +51,37 @@ def test_a_mixed_request_is_refused_whole_and_changes_nothing(client, admin_id):
         client.delete(f"/api/users/{uid}", headers=H(admin_id))
 
 
-def test_resending_the_current_values_is_not_a_change(client, admin_id):
-    """A whole-row save sends role and status as they already are."""
+def test_an_administrators_whole_row_save_is_not_a_change(client, admin_id):
+    """The users screen saves the whole row and sends role, status and address
+    as they already are; for an administrator that is not a request to change
+    them."""
     uid = _make(client, admin_id, "same-vals@example.com")
     try:
         r = client.patch(f"/api/users/{uid}",
-                         json={"role": "member", "is_active": True, "title": "רכזת"},
-                         headers=H(uid))
+                         json={"email": "same-vals@example.com", "role": "member",
+                               "is_active": True, "title": "רכזת"},
+                         headers=H(admin_id))
         assert r.status_code == 200 and r.json()["title"] == "רכזת"
+    finally:
+        client.delete(f"/api/users/{uid}", headers=H(admin_id))
+
+
+def test_a_member_may_not_name_an_administrators_field_even_unchanged(client, admin_id):
+    """The retest of 2026-11-26 sent a member's own address and is_active=true
+    back unchanged and got 200. From a member those fields are refused by name:
+    no screen of theirs sends them, so the request is never an honest save."""
+    uid = _make(client, admin_id, "named-fields@example.com")
+    try:
+        for body in ({"email": "named-fields@example.com"},
+                     {"email": "named-fields@example.com", "is_active": True},
+                     {"role": "member"}, {"department_id": None},
+                     {"title": "רכזת", "is_active": True}):
+            r = client.patch(f"/api/users/{uid}", json=body, headers=H(uid))
+            assert r.status_code == 403, (body, r.status_code, r.text)
+        # their own profile fields still save
+        r = client.patch(f"/api/users/{uid}", json={"title": "רכזת", "phone": "050"},
+                         headers=H(uid))
+        assert r.status_code == 200 and r.json()["title"] == "רכזת", r.text
     finally:
         client.delete(f"/api/users/{uid}", headers=H(admin_id))
 

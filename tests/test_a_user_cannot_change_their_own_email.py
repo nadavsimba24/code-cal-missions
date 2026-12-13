@@ -7,7 +7,8 @@ new one, and the account locked itself out. Pointed at an address someone else
 will sign in with, the same request is a claim on their account in advance.
 
 Pinned here: a member cannot change their address, and a system administrator
-cannot change their own either (the same lock-out). Another administrator can
+cannot change their own either (the same lock-out). A member who sends the
+address at all — even unchanged — is refused. Another administrator can
 change it, and the rest of the profile stays the member's to edit.
 """
 
@@ -35,10 +36,15 @@ def test_a_member_cannot_change_their_own_email(client, admin_id):
         r = client.patch(f"/api/users/{uid}", json={"phone": "050-0000000", "title": "רכז"},
                          headers=H(uid))
         assert r.status_code == 200 and r.json()["phone"] == "050-0000000"
-        # sending the address unchanged, as a whole-profile save does, is not a change
+        # and not even unchanged: the retest of 2026-11-26 sent the member's own
+        # address back and read the 200 as the door still open. No screen of a
+        # member's sends it, so from a member it is refused by name — and the
+        # request as a whole, the name with it.
         r = client.patch(f"/api/users/{uid}", json={"email": "Self-Email-1@example.com", "name": "שם חדש"},
                          headers=H(uid))
-        assert r.status_code == 200 and r.json()["name"] == "שם חדש"
+        assert r.status_code == 403, r.text
+        row = next(u for u in client.get("/api/users", headers=H(uid)).json() if u["id"] == uid)
+        assert row["name"] != "שם חדש"
     finally:
         client.delete(f"/api/users/{uid}", headers=H(admin_id))
 

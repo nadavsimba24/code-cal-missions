@@ -20,7 +20,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 import os
 from pydantic import BaseModel
 from sqlalchemy import and_, create_engine, event, func, or_
@@ -177,6 +177,31 @@ async def require_authentication(request, call_next):
 #              with a 429, so an office whose tabs all expired overnight would
 #              otherwise sit in front of a broken app for a minute.
 #
+#   "authfail" — a callback that did not end in a signed-in session, asked by
+#              a browser that had none. NOT "answered 4xx": a callback whose
+#              state matches no sign-in this browser started — which is what a
+#              guessed code with a made-up state is — is answered with a 302
+#              that restarts the sign-in (entra._restart_login), so a 4xx rule
+#              counted real people cancelling at Entra and never the guesser.
+#              A person ends up here now and then — a tab left open overnight
+#              — and not fifteen times in ten minutes from one address; a
+#              script guessing codes does nothing else. Once spent, the
+#              callback (only it: starting a sign-in stays open) refuses the
+#              address until it refills, with a page, not JSON, because a
+#              person in a browser is who might meet it.
+#
+# The retest of 2026-11-26 sent 15 sign-in starts, 20 bad callbacks and 20 form
+# guesses and met no 429 — every run was under the first budgets (120 a minute,
+# 30 misses in ten minutes), which were sized for an office behind one address
+# and left nothing for a tester, or an attacker, to see. "unauth" counts only
+# requests that carried no cookie and no identity header at all, which a
+# browser almost never sends twice (App Service's own affinity cookie rides on
+# the second), so it can be tight — with one exception, /api/auth/me: it is the
+# first thing a returning browser asks, an expired session cookie is not sent at
+# all, and the SPA turns a 401 there into "sign in" but a 429 into a dead
+# signed-out screen. It is counted, never refused. "miss" is a token that
+# matched no form, which a real visitor meets once, on a broken link.
+#
 # The counters live in this process. On a multi-instance deployment each
 # instance holds its own, which makes the limit per instance — still a limit,
 # and the WAF is where the global one belongs; a shared store (Redis) is the
@@ -184,8 +209,9 @@ async def require_authentication(request, call_next):
 _RL_LIMITS = {
     "auth":   (int(os.getenv("RL_AUTH_MAX", "120")), int(os.getenv("RL_AUTH_WINDOW_SEC", "60"))),
     "form":   (int(os.getenv("RL_FORM_MAX", "120")), int(os.getenv("RL_FORM_WINDOW_SEC", "60"))),
-    "miss":   (int(os.getenv("RL_FORM_MISS_MAX", "30")), int(os.getenv("RL_FORM_MISS_WINDOW_SEC", "600"))),
-    "unauth": (int(os.getenv("RL_UNAUTH_MAX", "120")), int(os.getenv("RL_UNAUTH_WINDOW_SEC", "60"))),
+    "miss":   (int(os.getenv("RL_FORM_MISS_MAX", "10")), int(os.getenv("RL_FORM_MISS_WINDOW_SEC", "600"))),
+    "unauth": (int(os.getenv("RL_UNAUTH_MAX", "10")), int(os.getenv("RL_UNAUTH_WINDOW_SEC", "60"))),
+    "authfail": (int(os.getenv("RL_AUTH_FAIL_MAX", "15")), int(os.getenv("RL_AUTH_FAIL_WINDOW_SEC", "600"))),
     # per signed-in user, not per address — see _llm_rate_limit, which re-reads
     # CITYOS_LLM_RATE_PER_MIN into this slot on every call
     "llm":    (60, 60),
@@ -246,7 +272,18 @@ def _rl_record(bucket, key):
                 _rl_hits.pop(k, None)
 
 
-def _rl_refuse(retry_after):
+_RL_PAGE = ("<!doctype html><html lang=\"he\" dir=\"rtl\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<title>יותר מדי ניסיונות</title></head>"
+            "<body style=\"font-family:Rubik,Figtree,sans-serif;text-align:center;padding:48px 16px\">"
+            "<h1 style=\"font-size:20px\">יותר מדי ניסיונות התחברות מהכתובת הזאת</h1>"
+            "<p>אפשר לנסות שוב בעוד כמה דקות.</p></body></html>")
+
+
+def _rl_refuse(retry_after, page=False):
+    if page:
+        return HTMLResponse(_RL_PAGE, status_code=429,
+                            headers={"Retry-After": str(retry_after)})
     return JSONResponse({"detail": "יותר מדי בקשות — נסו שוב בעוד מעט"}, status_code=429,
                         headers={"Retry-After": str(retry_after)})
 
@@ -267,12 +304,18 @@ async def rate_limit(request, call_next):
         wait = _rl_retry_after(bucket, key)
         if bucket == "form":
             wait = max(wait, _rl_retry_after("miss", key))
+        elif path == "/auth/callback":
+            wait = max(wait, _rl_retry_after("authfail", key))
         if wait:
-            return _rl_refuse(wait)
+            return _rl_refuse(wait, page=(bucket == "auth"))
         _rl_record(bucket, key)
     resp = await call_next(request)
     if bucket == "form" and resp.status_code == 404:
         _rl_record("miss", key)
+    if (path == "/auth/callback" and "cityos_session" not in request.cookies
+            and not any(v.startswith(b"cityos_session=")
+                        for k, v in resp.raw_headers if k.lower() == b"set-cookie")):
+        _rl_record("authfail", key)
     if (resp.status_code == 401 and path.startswith("/api/")
             and not request.cookies
             and not request.headers.get("x-ms-client-principal")
@@ -280,7 +323,7 @@ async def rate_limit(request, call_next):
             and not request.headers.get("authorization")):
         wait = _rl_retry_after("unauth", key)
         _rl_record("unauth", key)
-        if wait:
+        if wait and path != "/api/auth/me":
             return _rl_refuse(wait)
     return resp
 
@@ -38398,6 +38441,100 @@ def _utc_iso(dt):
 # administrator's (GET /api/users served all of it to every member until the
 # penetration test of 2026-11 read 35 people's details with a member session).
 # The caller's own row is always whole: it is theirs.
+#
+# And not every colleague: the people they work WITH. The retest of 2026-11-26
+# read the trimmed rows and still counted all 36 accounts — the directory of
+# the organisation, which is the administrator's, handed to anyone with a
+# session, a guest included. What the app draws from this list is a face or a
+# name beside something the caller can already see, and that something is
+# always in a space they share with its people — see _colleague_ids.
+
+
+_colleague_cache = {}
+COLLEAGUE_TTL_SEC = 60
+
+
+def _colleague_ids(db, user_id):
+    """The accounts a non-administrator may see in the people list.
+
+    Themselves; everybody who shares an environment or a board with them; the
+    system administrators, who may be tagged on any board without being
+    invited to it (_can_be_assigned); the creator an environment's icon falls
+    back to; and the people their boards' items name — who opened an item, who
+    is assigned to it, who is in one of its people columns, who wrote on it.
+    The last group is there because a person can leave a board and still be
+    the name on what they did there, and a blank where a name used to be reads
+    as data loss: a people cell whose id is not in this list draws as empty.
+
+    "Their boards" is every board they can open: the ones they were invited
+    to, and the public boards of their environments, which they read without
+    a membership row (_board_role).
+
+    Kept for a minute per person. /api/users is asked at boot and on every
+    board switch, and the item-side questions read every item of every board
+    the person can open — on production's remote Postgres that is not a cost
+    to pay on each of those. A minute's lag only delays a face somebody new
+    has just been given; the board payload carries its own members meanwhile.
+    """
+    hit = _colleague_cache.get(user_id)
+    if hit and time.time() - hit[0] < COLLEAGUE_TTL_SEC:
+        return hit[1]
+    # see _purge_removed_demo_users: the module-level name is a route handler
+    from models import task_assignees as assignee_rows
+    ids = {user_id}
+    env_ids = [r[0] for r in db.query(EnvironmentMember.environment_id)
+               .filter(EnvironmentMember.user_id == user_id).all()]
+    board_ids = {r[0] for r in db.query(BoardMember.board_id)
+                 .filter(BoardMember.user_id == user_id).all()}
+    ws_admins = {r[0] for r in db.query(WorkspaceMember.user_id)
+                 .filter(WorkspaceMember.role == "admin").all()}
+    ids |= ws_admins
+    ids |= {r[0] for r in db.query(User.id).filter(User.role == "admin").all()}
+    if env_ids:
+        ids |= {r[0] for r in db.query(EnvironmentMember.user_id)
+                .filter(EnvironmentMember.environment_id.in_(env_ids)).all()}
+        ids |= {r[0] for r in db.query(Environment.created_by)
+                .filter(Environment.id.in_(env_ids)).all()}
+        for b in (db.query(Board).filter(Board.environment_id.in_(env_ids),
+                                         Board.deleted_at == None).all()):  # noqa: E711
+            if _board_visibility(b) == "public":
+                board_ids.add(b.id)
+    if board_ids:
+        board_ids = list(board_ids)
+        ids |= {r[0] for r in db.query(BoardMember.user_id)
+                .filter(BoardMember.board_id.in_(board_ids)).all()}
+        ids |= {r[0] for r in db.query(Task.created_by)
+                .filter(Task.board_id.in_(board_ids)).distinct().all()}
+        ids |= {r[0] for r in db.query(assignee_rows.c.user_id)
+                .join(Task, Task.id == assignee_rows.c.task_id)
+                .filter(Task.board_id.in_(board_ids)).distinct().all()}
+        ids |= {r[0] for r in db.query(Comment.user_id)
+                .join(Task, Task.id == Comment.task_id)
+                .filter(Task.board_id.in_(board_ids)).distinct().all()}
+        # people columns live in custom_fields, keyed by column id; only the
+        # boards that have one are read, and only that column's ids taken.
+        # Strings there are imported names with no account (see the people-
+        # column check above _BROLE_ORDER), not ids.
+        people_cols = {}
+        for b in db.query(Board).filter(Board.id.in_(board_ids)).all():
+            pc = [c.get("id") for c in ((b.settings or {}).get("columns") or [])
+                  if isinstance(c, dict) and c.get("type") == "people" and c.get("id")]
+            if pc:
+                people_cols[b.id] = pc
+        if people_cols:
+            for bid, cf in (db.query(Task.board_id, Task.custom_fields)
+                              .filter(Task.board_id.in_(list(people_cols))).all()):
+                if not isinstance(cf, dict):
+                    continue
+                for cid in people_cols[bid]:
+                    v = cf.get(cid)
+                    if isinstance(v, list):
+                        ids.update(x for x in v if isinstance(x, int))
+    ids.discard(None)
+    _colleague_cache[user_id] = (time.time(), ids)
+    if len(_colleague_cache) > 5000:
+        _colleague_cache.clear()
+    return ids
 
 
 @app.get("/api/users")
@@ -38406,8 +38543,11 @@ def list_users(user_id: int = Depends(current_user_id)):
         users = db.query(User).all()
         dept_names = {d.id: d.name for d in db.query(Department).all()}
         if user_id is not None and not _cap(db, user_id, "manage_system"):
+            seen = _colleague_ids(db, user_id)
             out = []
             for u in users:
+                if u.id not in seen:
+                    continue
                 row = {"id": u.id, "name": u.name, "role": u.role, "avatar_url": u.avatar_url,
                        "department_id": u.department_id,
                        "department_name": dept_names.get(u.department_id),
@@ -38567,12 +38707,36 @@ def create_user(data: dict, actor_id: int = Depends(current_user_id)):
         # also register workspace membership so the role actually takes effect
         # (system-admin capabilities key off workspace_members, not User.role)
         db.add(WorkspaceMember(user_id=u.id, role=_ws_role_for(role)))
+        # Who opened this account, and with what role — see _audit_user_change
+        db.add(AuditLog(entity_type="user", entity_id=u.id, action="create",
+                        field_name="role", new_value=role, changed_by=actor))
         db.commit()
         db.refresh(u)
         dept_name = db.query(Department.name).filter(Department.id == u.department_id).scalar() if u.department_id else None
         return {"id": u.id, "name": u.name, "email": u.email, "role": u.role,
                 "department_id": u.department_id, "department_name": dept_name,
                 "is_active": True, "avatar_url": u.avatar_url}
+
+# The fields that decide what an account may do and who it is. A change to
+# any of them is written to the audit log (entity_type "user"), with who made
+# it and the value before and after: the penetration test of 2026-11 asked that
+# role and status be changed only "through a controlled and documented
+# administrative interface", and until then the only trace of a promotion or a
+# deactivation was the row as it is now. The audit log is the system
+# administrator's to read (GET /api/audit-log?entity_type=user).
+_AUDITED_USER_FIELDS = ("role", "is_active", "email", "department_id")
+
+
+def _audit_user_change(db, actor, uid, before, u):
+    for f in _AUDITED_USER_FIELDS:
+        old, new = before.get(f), getattr(u, f)
+        if old != new:
+            db.add(AuditLog(entity_type="user", entity_id=uid, action="update",
+                            field_name=f,
+                            old_value=None if old is None else str(old),
+                            new_value=None if new is None else str(new),
+                            changed_by=actor))
+
 
 @app.patch("/api/users/{uid}")
 def update_user(uid: int, data: dict, actor_id: int = Depends(current_user_id)):
@@ -38590,6 +38754,23 @@ def update_user(uid: int, data: dict, actor_id: int = Depends(current_user_id)):
         if not u:
             raise HTTPException(404, "user not found")
         is_sys_admin = _cap(db, actor, "manage_system")
+
+        # Who may even NAME these fields. The value-compare below exists for
+        # the administrator's users screen, which saves the whole row and sends
+        # role, status and address as they are. Nobody else's screen sends
+        # them at all — a person's own profile writes picture, phone, title,
+        # name and notifications — so from anybody else their mere presence is
+        # the request the retest of 2026-11-26 sent: {"email": <own address>,
+        # "is_active": true} answered 200 because nothing would change, and
+        # from outside a 200 cannot be told from a door that is still open.
+        # The fields are the administrator's; for anybody else they are
+        # refused by name, whatever value they carry.
+        if not is_sys_admin:
+            named = [f for f in ("email", "role", "department_id", "is_active")
+                     if f in data]
+            if named:
+                raise HTTPException(403, "רק מנהל מערכת יכול לשנות כתובת מייל, תפקיד, "
+                                         "מחלקה או סטטוס (" + ", ".join(named) + ")")
 
         # ── first decide, then write ──
         # This route used to apply each field as it reached it, and to check
@@ -38667,6 +38848,7 @@ def update_user(uid: int, data: dict, actor_id: int = Depends(current_user_id)):
         _refuse_foreign_files(db, actor, data.get("avatar_url"))
 
         # ── apply ──
+        before = {f: getattr(u, f) for f in _AUDITED_USER_FIELDS}
         for f in ("avatar_url", "phone", "title", "name", "email_notifications"):
             if f in data:
                 setattr(u, f, data[f])
@@ -38681,6 +38863,7 @@ def update_user(uid: int, data: dict, actor_id: int = Depends(current_user_id)):
             u.department_id = _as_id(data["department_id"])
         if new_active is not None:
             u.is_active = new_active
+        _audit_user_change(db, actor, uid, before, u)
         db.commit()
         dept_name = None
         if u.department_id:
@@ -39279,9 +39462,16 @@ def viz_timeline(days: int = 30, user_id: int = Depends(current_user_id)):
 # ── Obsidian-like Graph ─────────────────────────────────────────────
 
 @app.get("/api/graph/context")
-def graph_context():
-    """Generate a knowledge graph of all tasks, boards, and their connections."""
+def graph_context(user_id: int = Depends(current_user_id)):
+    """Generate a knowledge graph of all tasks, boards, and their connections.
+
+    Every board, every item title and every account in one answer — the
+    organisation as a whole, which is the system administrator's view. It had
+    no gate at all: after /api/users stopped listing the whole directory to a
+    member, this answered the same question for them (review of the retest
+    fixes, 2026-12). Nothing in the SPA calls it."""
     with Session(engine) as db:
+        _require_sys_admin(db, user_id, "רק מנהל מערכת יכול לצפות במפת הארגון")
         boards = db.query(Board).filter(Board.is_archived == False, Board.deleted_at == None).all()
         tasks = db.query(Task).filter(Task.is_archived == False).all()
         users = db.query(User).all()
@@ -39807,6 +39997,11 @@ def execute_ai_tool(name: str, args: dict, actor: Optional[int] = None) -> str:
     elif name == "list_users":
         with Session(engine) as db:
             users = db.query(User).all()
+            # the same people /api/users shows this person — the assistant
+            # is not a way round the directory (see _colleague_ids)
+            if actor is not None and not _cap(db, actor, "manage_system"):
+                seen = _colleague_ids(db, actor)
+                users = [u for u in users if u.id in seen]
             if not users:
                 return "❌ לא נמצאו משתמשים במערכת."
             lines = []
