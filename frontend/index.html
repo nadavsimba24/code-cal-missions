@@ -22429,7 +22429,14 @@ function exportCell(c,t){
   }
   const col=c.col, v=(t.custom_fields||{})[col.id];
   switch(col.type){
+    /* A phone and a paragraph are words like the rest of this group. Neither
+       had a case here, so both fell through to the '' below and every phone
+       column reached Excel empty (board 342). A phone goes out as TEXT, never
+       a number: 050… would lose its leading zero, and +972 its plus, the
+       moment Excel read it as one. */
     case 'text':
+    case 'long_text':
+    case 'phone':
     case 'email':    return v==null?'':String(v);
     case 'number':   return (v==null||v==='')?'':(isNaN(Number(v))?String(v):Number(v));
     // a cell that carries a time (a "כולל שעה" column) goes out as a datetime,
