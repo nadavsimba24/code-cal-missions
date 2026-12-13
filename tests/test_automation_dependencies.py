@@ -176,12 +176,15 @@ def test_the_owner_and_the_board_admins_are_told(client, admin_id, member_id):
                 json={"actor_id": admin_id, "user_id": member_id, "role": "admin"})
     col = _col(client, bid, admin_id, type="text", title="אזור")
     _col_rule(client, bid, admin_id, col)
-    before = len(_notes(client, member_id))
+    # Compared by id, not by length: the list is capped at 100, and in a full
+    # run this member already has 100, so a new notice left the length at 100
+    # and read as "nobody was told".
+    before = {n["id"] for n in _notes(client, member_id)}
     _drop_col(client, bid, admin_id, col["id"])
-    after = _notes(client, member_id)
-    assert len(after) > before, "a board admin was not told"
+    fresh = [n for n in _notes(client, member_id) if n["id"] not in before]
+    assert fresh, "a board admin was not told"
     assert any("אזור" in (n.get("body") or "") or "הושהתה" in (n.get("title") or "")
-               for n in after[:3]), after[:2]
+               for n in fresh), fresh[:2]
 
 
 def test_the_suspension_is_written_down(client, admin_id):

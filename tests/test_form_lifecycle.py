@@ -292,7 +292,11 @@ def test_the_checks_cannot_be_walked_around_through_the_api(client, admin_id, gu
                           "created_by": admin_id}, headers=AS(admin_id))
     assert r.status_code == 200
     with Session(cityos_main.engine) as db:
-        t = db.query(M.Task).filter(M.Task.title == "x").first()
+        # The newest "x", not the first: earlier tests in a full run leave
+        # their own items titled "x" on other boards, and `.first()` found one
+        # of those instead of this submission.
+        t = (db.query(M.Task).filter(M.Task.title == "x")
+             .order_by(M.Task.id.desc()).first())
         assert t.board_id == bid, "the submission chose its own board"
 
 

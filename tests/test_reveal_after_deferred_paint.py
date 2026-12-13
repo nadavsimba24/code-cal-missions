@@ -18,6 +18,7 @@ by the deferred paint. The behaviour of the two entry points is the same because
 it is the same code — see Chat.revealOpenRow / Chat.finishReveal.
 """
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -51,7 +52,10 @@ def test_the_half_painted_board_still_calls_back():
 def test_both_ways_in_ask_for_the_same_jump():
     """A notification and a mail link are one behaviour: both open the record
     centred. If one of them stops passing `center`, they drift apart again."""
-    assert SRC.count("Chat.open(taskId,{center:true})") >= 1, \
+    # Matched as a prefix, not the whole call: the deep link later grew a
+    # `task:` it already holds, and an exact-string match read that as the
+    # centring being gone. What matters is that `center:true` is still passed.
+    assert re.search(r"Chat\.open\(taskId,\{center:true[,}]", SRC), \
         "the notification no longer centres the record"
-    assert SRC.count("Chat.open(itemId,{center:true})") >= 1, \
+    assert re.search(r"Chat\.open\(itemId,\{center:true[,}]", SRC), \
         "the deep link no longer centres the record"
