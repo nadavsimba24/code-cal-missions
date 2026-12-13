@@ -3,11 +3,11 @@
 "כמשתמשת במערכת, אני רוצה לחפש סביבה מתוך הרשימה הנפתחת". The search first
 lived in the sidebar's top field with a list hanging from it; on 13.12 she
 asked for it where monday has it — "אני רוצה שהחיפוש יופיע במיקום של הרשומה
-הראשונה" — and for that top field to be kept for the search of the whole
-system. Pinned here:
+הראשונה". The top field stayed behind, disabled, as a placeholder for a search
+of the whole system, and later that day she asked for it removed. Pinned here:
 
-  · the sidebar's top field is the general search's placeholder again:
-    disabled, saying it is coming, and no longer a workspace combobox;
+  · the sidebar has no top search field at all — no disabled placeholder and
+    no workspace combobox hanging from it;
   · the switcher's first row is a field labelled «חיפוש סביבה», an ARIA
     combobox that owns the switcher's own listbox, focused when it opens;
   · typing narrows the rows by "the name contains the text", case folded —
@@ -46,17 +46,10 @@ def _method(name):
     raise AssertionError(name)
 
 
-def _sidebar_field():
-    m = re.search(r'<input id="sb-search"[^>]*>', SRC)
-    assert m, "the sidebar search field is gone"
-    return m.group(0)
-
-
-def test_the_sidebar_field_is_kept_for_the_general_search():
-    f = _sidebar_field()
-    assert "disabled" in f and "בקרוב" in f
-    assert "combobox" not in f and "Env." not in f
-    assert "sb-search-list" not in SRC
+def test_the_sidebar_has_no_top_search_field():
+    assert 'id="sb-search"' not in SRC
+    assert 'class="sb-search"' not in SRC and "sb-search-list" not in SRC
+    assert "חיפוש… (בקרוב)" not in SRC
 
 
 def test_the_switchers_first_row_is_the_workspace_search():
