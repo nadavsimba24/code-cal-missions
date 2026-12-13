@@ -79,8 +79,36 @@ def auth_mode():
 
 _LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]", "0.0.0.0", "host.docker.internal")
 
+# The peers a TCP connection can come from when the caller is this machine.
+# "testclient" is what starlette's TestClient reports as request.client.host —
+# it never opens a socket, and the suite stands in for exactly the local
+# developer this mode exists for. No real socket peer can carry that name.
+_LOOPBACK_PEERS = ("127.0.0.1", "::1", "testclient")
+
+
 def _is_local(request: Request) -> bool:
-    """Is this request being served to the machine the app runs on?"""
+    """Is this request being served to the machine the app runs on?
+
+    It used to be decided by the Host header alone, and the Host header is
+    written by the caller: anyone who could reach the port could send
+    `Host: localhost` and be handed the picker. The socket peer is not the
+    caller's to choose, so it is the deciding test now — loopback only. The
+    Host check stays as a second condition, so a loopback proxy (a tunnel,
+    a port-forward) serving a public hostname still does not count as local.
+
+    And never on Azure App Service, whatever the two say: WEBSITE_SITE_NAME is
+    set by the platform on every Web App, and a front end or sidecar there
+    can reach the app over loopback. A .env that leaked CITYOS_AUTH_MODE=dev
+    into an image must not turn into a door because of how the platform
+    happens to route.
+    """
+    if (os.environ.get("WEBSITE_SITE_NAME") or "").strip():
+        return False
+    peer = (getattr(getattr(request, "client", None), "host", "") or "").strip().lower()
+    if peer.startswith("::ffff:"):              # IPv4-mapped loopback on a dual-stack socket
+        peer = peer[len("::ffff:"):]
+    if peer not in _LOOPBACK_PEERS:
+        return False
     host = (request.headers.get("host") or "").split(":")[0].strip().lower()
     return host in _LOCAL_HOSTS
 

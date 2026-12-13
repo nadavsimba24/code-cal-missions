@@ -186,6 +186,9 @@ _RL_LIMITS = {
     "form":   (int(os.getenv("RL_FORM_MAX", "120")), int(os.getenv("RL_FORM_WINDOW_SEC", "60"))),
     "miss":   (int(os.getenv("RL_FORM_MISS_MAX", "30")), int(os.getenv("RL_FORM_MISS_WINDOW_SEC", "600"))),
     "unauth": (int(os.getenv("RL_UNAUTH_MAX", "120")), int(os.getenv("RL_UNAUTH_WINDOW_SEC", "60"))),
+    # per signed-in user, not per address — see _llm_rate_limit, which re-reads
+    # CITYOS_LLM_RATE_PER_MIN into this slot on every call
+    "llm":    (60, 60),
 }
 _rl_hits = {}
 # How many proxies stand between the internet and this process and APPEND to
@@ -33486,13 +33489,17 @@ AUTOMATION_MONTHLY_QUOTA = int(os.getenv("AUTOMATION_MONTHLY_QUOTA", "20000"))
 FREEZE_MIN_REASON = 10
 
 
-def _require_sys_admin(db, user_id):
+def _require_sys_admin(db, user_id, msg=None):
     """The organisational view is every board's rules at once, including boards
-    the reader was never invited to. That is a system-admin view by definition."""
+    the reader was never invited to. That is a system-admin view by definition.
+
+    `msg` because the gate is now also borrowed by routes that have nothing to
+    do with automations (the audit log, the legacy project module), and a
+    refusal that talks about automations there reads like a bug."""
     if user_id is None:
         return                                     # auth disabled → no per-user gate
     if _ws_role(db, user_id) != "admin":
-        raise HTTPException(403, "רק מנהל מערכת יכול לצפות בניהול האוטומציות הארגוני")
+        raise HTTPException(403, msg or "רק מנהל מערכת יכול לצפות בניהול האוטומציות הארגוני")
 
 
 def _automation_health(db, board, a):
@@ -39542,6 +39549,17 @@ def execute_ai_tool(name: str, args: dict, actor: Optional[int] = None) -> str:
     elif name == "list_projects":
         dept_id = args.get("department_id")
         with Session(engine) as db:
+            # The legacy project module has no membership of its own — a project
+            # belongs to a department, not to anyone's board — so there is no
+            # narrower audience to check against. These tools answered anyone
+            # the chat reached, and create_project wrote where the
+            # /api/projects routes now let only a system admin write. Here the
+            # reads are closed too, because the agent is a door that prompt
+            # injection can open. That is stricter than the HTTP side: GET
+            # /api/projects and its siblings still answer any signed-in user,
+            # budgets included — closing those is a separate decision.
+            if _ws_role(db, actor) != "admin":
+                return "❌ רק מנהל מערכת יכול לגשת לפרויקטים."
             q = db.query(Project)
             if dept_id:
                 q = q.filter(Project.department_id == dept_id)
@@ -39774,6 +39792,9 @@ def execute_ai_tool(name: str, args: dict, actor: Optional[int] = None) -> str:
         priority_str = args.get("priority", "medium")
         manager_name = args.get("manager_name")
         with Session(engine) as db:
+            # see list_projects
+            if _ws_role(db, actor) != "admin":
+                return "❌ רק מנהל מערכת יכול לגשת לפרויקטים."
             dept = db.query(Department).filter(Department.id == dept_id).first()
             if not dept:
                 dept_id = 1
@@ -39808,6 +39829,9 @@ def execute_ai_tool(name: str, args: dict, actor: Optional[int] = None) -> str:
     elif name == "get_project_detail":
         project_id = args.get("project_id")
         with Session(engine) as db:
+            # see list_projects
+            if _ws_role(db, actor) != "admin":
+                return "❌ רק מנהל מערכת יכול לגשת לפרויקטים."
             p = db.query(Project).filter(Project.id == project_id).first()
             if not p:
                 return f"❌ פרויקט {project_id} לא נמצא."
@@ -39850,6 +39874,41 @@ def execute_ai_tool(name: str, args: dict, actor: Optional[int] = None) -> str:
     return f"❌ פונקציה '{name}' לא מוכרת."
 
 
+# ── the AI budget ────────────────────────────────────────────────────
+# Every call to /api/ai/query and to the page-agent proxy is a paid call to
+# DeepSeek on the organisation's key, and neither had any limit: one signed-in
+# account (or one script holding its session) could loop on them and spend the
+# month's budget in an afternoon. The two share one bucket because they spend
+# the same money. Keyed by the user id the transport resolved, never by
+# address — an office behind one NAT is many people, and one person with many
+# tabs is still one budget.
+#
+# CITYOS_LLM_RATE_PER_MIN is read on EVERY call (and written into _RL_LIMITS
+# so the shared sliding-window helpers see it), not once at import: a test can
+# monkeypatch the environment, and an operator can tighten it without
+# guessing whether the process picked the value up. 0 turns the limit off,
+# the same as every other bucket; a value that is not a number falls back to
+# the default rather than failing every AI request.
+# 60, not 30: page-agent runs up to 40 steps for one task, one proxy call
+# each, so 30 a minute cut an ordinary task off in the middle.
+LLM_RATE_DEFAULT_PER_MIN = 60
+LLM_RATE_WINDOW_SEC = 60
+
+
+def _llm_rate_limit(actor_id):
+    try:
+        limit = int(os.getenv("CITYOS_LLM_RATE_PER_MIN", str(LLM_RATE_DEFAULT_PER_MIN)))
+    except ValueError:
+        limit = LLM_RATE_DEFAULT_PER_MIN
+    _RL_LIMITS["llm"] = (limit, LLM_RATE_WINDOW_SEC)
+    key = str(actor_id)
+    wait = _rl_retry_after("llm", key)
+    if wait:
+        raise HTTPException(429, "יותר מדי בקשות לעוזר ה-AI — נסו שוב בעוד מעט",
+                            headers={"Retry-After": str(wait)})
+    _rl_record("llm", key)
+
+
 @app.post("/api/ai/query")
 def ai_query(data: dict, actor_id: int = Depends(current_user_id)):
     """CODE-CAL MISSIONS agent — DeepSeek (cloud) with tool calling, Gemini fallback, or local Ollama."""
@@ -39881,6 +39940,9 @@ def ai_query(data: dict, actor_id: int = Depends(current_user_id)):
         # DeepSeek with tool calling
         if not deepseek_key:
             return {"response": "קרמר לא זמין כרגע (מפתח חסר).", "success": False, "model": model}
+        # charged here, just before the first paid call, and outside the try
+        # below: its `except Exception` would swallow the 429 into a 200
+        _llm_rate_limit(actor_id)
         try:
             import httpx
             messages = [
@@ -39998,6 +40060,7 @@ def ai_query(data: dict, actor_id: int = Depends(current_user_id)):
         # Gemini (elaine) — no tool calling, just Q&A
         if not gemini_key:
             return {"response": "איליין לא זמינה כרגע (מפתח חסר).", "success": False, "model": model, "tool_calls": []}
+        _llm_rate_limit(actor_id)                   # Gemini, and its DeepSeek fallback
         import httpx, time
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
         combined = prompt
@@ -40049,8 +40112,10 @@ def ai_query(data: dict, actor_id: int = Depends(current_user_id)):
                 pass
         return {"response": f"איליין לא זמינה (מוגבל): {last_error}", "success": False, "model": model, "tool_calls": []}
 
-    # Local Ollama models — no tool calling
+    # Local Ollama models — no tool calling. No bill, but two minutes of the
+    # server's CPU per call, so the same budget holds.
     full_prompt = f"{system}\n\nContext: {context}\n\nQuestion: {prompt}\n\nAnswer:"
+    _llm_rate_limit(actor_id)
     try:
         result = subprocess.run(
             ["ollama", "run", model, full_prompt],
@@ -40087,22 +40152,75 @@ def ai_models():
         pass
     return {"models": models, "available": bool(models), "default": default}
 
+LLM_PROXY_MAX_BODY = 200 * 1024
+LLM_PROXY_MAX_TOKENS = 4096
+LLM_PROXY_KEYS = frozenset((
+    "model", "messages", "temperature", "top_p", "max_tokens", "stream", "stop",
+    "tools", "tool_choice", "response_format", "presence_penalty",
+    "frequency_penalty", "n",
+    # page-agent sends false so the model answers with one tool call per turn;
+    # dropping it would let DeepSeek batch calls the agent loop does not expect
+    "parallel_tool_calls",
+))
+
+
 @app.post("/api/llm/v1/chat/completions")
 async def llm_proxy(request: Request, actor_id: int = Depends(current_user_id)):
     """Server-side LLM proxy so in-browser clients (e.g. page-agent) can use the
     model WITHOUT ever seeing the API key. Frontend sets baseURL=/api/llm/v1 and a
     dummy apiKey; the real DEEPSEEK_API_KEY is injected here, server-side only."""
     import httpx
+    import json as _json
     key = os.environ.get("DEEPSEEK_API_KEY")
     if not key:
         raise HTTPException(503, "שירות ה-AI אינו מוגדר בשרת")
+    # The body used to be forwarded almost as it came, so the browser decided
+    # how much of the organisation's key a request spent: n=50 completions,
+    # max_tokens in the hundreds of thousands, a multi-megabyte "conversation".
+    # The size is refused before the body is held: a declared Content-Length
+    # past the limit is refused without reading a byte, and a body that
+    # declares nothing (chunked) or declares less than it sends is read in
+    # pieces and dropped the moment it passes the limit — request.body() would
+    # have buffered all of it first, which is the cost being refused.
+    too_big = HTTPException(413, "הבקשה לעוזר ה-AI גדולה מדי")
     try:
-        payload = await request.json()
+        declared = int(request.headers.get("content-length") or -1)
+    except ValueError:
+        declared = -1
+    if declared > LLM_PROXY_MAX_BODY:
+        raise too_big
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > LLM_PROXY_MAX_BODY:
+            raise too_big
+        chunks.append(chunk)
+    raw = b"".join(chunks)
+    try:
+        payload = _json.loads(raw) if raw else {}
     except Exception:
         payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    # Only the keys of an OpenAI chat request travel on. page-agent (the one
+    # client of this route) sends model, messages, tools, tool_choice,
+    # temperature, parallel_tool_calls and a `thinking` switch — the last is
+    # dropped on purpose: the model is forced to deepseek-chat below, which
+    # does not think, so the switch has nothing to switch.
+    payload = {k: v for k, v in payload.items() if k in LLM_PROXY_KEYS}
+    if "max_tokens" in payload:
+        try:
+            payload["max_tokens"] = max(1, min(int(payload["max_tokens"]), LLM_PROXY_MAX_TOKENS))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "max_tokens חייב להיות מספר")
+    if "n" in payload:
+        payload["n"] = 1                            # one answer per request, one charge
     payload["model"] = "deepseek-chat"              # force a supported model
     if payload.get("tool_choice") == "required":     # DeepSeek rejects 'required'
         payload["tool_choice"] = "auto"
+    # charged last, once the request is one that will actually be sent: a 503,
+    # 413 or 400 costs nothing, so it does not spend the person's budget
+    _llm_rate_limit(actor_id)
     try:
         async with httpx.AsyncClient(timeout=120) as client:
             r = await client.post(
@@ -40158,18 +40276,67 @@ def ai_train(data: dict, actor_id: int = Depends(current_user_id)):
 
 _IFC_CACHE = {}
 
+
+def _bim_scope(db, board_id, user_id, load_tasks=True):
+    """The items a BIM model may be built from for this person, and the key
+    its cached model lives under.
+
+    These routes used to build from every item in the system (or from any
+    board id named in the query string) and to answer from whichever model
+    anybody had generated last, so a member could read titles, descriptions
+    and locations of boards they were never invited to — the shared cache
+    leaked them even to a caller who named no board at all. The answer is now
+    the board's own membership when a board is named, and the boards this
+    person can see when none is. Inside that, an item is left out exactly when
+    _item_perm says "none" for this person: a per-item "none" override shuts
+    any role out of that item — an editor's, a viewer's, a board admin's —
+    and an assigned_only member is cut to their own items besides, the same
+    as their board shows them. A model of the board is the board's items, so
+    it is cut the way the board is.
+
+    The cache key carries the user as well as the board: two members of one
+    board can be shown different items, and a model is the items it was built
+    from.
+
+    load_tasks=False checks the access and names the key without reading a
+    single item — a cache lookup has no use for them, and "every board you can
+    see" is every item in the system for an admin."""
+    if board_id:
+        board, role = _board_role_or_403(db, board_id, user_id)
+        if not load_tasks:
+            return [], board.name or "Board", f"board_{board_id}_u{user_id}"
+        tasks = db.query(Task).filter(Task.board_id == board_id).all()
+        sc = _assign_scope(db, board, user_id) if role in ASSIGNED_ROLES else None
+        tasks = [t for t in tasks if _item_perm(t, user_id, role, sc) != "none"]
+        return tasks, board.name or "Board", f"board_{board_id}_u{user_id}"
+    if not load_tasks:
+        return [], "All CityOS Tasks", f"board_all_u{user_id}"
+    visible = _visible_board_ids(db, user_id)
+    tasks = (db.query(Task).filter(Task.is_archived == False, Task.board_id.in_(visible)).all()
+             if visible else [])
+    # The same cut as the single board, without asking _board_role once per
+    # board: outside assigned_only, the only way _item_perm answers "none" is
+    # an override saying so (no other role's default is "none"), so the
+    # override is read off the row; the assigned_only boards are cut by
+    # _assigned_only_ids, which applies the overrides as well as the scope.
+    uid_key = str(user_id)
+    tasks = [t for t in tasks if (t.permissions or {}).get(uid_key) != "none"]
+    narrow = {bid: _assigned_only_ids(db, bid, user_id)
+              for bid in _assigned_only_boards(db, user_id) if bid in visible}
+    if narrow:
+        tasks = [t for t in tasks if t.board_id not in narrow or t.id in narrow[t.board_id]]
+    return tasks, "All CityOS Tasks", f"board_all_u{user_id}"
+
+
 @app.get("/api/bim/generate")
-def bim_generate(board_id: Optional[int] = None):
+def bim_generate(board_id: Optional[int] = None, user_id: int = Depends(current_user_id)):
     """Generate IFC model from board tasks."""
-    from bim_bridge import IFCBuilder
     with Session(engine) as db:
-        if board_id:
-            tasks = db.query(Task).filter(Task.board_id == board_id).all()
-            board_name = db.query(Board.name).filter(Board.id == board_id).scalar() or "Board"
-        else:
-            tasks = db.query(Task).filter(Task.is_archived == False).all()
-            board_name = "All CityOS Tasks"
-        
+        # scoped before the IFC library is even imported: a refusal must not
+        # depend on whether ifcopenshell happens to be installed
+        tasks, board_name, cache_key = _bim_scope(db, board_id, user_id)
+        from bim_bridge import IFCBuilder
+
         builder = IFCBuilder(f"CityOS BIM - {board_name}")
         task_list = []
         for t in tasks:
@@ -40181,13 +40348,13 @@ def bim_generate(board_id: Optional[int] = None):
             })
         
         count = builder.generate_from_tasks(task_list)
-        ifc_path = f"/tmp/cityos_bim_board_{board_id or 'all'}.ifc"
+        ifc_path = f"/tmp/cityos_bim_{cache_key}.ifc"
         builder.save(ifc_path)
         
         # Generate BCF topics
         topics = builder.generate_bcf(task_list)
         
-        _IFC_CACHE[f"board_{board_id or 'all'}"] = {
+        _IFC_CACHE[cache_key] = {
             "path": ifc_path,
             "elements": len(task_list),
             "ifc_elements": count,
@@ -40202,30 +40369,37 @@ def bim_generate(board_id: Optional[int] = None):
         }
 
 @app.get("/api/bim/viewer-data")
-def bim_viewer_data():
+def bim_viewer_data(board_id: Optional[int] = None, user_id: int = Depends(current_user_id)):
     """Get IFC data as Three.js-compatible JSON."""
+    # Access first, and without reading an item: a cached model is answered
+    # from the cache, and "every board you can see" is every item in the
+    # system for an admin — read only when there is a model to build.
+    with Session(engine) as db:
+        _tasks, _name, cache_key = _bim_scope(db, board_id, user_id, load_tasks=False)
     from bim_bridge import IFCBuilder
     import ifcopenshell, ifcopenshell.geom
     
-    # Use latest generated IFC file
-    bims = [v for k, v in _IFC_CACHE.items() if os.path.exists(v.get("path", ""))]
+    # This person's own model for this scope, generated if there is none yet —
+    # never "the latest model anyone generated", which is what this used to be.
+    cached = _IFC_CACHE.get(cache_key)
+    bims = [cached] if cached and os.path.exists(cached.get("path", "")) else []
+    task_list = []
     if not bims:
-        # Generate a default one
         with Session(engine) as db:
-            tasks = db.query(Task).filter(Task.is_archived == False).all()
+            tasks, _name, cache_key = _bim_scope(db, board_id, user_id)
             task_list = [{
                 "id": t.id, "title": t.title,
                 "location_lat": t.location_lat, "location_lng": t.location_lng,
                 "priority": t.priority.value if hasattr(t.priority, 'value') else t.priority,
                 "status": t.status.value if hasattr(t.status, 'value') else t.status,
-            } for t in tasks if t.location_lat]
-            if task_list:
-                builder = IFCBuilder("CityOS BIM Viewer")
-                builder.generate_from_tasks(task_list)
-                ifc_path = "/tmp/cityos_bim_viewer.ifc"
-                builder.save(ifc_path)
-                _IFC_CACHE["viewer"] = {"path": ifc_path}
-                bims = [_IFC_CACHE["viewer"]]
+            } for t in tasks if t.location_lat and not t.is_archived]
+    if not bims and task_list:
+        builder = IFCBuilder("CityOS BIM Viewer")
+        builder.generate_from_tasks(task_list)
+        ifc_path = f"/tmp/cityos_bim_viewer_{cache_key}.ifc"
+        builder.save(ifc_path)
+        _IFC_CACHE.setdefault(cache_key, {})["path"] = ifc_path
+        bims = [_IFC_CACHE[cache_key]]
     
     if bims:
         try:
@@ -40260,11 +40434,13 @@ def bim_viewer_data():
     return {"objects": [], "count": 0}
 
 @app.get("/api/bim/bcf-topics")
-def bim_bcf_topics():
+def bim_bcf_topics(board_id: Optional[int] = None, user_id: int = Depends(current_user_id)):
     """Get BCF topics for the current BIM model."""
-    for k, v in _IFC_CACHE.items():
-        if "bcf_topics" in v:
-            return {"topics": v["bcf_topics"], "board": k}
+    with Session(engine) as db:
+        _tasks, _name, cache_key = _bim_scope(db, board_id, user_id, load_tasks=False)
+    v = _IFC_CACHE.get(cache_key) or {}
+    if "bcf_topics" in v:
+        return {"topics": v["bcf_topics"], "board": cache_key}
     return {"topics": []}
 
 # ── CEO Dashboard — City-Wide Command Center ─────────────────────────
@@ -40518,9 +40694,29 @@ def get_work_plan(wp_id: int):
             "departments": dept_breakdown,
         }
 
+# ── the legacy work-plan / project module ───────────────────────────
+# Annual work plans, projects, their steps, budgets, approvals, change
+# requests, KPIs, dependencies and documents. None of it belongs to a board,
+# so none of it has a membership to check against — and its write routes
+# checked nothing at all: any signed-in user could create projects, move
+# budgets, approve an approval step or delete a dependency, and two of them
+# took "who did this" from the body. Until the module has an audience of its
+# own, a write is a system admin's. Two SPA screens still post here — the
+# approvals view's approve button and the work-plan view's "תובנות AI" — and
+# for anyone else they now answer 403 where they used to act.
+#
+# Approvals included. An approval names an organisational role ("גזבר",
+# "מנכ\"ל") as free text, and no user row carries anything it could be
+# compared with — User.role is admin/member/viewer, User.title is whatever
+# was typed. Matching the two by string would let anybody whose title was
+# typed as "גזבר" approve the treasurer's step, which is worse than no match.
+LEGACY_ADMIN_ONLY = "רק מנהל מערכת יכול לשנות תוכניות עבודה ופרויקטים"
+
+
 @app.post("/api/work-plans")
 def create_work_plan(data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         wp = AnnualWorkPlan(
             organization_id=data.get("organization_id", 1),
             name=data.get("name", "תוכנית עבודה"),
@@ -40673,6 +40869,7 @@ def get_project(project_id: int):
 @app.post("/api/projects")
 def create_project(data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         status_val = data.get("status", "draft")
         try:
             p_status = ProjectStatus(status_val)
@@ -40712,6 +40909,7 @@ def create_project(data: dict, actor_id: int = Depends(current_user_id)):
 @app.patch("/api/projects/{project_id}")
 def update_project(project_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         p = db.query(Project).filter(Project.id == project_id).first()
         if not p:
             raise HTTPException(404, "Project not found")
@@ -40748,8 +40946,9 @@ def update_project(project_id: int, data: dict, actor_id: int = Depends(current_
         return {"id": p.id, "status": "updated"}
 
 @app.post("/api/projects/{project_id}/recalculate")
-def recalculate_project_budget(project_id: int):
+def recalculate_project_budget(project_id: int, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         p = db.query(Project).filter(Project.id == project_id).first()
         if not p:
             raise HTTPException(404)
@@ -40784,8 +40983,9 @@ def list_steps(project_id: int):
         } for s in steps]
 
 @app.post("/api/projects/{project_id}/steps")
-def create_step(project_id: int, data: dict):
+def create_step(project_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         step = ProjectStep(
             project_id=project_id,
             name=data.get("name", "שלב חדש"),
@@ -40803,8 +41003,9 @@ def create_step(project_id: int, data: dict):
         return {"id": step.id, "status": "created"}
 
 @app.patch("/api/steps/{step_id}")
-def update_step(step_id: int, data: dict):
+def update_step(step_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         s = db.query(ProjectStep).filter(ProjectStep.id == step_id).first()
         if not s:
             raise HTTPException(404)
@@ -40853,8 +41054,9 @@ def list_budget_items(project_id: int):
         }
 
 @app.post("/api/projects/{project_id}/budget-items")
-def create_budget_item(project_id: int, data: dict):
+def create_budget_item(project_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         item_type_str = data.get("item_type", "other")
         try:
             item_type = BudgetItemType(item_type_str)
@@ -40954,8 +41156,9 @@ def list_approvals(entity_type: Optional[str] = None, entity_id: Optional[int] =
         } for a in approvals]
 
 @app.post("/api/approvals")
-def create_approval_chain(data: dict):
+def create_approval_chain(data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         roles = data.get("approver_roles", [])
         created = []
         for i, role in enumerate(roles):
@@ -40981,6 +41184,7 @@ def create_approval_chain(data: dict):
 @app.post("/api/approvals/{approval_id}/approve")
 def approve_step(approval_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         a = db.query(Approval).filter(Approval.id == approval_id).first()
         if not a:
             raise HTTPException(404)
@@ -41060,8 +41264,9 @@ def list_change_requests(project_id: Optional[int] = None, status: Optional[str]
         } for cr in crs]
 
 @app.post("/api/change-requests")
-def create_change_request(data: dict):
+def create_change_request(data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         try:
             cr_status = ChangeRequestStatus(data.get("status", "submitted"))
         except ValueError:
@@ -41073,7 +41278,9 @@ def create_change_request(data: dict):
             amount_change=data.get("amount_change", 0),
             reason=data.get("reason", ""),
             status=cr_status,
-            requested_by=data.get("requested_by"),
+            # whoever is signed in files the request — a body value naming
+            # someone else is how a request got filed under another person's name
+            requested_by=actor_id,
         )
         db.add(cr)
         db.commit()
@@ -41083,6 +41290,7 @@ def create_change_request(data: dict):
 @app.patch("/api/change-requests/{cr_id}")
 def update_change_request(cr_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         cr = db.query(ChangeRequest).filter(ChangeRequest.id == cr_id).first()
         if not cr:
             raise HTTPException(404)
@@ -41120,8 +41328,9 @@ def list_kpis(project_id: Optional[int] = None, work_plan_id: Optional[int] = No
         } for k in kpis]
 
 @app.post("/api/kpis")
-def create_kpi(data: dict):
+def create_kpi(data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         kpi = KPI(
             project_id=data.get("project_id"),
             work_plan_id=data.get("work_plan_id"),
@@ -41138,8 +41347,9 @@ def create_kpi(data: dict):
         return {"id": kpi.id, "status": "created"}
 
 @app.patch("/api/kpis/{kpi_id}")
-def update_kpi(kpi_id: int, data: dict):
+def update_kpi(kpi_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         k = db.query(KPI).filter(KPI.id == kpi_id).first()
         if not k:
             raise HTTPException(404)
@@ -41184,8 +41394,9 @@ def list_dependencies(project_id: Optional[int] = None):
         return result
 
 @app.post("/api/dependencies")
-def create_dependency(data: dict):
+def create_dependency(data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         try:
             dep_type = DependencyType(data.get("dependency_type", "finish_to_start"))
         except ValueError:
@@ -41204,8 +41415,9 @@ def create_dependency(data: dict):
         return {"id": dep.id, "status": "created"}
 
 @app.delete("/api/dependencies/{dep_id}")
-def delete_dependency(dep_id: int):
+def delete_dependency(dep_id: int, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         dep = db.query(Dependency).filter(Dependency.id == dep_id).first()
         if not dep:
             raise HTTPException(404)
@@ -41234,8 +41446,9 @@ def list_documents(project_id: int):
         return {"documents": grouped, "total": len(docs)}
 
 @app.post("/api/projects/{project_id}/documents")
-def create_document(project_id: int, data: dict):
+def create_document(project_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         try:
             doc_type = DocumentType(data.get("document_type", "other"))
         except ValueError:
@@ -41247,7 +41460,7 @@ def create_document(project_id: int, data: dict):
             description=data.get("description"),
             file_url=data.get("file_url"),
             file_size=data.get("file_size"),
-            uploaded_by=data.get("uploaded_by"),
+            uploaded_by=actor_id,           # the signed-in user, never the body's say-so
         )
         db.add(doc)
         db.commit()
@@ -41257,8 +41470,15 @@ def create_document(project_id: int, data: dict):
 # ── 10. Audit Log ────────────────────────────────────────────────────
 
 @app.get("/api/audit-log")
-def list_audit_log(entity_type: Optional[str] = None, entity_id: Optional[int] = None, limit: int = 50):
+def list_audit_log(entity_type: Optional[str] = None, entity_id: Optional[int] = None, limit: int = 50,
+                   user_id: int = Depends(current_user_id)):
+    # The table holds every board's change history — old and new values,
+    # titles, who changed what — and this filtered it by nothing but the
+    # query string, so any signed-in user could read boards they were never
+    # invited to. The SPA does not call it; it is an operator's tool, and the
+    # operator is the system admin.
     with Session(engine) as db:
+        _require_sys_admin(db, user_id, "רק מנהל מערכת יכול לצפות ביומן הביקורת")
         q = db.query(AuditLog)
         if entity_type:
             q = q.filter(AuditLog.entity_type == entity_type)
@@ -41527,6 +41747,7 @@ def gantt_data(work_plan_id: Optional[int] = None):
 @app.post("/api/ai/project-insights/{project_id}")
 def ai_project_insights(project_id: int, actor_id: int = Depends(current_user_id)):
     with Session(engine) as db:
+        _require_sys_admin(db, actor_id, LEGACY_ADMIN_ONLY)
         p = db.query(Project).filter(Project.id == project_id).first()
         if not p:
             raise HTTPException(404, "Project not found")
