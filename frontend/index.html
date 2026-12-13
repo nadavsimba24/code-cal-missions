@@ -1746,6 +1746,9 @@ body.coldragging .col-grip{opacity:1}
 .sw-cell{width:24px;height:24px;border-radius:6px;border:1px solid rgba(0,0,0,.14);cursor:pointer;padding:0;transition:transform .1s}
 .sw-cell:hover{transform:scale(1.15)}
 .sw-cell.on{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--primary)}
+.sw-cell.on{cursor:default}
+.sw-cell.used{opacity:.22;cursor:not-allowed}
+.sw-cell:disabled:hover{transform:none}
 .st-lbl{flex:1;border:1px solid var(--border-strong);border-radius:6px;padding:7px 9px;font-family:inherit;font-size:13.5px}
 .st-del{width:32px;height:30px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--red,#e2445c);cursor:pointer}
 .st-del:disabled{opacity:.35;cursor:default;color:var(--text-muted)}
@@ -25508,20 +25511,60 @@ function swatchBtn(pfx,i,color){
   return `<button type="button" class="sw-btn" id="sw-${pfx}-${i}" data-color="${c}" title="בחר צבע"
     aria-label="בחר צבע" style="background:${c}" onclick="swatchPop(event,'${pfx}',${i})"></button>`;
 }
+/* The draft behind each editor, so the grid can see what the other rows wear.
+   The drafts are `let` bindings and not on window, hence the getters. */
+const SWATCH_DRAFT={cs:()=>_csDraft,st:()=>_stDraft,pr:()=>_prDraft};
+/* Colours worn by the OTHER rows of the same editor. Two statuses in one colour
+   read as one status on the board — the pill is recognised by its colour long
+   before its word is read — so a colour already taken is not offered again. */
+function swatchTaken(pfx,i){
+  const d=(SWATCH_DRAFT[pfx]&&SWATCH_DRAFT[pfx]())||[];
+  return new Set(d.filter((_,j)=>j!==i).map(s=>String(s.color||'').toUpperCase()));
+}
 function swatchPop(e,pfx,i){
   e.preventDefault(); e.stopPropagation();
   const btn=e.currentTarget, cur=(btn.dataset.color||'').toUpperCase();
+  const taken=swatchTaken(pfx,i);
   // A colour saved before this list existed still shows on the button, but it
   // matches nothing in the grid — the next pick brings it onto the palette.
-  openCellPop(btn,STATUS_PALETTE.map(c=>
-    `<button type="button" class="sw-cell${c===cur?' on':''}" style="background:${c}"
-       title="${c}" onclick="swatchPick('${pfx}',${i},'${c}')"></button>`).join(''),'sw-pop');
+  // The row's own colour is marked and not pressable (picking it changes
+  // nothing); a colour another row wears is drawn faded and disabled.
+  openCellPop(btn,STATUS_PALETTE.map(c=>{
+    const on=c===cur, used=!on&&taken.has(c);
+    return `<button type="button" class="sw-cell${on?' on':''}${used?' used':''}" style="background:${c}"
+       title="${used?'הצבע כבר בשימוש':c}" ${on||used?'disabled aria-disabled="true"':''}
+       onclick="swatchPick('${pfx}',${i},'${c}')"></button>`;}).join(''),'sw-pop');
 }
 function swatchPick(pfx,i,color){
+  // Said again here for every way in that is not the enabled grid cell.
+  if(swatchTaken(pfx,i).has(String(color).toUpperCase())){toast('הצבע כבר בשימוש בסטטוס אחר');return;}
   const set=window[SWATCH_SET[pfx]]; if(set)set(i,'color',color);
   const b=document.getElementById(`sw-${pfx}-${i}`);
   if(b){ b.style.background=color; b.dataset.color=color; }   // no re-render → the label inputs keep what was typed
   closeCellPops();
+}
+/* Every add, move and removal in these editors redraws the whole modal, and
+   showModal replaces its contents — so the list used to jump back to its top
+   each time. On a column with twenty statuses that threw the person away from
+   the row they had just added, to hunt for it at the bottom again. The scroll
+   is carried across the redraw, and after an add the new row is brought into
+   view with its name selected, ready to be typed over. */
+function _vocabRedraw(render,focusIdx){
+  const pos=()=>{const m=document.getElementById('modal');return [m,m&&m.querySelector('.mbody')];};
+  const [m0,b0]=pos(), top=[m0?m0.scrollTop:0,b0?b0.scrollTop:0];
+  render();
+  const [m,b]=pos();
+  if(m)m.scrollTop=top[0]; if(b)b.scrollTop=top[1];
+  if(focusIdx==null||!b)return;
+  const row=b.querySelectorAll('.st-row')[focusIdx]; if(!row)return;
+  row.scrollIntoView({block:'nearest'});
+  const inp=row.querySelector('.st-lbl');
+  if(inp){inp.focus({preventScroll:true});inp.select();}
+}
+/* A colour for a new row: the first on the palette that no row wears yet. */
+function _vocabFreeColor(draft){
+  const used=new Set(draft.map(s=>String(s.color||'').toUpperCase()));
+  return STATUS_PALETTE.find(c=>!used.has(c))||STATUS_PALETTE[0];
 }
 /* ===== "יש בו שימוש" — how many items wear each status =====
    Asked of the server rather than counted here. The board in the tab is one
@@ -25599,20 +25642,19 @@ function _renderColStatusModal(){
     </div>`);
 }
 function _csSet(i,k,v){if(_csDraft[i])_csDraft[i][k]=v;}          // no re-render → inputs keep focus
-function _csMove(i,d){const j=i+d;if(j<0||j>=_csDraft.length)return;const t=_csDraft[i];_csDraft[i]=_csDraft[j];_csDraft[j]=t;_renderColStatusModal();}
+function _csMove(i,d){const j=i+d;if(j<0||j>=_csDraft.length)return;const t=_csDraft[i];_csDraft[i]=_csDraft[j];_csDraft[j]=t;_vocabRedraw(_renderColStatusModal);}
 function _csRemove(i){
   if(_csDraft.length<=1)return;
   // The bin is disabled for a status in use; this is the same rule said again
   // for every way into the function that is not that button.
   const n=_csUse[(_csDraft[i]||{}).id]||0;
   if(n>0){toast(`לא ניתן למחוק סטטוס שיש בו שימוש — ${n} פריטים משתמשים בו`);return;}
-  _csDraft.splice(i,1);_renderColStatusModal();
+  _csDraft.splice(i,1);_vocabRedraw(_renderColStatusModal);
 }
 function _csAdd(){
   if(_csDraft.length>=STATUS_COL_MAX)return;
-  const used=new Set(_csDraft.map(s=>String(s.color||'').toUpperCase()));
-  _csDraft.push({label:'סטטוס חדש',color:STATUS_PALETTE.find(c=>!used.has(c))||STATUS_PALETTE[0],orig:null});
-  _renderColStatusModal();
+  _csDraft.push({label:'סטטוס חדש',color:_vocabFreeColor(_csDraft),orig:null});
+  _vocabRedraw(_renderColStatusModal,_csDraft.length-1);
 }
 async function _csSave(){
   const colId=_csCol, seen=new Set(), opts=[], ren=new Map();
@@ -25742,26 +25784,27 @@ function _renderStatusModal(){
     </div>`);
 }
 function _stSet(i,k,v){if(_stDraft[i])_stDraft[i][k]=v;}         // no re-render → inputs keep focus
-function _stMove(i,d){const j=i+d;if(j<0||j>=_stDraft.length)return;const t=_stDraft[i];_stDraft[i]=_stDraft[j];_stDraft[j]=t;_renderStatusModal();}
+function _stMove(i,d){const j=i+d;if(j<0||j>=_stDraft.length)return;const t=_stDraft[i];_stDraft[i]=_stDraft[j];_stDraft[j]=t;_vocabRedraw(_renderStatusModal);}
 function _stRemove(i){
   if(_stDraft.length<=1)return;
   const n=_stUse[(_stDraft[i]||{}).key]||0;
   if(n>0){toast(`לא ניתן למחוק סטטוס שיש בו שימוש — ${n} פריטים משתמשים בו`);return;}
-  _stDraft.splice(i,1);_renderStatusModal();
+  _stDraft.splice(i,1);_vocabRedraw(_renderStatusModal);
 }
 function _stAdd(){
   if(_stDraft.length>=BOARD_STATUS_MAX)return;
   const used=new Set(_stDraft.map(s=>s.key));
   const nx=STATUS_ALL.find(s=>!used.has(s.key));      // use up the seven engine values first
-  if(nx){ _stDraft.push({key:nx.key,label:nx.he,color:nx.c,base:nx.key}); }
+  // The engine value keeps its own colour unless another row already wears it.
+  if(nx){ const taken=_stDraft.some(s=>String(s.color||'').toUpperCase()===String(nx.c).toUpperCase());
+    _stDraft.push({key:nx.key,label:nx.he,color:taken?_vocabFreeColor(_stDraft):nx.c,base:nx.key}); }
   else{
     // Beyond those seven the status is the board's own: it is stored against an
     // engine value so the kanban and the automations keep working, but that is
     // an implementation detail — nothing in the editor exposes it.
-    const pal=STATUS_PALETTE.filter(c=>!_stDraft.some(s=>String(s.color||'').toUpperCase()===c));
-    _stDraft.push({key:'',label:'סטטוס חדש',color:pal[0]||STATUS_PALETTE[0],base:'in_progress'});
+    _stDraft.push({key:'',label:'סטטוס חדש',color:_vocabFreeColor(_stDraft),base:'in_progress'});
   }
-  _renderStatusModal();
+  _vocabRedraw(_renderStatusModal,_stDraft.length-1);
 }
 async function _stSave(){
   const payload=_stDraft.map(s=>({key:s.key||undefined,label:(s.label||'').trim()||'סטטוס',color:s.color,base:s.base}));
@@ -25816,18 +25859,18 @@ function _renderPriorityModal(){
     </div>`);
 }
 function _prSet(i,k,v){if(_prDraft[i])_prDraft[i][k]=v;}         // no re-render → inputs keep focus
-function _prMove(i,d){const j=i+d;if(j<0||j>=_prDraft.length)return;const t=_prDraft[i];_prDraft[i]=_prDraft[j];_prDraft[j]=t;_renderPriorityModal();}
-function _prRemove(i){if(_prDraft.length<=1)return;_prDraft.splice(i,1);_renderPriorityModal();}
+function _prMove(i,d){const j=i+d;if(j<0||j>=_prDraft.length)return;const t=_prDraft[i];_prDraft[i]=_prDraft[j];_prDraft[j]=t;_vocabRedraw(_renderPriorityModal);}
+function _prRemove(i){if(_prDraft.length<=1)return;_prDraft.splice(i,1);_vocabRedraw(_renderPriorityModal);}
 function _prAdd(){
   if(_prDraft.length>=BOARD_PRIORITY_MAX)return;
   const used=new Set(_prDraft.map(s=>s.key));
   const nx=PRIORITY_ALL.find(s=>!used.has(s.key));    // use up the five engine values first
-  if(nx){ _prDraft.push({key:nx.key,label:nx.he,color:nx.c,base:nx.key}); }
+  if(nx){ const taken=_prDraft.some(s=>String(s.color||'').toUpperCase()===String(nx.c).toUpperCase());
+    _prDraft.push({key:nx.key,label:nx.he,color:taken?_vocabFreeColor(_prDraft):nx.c,base:nx.key}); }
   else{
-    const pal=STATUS_PALETTE.filter(c=>!_prDraft.some(s=>String(s.color||'').toUpperCase()===c));
-    _prDraft.push({key:'',label:'עדיפות חדשה',color:pal[0]||STATUS_PALETTE[0],base:'medium'});
+    _prDraft.push({key:'',label:'עדיפות חדשה',color:_vocabFreeColor(_prDraft),base:'medium'});
   }
-  _renderPriorityModal();
+  _vocabRedraw(_renderPriorityModal,_prDraft.length-1);
 }
 async function _prSave(){
   const payload=_prDraft.map(s=>({key:s.key||undefined,label:(s.label||'').trim()||'עדיפות',color:s.color,base:s.base}));

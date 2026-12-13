@@ -51,6 +51,8 @@ function base(extra){
     esc,
     swatchBtn: () => '<button class="sw-btn"></button>',
     showModal: h => { env.painted = h; },
+    // the scroll-keeping wrapper around a redraw; here it only redraws
+    _vocabRedraw: render => render(),
     toast: m => { env.toasts.push(m); },
     toasts: [],
     painted: '',
