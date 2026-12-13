@@ -25517,9 +25517,45 @@ const SWATCH_DRAFT={cs:()=>_csDraft,st:()=>_stDraft,pr:()=>_prDraft};
 /* Colours worn by the OTHER rows of the same editor. Two statuses in one colour
    read as one status on the board — the pill is recognised by its colour long
    before its word is read — so a colour already taken is not offered again. */
+/* The palette colour a saved colour READS as. Comparing codes alone was not
+   enough: a status imported from monday, or saved before the palette, wears
+   #00c875 — off the list, but on screen it is #1AC877 exactly, so the grid
+   offered "another" green that nobody could tell apart, and QA caught it.
+   An off-palette colour is therefore counted as its nearest palette colour.
+   Palette colours are never snapped to each other — #9BADBC and #9D99B8 are
+   two entries of the list, and both stay available. */
+function paletteKey(c){
+  const u=safeColor(c).toUpperCase();
+  if(STATUS_PALETTE.includes(u))return u;
+  const rgb=x=>[1,3,5].map(k=>parseInt(x.slice(k,k+2),16));
+  const [r,g,b]=rgb(u);
+  let best=STATUS_PALETTE[0], bd=Infinity;
+  for(const p of STATUS_PALETTE){
+    const [pr,pg,pb]=rgb(p), d=(r-pr)**2+(g-pg)**2+(b-pb)**2;
+    if(d<bd){bd=d;best=p;}
+  }
+  return best;
+}
 function swatchTaken(pfx,i){
   const d=(SWATCH_DRAFT[pfx]&&SWATCH_DRAFT[pfx]())||[];
-  return new Set(d.filter((_,j)=>j!==i).map(s=>String(s.color||'').toUpperCase()));
+  return new Set(d.filter((_,j)=>j!==i).map(s=>paletteKey(s.color)));
+}
+/* The save-time gate. The grid stops a new clash being made, but a list can
+   arrive already holding one (saved before this rule, or imported), and the
+   save must not write it back as if it were fine. Returns the first two rows
+   that read as the same colour, or null. */
+function vocabColorClash(draft){
+  const seen=new Map();
+  for(const s of draft){
+    if(!String(s.label||'').trim())continue;            // a blank row is dropped by the save anyway
+    const k=paletteKey(s.color);
+    if(seen.has(k))return [seen.get(k),s];
+    seen.set(k,s);
+  }
+  return null;
+}
+function vocabClashMsg(cl){
+  return `ל"${String(cl[0].label).trim()}" ול"${String(cl[1].label).trim()}" אותו צבע — יש לבחור צבע אחר לאחד מהם`;
 }
 function swatchPop(e,pfx,i){
   e.preventDefault(); e.stopPropagation();
@@ -25537,7 +25573,7 @@ function swatchPop(e,pfx,i){
 }
 function swatchPick(pfx,i,color){
   // Said again here for every way in that is not the enabled grid cell.
-  if(swatchTaken(pfx,i).has(String(color).toUpperCase())){toast('הצבע כבר בשימוש בסטטוס אחר');return;}
+  if(swatchTaken(pfx,i).has(paletteKey(color))){toast('הצבע כבר בשימוש בסטטוס אחר');return;}
   const set=window[SWATCH_SET[pfx]]; if(set)set(i,'color',color);
   const b=document.getElementById(`sw-${pfx}-${i}`);
   if(b){ b.style.background=color; b.dataset.color=color; }   // no re-render → the label inputs keep what was typed
@@ -25563,7 +25599,7 @@ function _vocabRedraw(render,focusIdx){
 }
 /* A colour for a new row: the first on the palette that no row wears yet. */
 function _vocabFreeColor(draft){
-  const used=new Set(draft.map(s=>String(s.color||'').toUpperCase()));
+  const used=new Set(draft.map(s=>paletteKey(s.color)));
   return STATUS_PALETTE.find(c=>!used.has(c))||STATUS_PALETTE[0];
 }
 /* ===== "יש בו שימוש" — how many items wear each status =====
@@ -25657,6 +25693,8 @@ function _csAdd(){
   _vocabRedraw(_renderColStatusModal,_csDraft.length-1);
 }
 async function _csSave(){
+  const clash=vocabColorClash(_csDraft);
+  if(clash){toast(vocabClashMsg(clash));return;}
   const colId=_csCol, seen=new Set(), opts=[], ren=new Map();
   for(const s of _csDraft){
     const label=(s.label||'').trim();
@@ -25807,6 +25845,8 @@ function _stAdd(){
   _vocabRedraw(_renderStatusModal,_stDraft.length-1);
 }
 async function _stSave(){
+  const clash=vocabColorClash(_stDraft);
+  if(clash){toast(vocabClashMsg(clash));return;}
   const payload=_stDraft.map(s=>({key:s.key||undefined,label:(s.label||'').trim()||'סטטוס',color:s.color,base:s.base}));
   if(!payload.length)return;
   try{
@@ -25873,6 +25913,8 @@ function _prAdd(){
   _vocabRedraw(_renderPriorityModal,_prDraft.length-1);
 }
 async function _prSave(){
+  const clash=vocabColorClash(_prDraft);
+  if(clash){toast(vocabClashMsg(clash));return;}
   const payload=_prDraft.map(s=>({key:s.key||undefined,label:(s.label||'').trim()||'עדיפות',color:s.color,base:s.base}));
   if(!payload.length)return;
   try{

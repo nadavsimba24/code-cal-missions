@@ -61,15 +61,14 @@ function editor(draft){
     toast: m => env.toasts.push(m), toasts: [],
     openCellPop: (_b, html) => { env.pop = html; }, pop: '',
     closeCellPops: () => {},
-    safeColor: c => c,
     window: {},
     _csDraft: draft, _stDraft: [], _prDraft: [], _csUse: {},
     STATUS_COL_MAX: 30,
     renderCount: 0,
   };
   const keys = Object.keys(env);
-  const names = ['_vocabRedraw', '_vocabFreeColor', 'swatchTaken', 'swatchPop', 'swatchPick', '_csAdd', '_csMove', '_csSet'];
-  const body = grabConst('STATUS_PALETTE') + grabConst('SWATCH_SET') + grabConst('SWATCH_DRAFT')
+  const names = ['safeColor', 'paletteKey', 'vocabColorClash', 'vocabClashMsg', '_vocabRedraw', '_vocabFreeColor', 'swatchTaken', 'swatchPop', 'swatchPick', '_csAdd', '_csMove', '_csSet'];
+  const body = grabConst('HEX6') + grabConst('STATUS_PALETTE') + grabConst('SWATCH_SET') + grabConst('SWATCH_DRAFT')
     // the real modal is replaced by the stub: every paint starts at scrollTop 0
     + 'function _renderColStatusModal(){ env.renderCount++; dom.paint(_csDraft.length); }'
     + names.map(grab).join(';')
@@ -102,6 +101,37 @@ function editor(draft){
   const added = e.env._csDraft[e.env._csDraft.length - 1].color.toUpperCase();
   const others = e.env._csDraft.slice(0, -1).map(s => s.color.toUpperCase());
   ck('a new status gets a colour nobody wears', !others.includes(added), added);
+}
+
+// ── 1b. a saved colour off the palette counts as the palette colour it looks like
+{
+  // #00c875 is monday's green — on screen it is the palette's #1AC877
+  const e = editor([{label:'בוצע', color:'#00c875'}, {label:'חדש', color:'#C4C4C4'}]);
+  e.swatchPop({preventDefault(){}, stopPropagation(){}, currentTarget: {dataset: {color: '#C4C4C4'}}}, 'cs', 1);
+  const cell = c => (e.env.pop.split('<button').find(p => p.includes(`background:${c}`)) || '');
+  ck('the palette green that looks like a saved #00c875 is not offered',
+     /\bdisabled\b/.test(cell('#1AC877')), cell('#1AC877'));
+  ck('...while its palette neighbour stays available', !/\bdisabled\b/.test(cell('#0F7F4D')));
+  e.swatchPick('cs', 1, '#1AC877');
+  ck('swatchPick refuses the look-alike too', e.env._csDraft[1].color === '#C4C4C4');
+  ck('two neighbouring palette entries are never merged',
+     e.paletteKey('#9BADBC') === '#9BADBC' && e.paletteKey('#9D99B8') === '#9D99B8');
+}
+
+// ── 1c. the save refuses a list that already holds a clash ─────────────────
+{
+  const e = editor([]);
+  const cl = e.vocabColorClash([{label:'בוצע', color:'#00c875'}, {label:'אחר', color:'#AABEE7'},
+                                {label:'גמור', color:'#1AC877'}]);
+  ck('a list with two look-alike colours is a clash', cl && cl[0].label === 'בוצע' && cl[1].label === 'גמור',
+     JSON.stringify(cl));
+  ck('...and the message names both statuses', cl && e.vocabClashMsg(cl).includes('בוצע') && e.vocabClashMsg(cl).includes('גמור'));
+  ck('distinct colours are no clash',
+     e.vocabColorClash([{label:'א', color:'#1AC877'}, {label:'ב', color:'#DB2D4C'}]) === null);
+  ck('a blank row does not count',
+     e.vocabColorClash([{label:'א', color:'#1AC877'}, {label:'  ', color:'#1AC877'}]) === null);
+  for (const fn of ['_csSave', '_stSave', '_prSave'])
+    ck(`${fn} checks the colours before it writes`, /vocabColorClash\(/.test(grab(fn)));
 }
 
 // ── 2. scroll ────────────────────────────────────────────────────────────────
