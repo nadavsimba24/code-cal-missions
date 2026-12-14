@@ -9972,6 +9972,8 @@ const NO_BOARD_PEOPLE='<div style="padding:6px;color:var(--text-light);font-size
 function openPeople(e,id){
   if(e&&e.stopPropagation)e.stopPropagation();
   const t=findAnyTask(id); if(!t)return;   // findAnyTask → works for sub-items too
+  // nothing to pick for someone who may not edit the item (see builtinCellHTML)
+  if(!canEditItem(t))return;
   // The circles are drawn read-only when אחראים is locked for this person,
   // but the kanban card and older rows still carry the click — see
   // builtinColLocked.
@@ -22274,7 +22276,14 @@ function builtinCellHTML(key,t){
     if(key==='priority') return `<td class="cell" title="${esc(BUILTIN_LOCKED_MSG)}">${priorityPill(t)}</td>`;
     if(key==='due')      return `<td class="cell" title="${esc(BUILTIN_LOCKED_MSG)}">${fdate(t.due_date)}</td>`;
   }
-  if(key==='assignees')return `<td class="cell" style="cursor:pointer" title="שייך אחראי" onclick="openPeople(event,${t.id})">${avatars(t.assignees)}</td>`;
+  /* Read-only for someone who may not edit the item — a board צופה, or an
+     item closed to them. The cell used to take the click anyway, open the
+     whole people list and let a person be picked, and only then answer that
+     the change was not allowed. The status and priority pickers already
+     refused before opening (fieldPicker); the circles now do the same. */
+  if(key==='assignees')return canEditItem(t)
+    ? `<td class="cell" style="cursor:pointer" title="שייך אחראי" onclick="openPeople(event,${t.id})">${avatars(t.assignees)}</td>`
+    : `<td class="cell">${avatars(t.assignees)}</td>`;
   if(key==='status')   return `<td class="cell edit-cell" title="לחץ לשינוי סטטוס" onclick="fieldPicker(event,${t.id},'status',boardStatusMap())">${statusPill(t)}</td>`;
   if(key==='priority') return `<td class="cell edit-cell" title="לחץ לשינוי עדיפות" onclick="fieldPicker(event,${t.id},'priority',boardPriorityMap())">${priorityPill(t)}</td>`;
   if(key==='due')      return canEditItem(t)
@@ -29283,7 +29292,7 @@ function vKanban(el){
 function kcard(t){
   const pr=advColHidden('priority')?'':`<span class="pill sm-pill" style="background:${taskPriorityView(t).c}">${esc(taskPriorityView(t).he)}</span>`;
   const ppl=advColHidden('assignees')?''
-    :(typeof builtinColLocked==='function'&&builtinColLocked('assignees'))?`<span title="אחראים">${avatars(t.assignees)}</span>`
+    :((typeof builtinColLocked==='function'&&builtinColLocked('assignees'))||!canEditItem(t))?`<span title="אחראים">${avatars(t.assignees)}</span>`
     :`<span onclick="openPeople(event,${t.id})" style="cursor:pointer" title="אחראים">${avatars(t.assignees)}</span>`;
   return `<div class="kcard" data-id="${t.id}">
   <div class="kt">${esc(t.title)}</div>
