@@ -35328,6 +35328,7 @@ def _comment_users(db, comments):
         if c.user_id:
             need.add(c.user_id)
         need.update(i for i in (c.seen_by or []) if i)
+        need.update(i for i in (c.likes or []) if i)
     if not need:
         return {}
     return {u.id: u for u in db.query(User).filter(User.id.in_(need)).all()}
@@ -35346,12 +35347,25 @@ def _serialize_comment(c, db, users=None):
                  else db.query(User).filter(User.id.in_(seen_ids)).all())
         for su in found:
             seen_users.append({"id": su.id, "name": su.name, "avatar_url": su.avatar_url})
+    # Who liked it, by name and photo, for the popup over the thumbs-up. A bare
+    # count said that somebody agreed and left the reader to guess who. Kept in
+    # the order the likes were given, so the first to agree is listed first; a
+    # like from an account deleted since is dropped rather than drawn as "—".
+    like_ids = [i for i in (c.likes or []) if i]
+    like_users = []
+    if like_ids:
+        by_id = ({i: users[i] for i in like_ids if i in users} if users is not None
+                 else {lu.id: lu for lu in db.query(User).filter(User.id.in_(like_ids)).all()})
+        for i in like_ids:
+            lu = by_id.get(i)
+            if lu:
+                like_users.append({"id": lu.id, "name": lu.name, "avatar_url": lu.avatar_url})
     org = c.origin if isinstance(c.origin, dict) else None
     return {
         "id": c.id, "task_id": c.task_id, "parent_id": c.parent_id,
         "content": c.content, "attachments": c.attachments or [],
         "mentions": c.mentions or [], "likes": c.likes or [],
-        "seen_users": seen_users,
+        "seen_users": seen_users, "like_users": like_users,
         # an imported message whose author has no account here is still theirs:
         # the name comes off the import, and the message says where it came from
         "origin": org,

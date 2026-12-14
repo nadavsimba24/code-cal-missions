@@ -34609,6 +34609,20 @@ const Chat = {
     pop.style.top=Math.min(window.innerHeight-pop.offsetHeight-8,r.bottom+6)+'px';
     pop.style.left=Math.max(8,Math.min(window.innerWidth-pop.offsetWidth-8,r.left))+'px';
   },
+  /* Who liked a message, by name and photo, over the thumbs-up — the same popup
+     as the read receipts beside it, because the question is the same one:
+     the count says somebody did, and the reader wants to know who. */
+  likePop(e,cid){
+    const c=this._commentsById&&this._commentsById[cid]; const us=(c&&c.like_users)||[]; if(!us.length)return;
+    this.seenPopClose();
+    const pop=document.createElement('div'); pop.className='seen-pop'; pop.id='seen-pop';
+    pop.innerHTML=`<div class="seen-pop-h"><i class="fa-solid fa-thumbs-up"></i> לייק מ־${us.length}</div>`
+      +us.map(u=>`<div class="seen-pop-row"><span class="av-mini">${avatarInner(u)}</span><span>${esc(u.name)}</span></div>`).join('');
+    document.body.appendChild(pop);
+    const r=e.currentTarget.getBoundingClientRect();
+    pop.style.top=Math.min(window.innerHeight-pop.offsetHeight-8,r.bottom+6)+'px';
+    pop.style.left=Math.max(8,Math.min(window.innerWidth-pop.offsetWidth-8,r.left))+'px';
+  },
   seenPopClose(){ const p=document.getElementById('seen-pop'); if(p)p.remove(); },
   composerHTML(mode,cid){
     const edit=mode==='edit';
@@ -34656,7 +34670,7 @@ const Chat = {
       ? `<div class="cmt-edit">${this.composerHTML('edit',c.id)}</div>`
       : `<div class="cmt-body">${(c.content||'').trim()?this.renderContent(c.content,c.id):''}${(c.attachments||[]).length?`<div class="cmt-atts">${c.attachments.map(f=>this.attPreview(f)).join('')}</div>`:''}</div>
         <div class="cmt-actions">
-          <button class="${liked?'liked':''}" onclick="Chat.like(${c.id})"><i class="fa-${liked?'solid':'regular'} fa-thumbs-up"></i> ${(c.likes||[]).length||''}</button>
+          <button class="${liked?'liked':''}" onclick="Chat.seenPopClose();Chat.like(${c.id})" onmouseenter="Chat.likePop(event,${c.id})" onmouseleave="Chat.seenPopClose()" onfocus="Chat.likePop(event,${c.id})" onblur="Chat.seenPopClose()"${(c.like_users||[]).length?` aria-label="${esc('לייק מ: '+(c.like_users||[]).map(u=>u.name).join(', '))}"`:''}><i class="fa-${liked?'solid':'regular'} fa-thumbs-up"></i> ${(c.likes||[]).length||''}</button>
           ${canComment()?`<button onclick="Chat.startReply(${c.id},'${esc((c.user_name||'').replace(/['\\]/g,''))}')"><i class="fa-solid fa-reply"></i> הגב</button>`:''}
           ${canMod?`<button title="ערוך" onclick="Chat.startEdit(${c.id})"><i class="fa-solid fa-pen"></i></button>`:''}
           ${canMod?`<button title="מחק" onclick="Chat.del(${c.id})"><i class="fa-regular fa-trash-can"></i></button>`:''}
