@@ -3783,13 +3783,17 @@ body.sb-collapsed .sb-toggle i{transform:rotate(180deg)}   /* flip arrow when th
   .mem-invite-bar .btn{width:100%;justify-content:center;min-height:42px}
   /* ── the dashboard on a phone ──
      R08 — "הווידג׳טים מוצגים בטור ברוחב מלא לפי סדר הקריאה השמור, בלי לשנות
-     גדלי דסקטופ": `--span` is simply not consulted here, so the desktop
-     sizes survive untouched and come back when the window does. Editing is
+     גדלי דסקטופ": `--w` and `--h` are simply not consulted here, so the
+     desktop sizes survive untouched and come back when the window does. Editing is
      desktop-only, and .dash-edit-only is the second half of a rule the card
      already applies in JS (Dash.isWide) — hiding it here alone would still
      ship it to the phone. */
-  .dash-grid{grid-template-columns:1fr;gap:12px}
-  .dash-w{grid-column:auto;min-height:0}
+  /* Raised above the desktop rules on purpose: those come later in the
+     sheet with the same weight, and would win — twelve 30px columns on a
+     phone. (They always did; a 2-column rule at the end hid it.) */
+  #dash-grid.dash-grid{grid-template-columns:1fr;grid-auto-rows:auto;gap:12px}
+  .dash-grid .dash-w{grid-column:auto;grid-row:auto;min-height:0;overflow:visible}
+  .dash-grid .dash-w .dash-w-body{overflow:visible}
   .dash-val{font-size:30px}
   .dash-edit-only{display:none!important}
   .dash-drill{width:100%;border-inline-start:none}
@@ -3997,27 +4001,48 @@ body, body *{ font-weight:400!important; }
 .dash-chip{display:inline-flex;align-items:center;gap:6px;background:var(--bg);border:1px solid var(--border);
   border-radius:999px;padding:4px 10px;font-size:12.5px;color:var(--text-muted);white-space:nowrap}
 .dash-chip.on{background:var(--primary-soft);border-color:var(--primary);color:var(--primary);font-weight:700}
+/* Read aloud, not drawn: the words a figure's tooltip carries for a mouse,
+   given to a screen reader. The dashboard's live region already wore this
+   class, and nothing defined it. */
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
 .dash-acts{margin-inline-start:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-/* The grid. Widgets keep their reading order; `--span` is the only thing the
-   desktop layout adds on top of it. */
-/* Cards in one row are one height — a row of ragged bottoms reads as a
-   layout that has not finished loading. */
-.dash-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-items:stretch}
-.dash-w{grid-column:span var(--span,1);background:var(--surface);border:1px solid var(--border);
-  border-radius:10px;min-height:132px;display:flex;flex-direction:column;
+/* The grid, the way monday lays a dashboard out: twelve columns and rows of
+   a fixed height, and every widget its own width (--w columns) and its own
+   height (--h rows). It used to be four columns with the cards of a row
+   stretched to one height, so making one chart taller made every card beside
+   it taller too — "שינוי גודל של ווידג׳ט ללא השפעה על אחרים" was the ask.
+   Widgets still keep their reading order; the grid only places them. */
+.dash-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-auto-rows:40px;gap:12px}
+.dash-w{grid-column:span var(--w,3);grid-row:span var(--h,5);background:var(--surface);border:1px solid var(--border);
+  border-radius:10px;min-height:0;display:flex;flex-direction:column;overflow:hidden;
   box-shadow:var(--shadow-sm);position:relative;transition:box-shadow .15s,border-color .15s}
 .dash-w:hover{box-shadow:var(--shadow)}
 .dash-w:focus-within{border-color:var(--primary)}
-/* The title is a header of its own, ruled off from the chart under it: the
-   name, a filter mark when the widget filters, and one menu at the far end. */
-.dash-w-head{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--border)}
-.dash-w-body{flex:1;display:flex;flex-direction:column;gap:8px;padding:10px 14px 12px;min-width:0}
-.dash-w-t{font-weight:600;font-size:15px;line-height:1.3;min-width:0;overflow-wrap:anywhere}
+/* A thin header — the name on one line, a filter mark when the widget
+   filters, one menu at the far end — and the figure straight under it. The
+   description is the title's tooltip, not a second line of words. */
+.dash-w-head{display:flex;align-items:center;gap:8px;padding:10px 14px 2px}
+.dash-w-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:6px 14px 12px;min-width:0}
+.dash-w-t{font-weight:600;font-size:14px;line-height:1.3;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* a chart fills whatever height its widget was given */
+.dash-w .ch-wrap{flex:1 1 auto;min-height:90px;margin:0;display:flex}
+.dash-w .ch-wrap .ch-svg{height:100%;max-height:100%}
+/* the corner handle — the inline-end bottom corner, bottom-left in Hebrew */
+.dash-rs{position:absolute;inset-block-end:3px;inset-inline-end:3px;width:16px;height:16px;padding:0;
+  border:none;border-radius:4px;cursor:nesw-resize;opacity:0;transition:opacity .15s;z-index:1;touch-action:none;
+  background:linear-gradient(45deg,transparent 40%,var(--text-light) 40% 50%,transparent 50% 65%,var(--text-light) 65% 75%,transparent 75%)}
+[dir=ltr] .dash-rs{cursor:nwse-resize}
+.dash-w:hover .dash-rs,.dash-rs:focus-visible{opacity:1}
+@media (hover:none){ .dash-rs{opacity:.7} }
+/* the arrange buttons stay in sight in a short card that scrolls */
+.dash-w.editing .dash-move{position:sticky;inset-block-end:0;background:var(--surface);padding-block:4px}
+.dash-rs:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+.dash-w.resizing{border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-soft);user-select:none}
 .dash-w-f{flex-shrink:0;width:28px;height:28px;border-radius:7px;display:grid;place-items:center;
   background:var(--primary-soft);color:var(--primary);border:none;font-size:12px;cursor:pointer}
 span.dash-w-f{cursor:default}
 .dash-w-f:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
-.dash-w-d{font-size:12px;color:var(--text-muted);margin-top:2px;overflow-wrap:anywhere}
 .dash-w-menu{margin-inline-start:auto;display:flex;gap:4px;flex-shrink:0}
 .dash-w-menu button.dash-dots{font-size:16px;letter-spacing:1px}
 .dash-w-menu button{background:none;border:1px solid transparent;border-radius:8px;cursor:pointer;
@@ -4053,7 +4078,7 @@ span.dash-w-f{cursor:default}
 .dash-retry:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
 /* ── layout edit mode ── */
 .dash-w.editing{border-style:dashed;border-color:var(--primary)}
-.dash-move{display:flex;gap:4px;margin-top:6px}
+.dash-move{display:flex;gap:4px;margin-top:6px;flex-wrap:wrap}
 .dash-move button{flex:1;min-height:34px;border:1px solid var(--border);background:var(--bg);
   border-radius:8px;cursor:pointer;font-size:12px;color:var(--text)}
 .dash-move button:disabled{opacity:.4;cursor:default}
@@ -4079,11 +4104,6 @@ span.dash-w-f{cursor:default}
 .dash-row-v small{display:block;font-weight:400;font-size:10.5px;color:var(--text-light)}
 .dash-more{width:100%;margin-top:8px;min-height:40px;border:1px dashed var(--border);background:none;
   border-radius:9px;cursor:pointer;color:var(--primary);font-weight:700;font-size:13px}
-/* ── mobile: one column, in the saved reading order, and no layout editing ──
-   R08 — "הווידג׳טים מוצגים בטור ברוחב מלא לפי סדר הקריאה השמור, בלי לשנות
-   גדלי דסקטופ": `--span` is simply not consulted here, so the desktop sizes
-   survive untouched and come back when the window does. */
-@media (max-width:1100px){ .dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))} }
 </style>
 </head>
 <body>
@@ -29433,6 +29453,7 @@ const Dash = {
   reset(){
     this.d=null; this.err=null; this.res={}; this.at={}; this.busy={}; this.seq={};
     this.temp=null; this.layout=null; this.drill=null;
+    clearTimeout(this._rsKeyT); this._rsKeySz=null; this._rsLive={};
   },
 
   /* DASH-05.1 — "יצירה בלוח תתבצע דרך הוספת תצוגה, בחירת דשבורד והזנת שם."
@@ -29613,8 +29634,13 @@ const Dash = {
        withheld, never which — a reader whose totals are short deserves to
        know the dashboard reaches further than they do. */
     const hidden=d.sources_hidden
-      ? `<span class="dash-chip" title="לוחות שאינך מורשה לראות אינם נכללים בתצוגה">
-           <i class="fa-solid fa-eye-slash"></i> ${d.sources_hidden} מקורות לפי הרשאותיך</span>` : '';
+      ? `<span class="dash-chip" title="${d.sources_hidden} מקורות אינם נכללים לפי הרשאותיך">
+           <i class="fa-solid fa-eye-slash" aria-hidden="true"></i> ${d.sources_hidden}
+           <span class="sr-only">מקורות אינם נכללים לפי הרשאותיך</span></span>` : '';
+    /* One board is named; several are counted, and named in the tooltip — a
+       row of five board names was the longest line on the screen. */
+    const srcAll=sources.join(' · ');
+    const srcShort=sources.length===1?sources[0]:sources.length+' לוחות';
     const conds=this.conditions();
     const stamp=this.lastStamp();
     el.innerHTML=`
@@ -29623,10 +29649,10 @@ const Dash = {
         <div class="dash-meta">
           ${this.isEditor()&&!this.onBoard()
             ? `<button class="dash-chip${sources.length?'':' on'}" onclick="Dash.sourcesPanel()"
-                 aria-label="בחירת לוחות המקור"><i class="fa-solid fa-table-list"></i>
-                 ${sources.length?sources.join(' · '):'בחרי לוחות מקור'}</button>`
-            : `<span class="dash-chip" title="המקורות המותרים"><i class="fa-solid fa-table-list"></i>
-                 ${sources.length?sources.join(' · '):'ללא מקורות'}</span>`}
+                 title="${srcAll}" aria-label="בחירת לוחות המקור${sources.length?' — '+srcAll:''}"><i class="fa-solid fa-table-list"></i>
+                 ${sources.length?srcShort:'בחרי לוחות מקור'}</button>`
+            : `<span class="dash-chip" title="${sources.length?srcAll:'ללא מקורות'}"><i class="fa-solid fa-table-list"></i>
+                 ${sources.length?srcShort:'ללא מקורות'}</span>`}
           ${hidden}
           <button class="dash-chip${conds?' on':''}" onclick="Dash.filterPanel()"
             aria-label="מסננים${conds?' — '+conds+' תנאים פעילים':''}">
@@ -29635,20 +29661,20 @@ const Dash = {
              aria-label="איפוס הסינון הזמני"><i class="fa-solid fa-rotate-left"></i> סינון זמני</button>`:''}
           ${this.temp&&this.isEditor()?`<button class="dash-chip on" onclick="Dash.saveTemp()"
              aria-label="שמירת הסינון בתצוגה זו"><i class="fa-solid fa-floppy-disk"></i> שמירה בתצוגה זו</button>`:''}
-          ${stamp?`<span class="dash-chip"><i class="fa-regular fa-clock"></i> עודכן ${stamp}</span>`:''}
         </div>
         <div class="dash-acts">
-          <button class="btn btn-ghost" onclick="Dash.refresh()" aria-label="רענון הנתונים">
-            <i class="fa-solid fa-arrows-rotate"></i> רענון</button>
+          <button class="btn btn-ghost" onclick="Dash.refresh()" title="רענון${stamp?' · עודכן '+stamp:''}"
+            aria-label="רענון הנתונים${stamp?' — עודכן '+stamp:''}"><i class="fa-solid fa-arrows-rotate"></i></button>
           ${this.isEditor()&&this.isWide()?`
-            <button class="btn btn-ghost dash-edit-only" onclick="Dash.toggleLayout()">
-              <i class="fa-solid fa-table-cells-large"></i> ${this.layout?'סיום סידור':'סידור'}</button>
+            <button class="btn btn-ghost dash-edit-only" onclick="Dash.toggleLayout()" title="סידור סדר הווידג׳טים"
+              aria-label="${this.layout?'סיום סידור':'סידור סדר הווידג׳טים'}">
+              <i class="fa-solid fa-table-cells-large"></i>${this.layout?' סיום סידור':''}</button>
             <button class="btn btn-primary dash-edit-only" onclick="Dash.Editor.add()">
               <i class="fa-solid fa-plus"></i> ווידג׳ט</button>`:''}
         </div>
       </div>
       ${this.layout?`<div class="dash-chip on dash-edit-only" style="margin-bottom:10px">
-          <i class="fa-solid fa-circle-info"></i> מצב סידור — הזז ווידג׳טים ואז שמור
+          <i class="fa-solid fa-circle-info"></i> מצב סידור
           <button class="dash-retry" style="margin-inline-start:8px" onclick="Dash.saveLayout()">שמור פריסה</button>
           <button class="dash-retry" onclick="Dash.cancelLayout()">ביטול</button>
         </div>`:''}
@@ -29673,7 +29699,22 @@ const Dash = {
   /* The reading order IS the order, and the mobile column follows it
      (R08/DASH-19.3). The grid only ever adds a width on top. */
   order(ws){ return [...ws].sort((a,b)=>(a.position||0)-(b.position||0)); },
-  span(w){ const g=(this.layoutNow()||{})[String(w.id)]; return Math.max(1,Math.min(4,(g&&g.span)||1)); },
+  /* A widget's size in grid cells: {w} of twelve columns, {h} rows of 40px.
+     The layout used to hold only `span`, a quarter of the width, and a
+     dashboard saved that way keeps its widths (span N is 3N columns). A
+     widget nobody has sized gets the width it always had and a height that
+     fits what it draws. */
+  COLS:12, MIN_W:2, MIN_H:3, MAX_H:24,
+  size(w){
+    /* a size being dragged, or saved and not yet answered, is the size — a
+       card repainted meanwhile (a compute landing) must not snap back */
+    const live=this._rsLive&&this._rsLive[w.id];
+    if(live)return {...live};
+    const g=(this.layoutNow()||{})[String(w.id)]||{};
+    const cw=g.w||(g.span?g.span*3:3);
+    const ch=g.h||(w.type==='chart'?6:w.type==='list'?7:4);
+    return {w:Math.max(this.MIN_W,Math.min(this.COLS,cw)), h:Math.max(this.MIN_H,Math.min(this.MAX_H,ch))};
+  },
   layoutNow(){ return this.layout||((this.d&&this.d.layout)||{}); },
 
   conditions(){
@@ -29706,11 +29747,17 @@ const Dash = {
         <button class="dash-dots" onclick="Dash.cardMenu(event,${w.id})" title="פעולות"
           aria-label="פעולות על ${esc(w.title||'')}" aria-haspopup="menu">⋯</button>
       </div>`:'';
-    return `<div class="dash-w${this.layout?' editing':''}" style="--span:${this.span(w)}" data-w="${w.id}">
+    const sz=this.size(w);
+    /* The corner handle, for whoever may arrange the dashboard: dragged, or
+       focused and moved with the arrows, so the keyboard can size it too. */
+    const rs=this.isEditor()&&this.isWide()?`<button class="dash-rs dash-edit-only"
+        onpointerdown="Dash.rsStart(event,${w.id})" onkeydown="Dash.rsKey(event,${w.id})"
+        title="גרירה לשינוי גודל" aria-label="שינוי הגודל של ${esc(w.title||'')} — חיצים לרוחב ולגובה"></button>`:'';
+    return `<div class="dash-w${this.layout?' editing':''}" style="--w:${sz.w};--h:${sz.h}" data-w="${w.id}">
       <div class="dash-w-head">
-        <div style="min-width:0">
-          <div class="dash-w-t">${esc(w.title||'')}</div>
-          ${w.description?`<div class="dash-w-d">${esc(w.description)}</div>`:''}
+        <div style="min-width:0;flex:1">
+          <div class="dash-w-t" title="${esc(w.description||w.title||'')}">${esc(w.title||'')}</div>
+          ${w.description?`<span class="sr-only">${esc(w.description)}</span>`:''}
         </div>${local}${menu}
       </div>
       <div class="dash-w-body">
@@ -29720,12 +29767,15 @@ const Dash = {
          :this.body(w,r))}
       <div class="dash-foot">${this.stale(w,r)}</div>
       ${this.layout?`<div class="dash-move dash-edit-only">
-        <button onclick="Dash.move(${w.id},-1)" aria-label="הזז את ${esc(w.title||'')} קדימה"><i class="fa-solid fa-arrow-right"></i> קדימה</button>
-        <button onclick="Dash.move(${w.id},1)" aria-label="הזז את ${esc(w.title||'')} אחורה">אחורה <i class="fa-solid fa-arrow-left"></i></button>
-        <button onclick="Dash.resize(${w.id},1)" aria-label="הרחב את ${esc(w.title||'')}"><i class="fa-solid fa-left-right"></i> רחב</button>
-        <button onclick="Dash.resize(${w.id},-1)" aria-label="צמצם את ${esc(w.title||'')}">צר</button>
+        <button onclick="Dash.move(${w.id},-1)" title="קדימה" aria-label="הזז את ${esc(w.title||'')} קדימה"><i class="fa-solid fa-arrow-right"></i></button>
+        <button onclick="Dash.move(${w.id},1)" title="אחורה" aria-label="הזז את ${esc(w.title||'')} אחורה"><i class="fa-solid fa-arrow-left"></i></button>
+        <button onclick="Dash.resize(${w.id},1)" title="רחב יותר" aria-label="הרחב את ${esc(w.title||'')}"><i class="fa-solid fa-left-right"></i> +</button>
+        <button onclick="Dash.resize(${w.id},-1)" title="צר יותר" aria-label="צמצם את ${esc(w.title||'')}"><i class="fa-solid fa-left-right"></i> −</button>
+        <button onclick="Dash.resizeH(${w.id},1)" title="גבוה יותר" aria-label="הגבה את ${esc(w.title||'')}"><i class="fa-solid fa-up-down"></i> +</button>
+        <button onclick="Dash.resizeH(${w.id},-1)" title="נמוך יותר" aria-label="הנמך את ${esc(w.title||'')}"><i class="fa-solid fa-up-down"></i> −</button>
       </div>`:''}
       </div>
+      ${rs}
     </div>`;
   },
   cardMenu(e,wid){
@@ -29775,9 +29825,8 @@ const Dash = {
     return `<div class="ch-scroll"><table class="ch-table dash-ltbl">
         <thead><tr><th scope="col">רשומה</th>${head}</tr></thead>
         <tbody>${rows}</tbody></table></div>
-      <div class="dash-calc"><i class="fa-solid fa-list-ul"></i>
-        ${out.shown} מתוך ${out.records} רשומות${
-          out.shown<out.records?' · הצגה מוגבלת לפי הגדרות הווידג׳ט':''}</div>`;
+      <div class="dash-calc" title="${out.shown<out.records?'הצגה מוגבלת לפי הגדרות הווידג׳ט':''}">
+        ${out.shown} מתוך ${out.records} רשומות${out.shown<out.records?'<span class="sr-only"> · הצגה מוגבלת לפי הגדרות הווידג׳ט</span>':''}</div>`;
   },
 
   /* A chart card: the picture, the legend, and the table that carries the
@@ -29804,9 +29853,10 @@ const Dash = {
     return `${round&&out.legend!==false
         ? `<div class="ch-pie-row"><div class="ch-wrap">${Charts.draw(out)}</div>${Charts.legend(out,{pct:true})}</div>`
         : `<div class="ch-wrap">${Charts.draw(out)}</div>${out.legend!==false?Charts.legend(out):''}`}
-      ${out.overlap?`<div class="dash-calc"><i class="fa-solid fa-circle-info"></i>
-         רשומה עשויה להופיע ביותר מקטגוריה אחת${
-           out.type==='pie'||out.type==='donut'?' — האחוזים מחושבים מתוך השיוכים':''}</div>`:''}
+      ${out.overlap?`<div class="dash-calc" title="רשומה עשויה להופיע ביותר מקטגוריה אחת${
+           out.type==='pie'||out.type==='donut'?' — האחוזים מחושבים מתוך השיוכים':''}">
+         <i class="fa-solid fa-circle-info" aria-hidden="true"></i> חפיפה בין קטגוריות<span class="sr-only"> — רשומה עשויה להופיע ביותר מקטגוריה אחת${
+           out.type==='pie'||out.type==='donut'?', האחוזים מחושבים מתוך השיוכים':''}</span></div>`:''}
       <details class="ch-details"><summary>טבלת נתונים</summary>${Charts.table(out)}</details>`;
   },
 
@@ -29843,11 +29893,10 @@ const Dash = {
         aria-label="${esc((m.title||w.title||'')+': '+full+' — פתיחת פירוט')}">
         ${esc(this.fmt(m))}${m.unit&&m.format!=='currency'?`<small>${esc(m.unit)}</small>`:''}
       </button>
-      <div class="dash-calc">
-        <span>${esc(CALC_HE[m.calc]||m.calc)}</span>
-        <span>·</span><span>${m.records} רשומות</span>
-        ${m.calc!=='count'?`<span>·</span><span>${m.values} ערכים בחישוב</span>`:''}
-        ${m.note?`<span>·</span><span>${esc(m.note)}</span>`:''}
+      <div class="dash-calc" title="${esc([CALC_HE[m.calc]||m.calc, m.records+' רשומות',
+            m.calc!=='count'?m.values+' ערכים בחישוב':'', m.note||''].filter(Boolean).join(' · '))}">
+        <span>${esc(CALC_HE[m.calc]||m.calc)} · ${m.records} רשומות</span>
+        ${(m.calc!=='count'||m.note)?`<span class="sr-only">${esc([m.calc!=='count'?m.values+' ערכים בחישוב':'',m.note||''].filter(Boolean).join(' · '))}</span>`:''}
       </div></div>`;
   },
 
@@ -29957,7 +30006,9 @@ const Dash = {
     if(!host||!w){ if(st.view==='dash')renderView(); return; }
     const fresh=document.createElement('div');
     fresh.innerHTML=this.card(w);
+    const onRs=host.contains(document.activeElement)&&document.activeElement.classList.contains('dash-rs');
     host.replaceWith(fresh.firstElementChild);
+    if(onRs){ const b=document.querySelector(`.dash-w[data-w="${wid}"] .dash-rs`); if(b)b.focus(); }
     const live=document.getElementById('dash-live');
     if(live&&!this.busy[wid]){
       const r=this.res[wid];
@@ -30028,12 +30079,113 @@ const Dash = {
     const el=document.querySelector(`.dash-w[data-w="${wid}"] .dash-move button`);
     if(el)el.focus();           // keyboard moves must not lose the keyboard
   },
-  resize(wid,delta){
-    const cur=this.span({id:wid});
+  // The buttons of the layout mode: a column wider or narrower, a row taller
+  // or shorter. Written into the draft, saved with the rest of it.
+  resize(wid,delta){ this._bump(wid,delta,0); },
+  resizeH(wid,delta){ this._bump(wid,0,delta); },
+  _bump(wid,dw,dh){
+    const w=(this.d.widgets||[]).find(x=>x.id===wid); if(!w)return;
+    const cur=this.size(w);
     this.layout=this.layout||{};
-    this.layout[String(wid)]={...(this.layout[String(wid)]||{}),
-                              span:Math.max(1,Math.min(4,cur+delta))};
+    this.layout[String(wid)]=this._geom(wid,{w:cur.w+dw,h:cur.h+dh});
     renderView();
+  },
+  _geom(wid,sz){
+    const {span,...was}=((this.layout||this.d.layout||{})[String(wid)])||{};
+    return {...was,w:Math.max(this.MIN_W,Math.min(this.COLS,sz.w)),
+                   h:Math.max(this.MIN_H,Math.min(this.MAX_H,sz.h))};
+  },
+  /* Dragging the corner, monday's way: the card follows the pointer cell by
+     cell, the cards around it keep their own sizes, and the size is saved
+     when the button is let go — into the draft while the layout mode is on,
+     straight onto the dashboard otherwise. In Hebrew the handle sits on the
+     left, so moving left makes the widget wider. */
+  rsStart(e,wid){
+    if(e.button!==0)return;
+    e.preventDefault(); e.stopPropagation();
+    const card=e.currentTarget.closest('.dash-w'), grid=document.getElementById('dash-grid');
+    const w=(this.d.widgets||[]).find(x=>x.id===wid);
+    if(!card||!grid||!w)return;
+    const cs=getComputedStyle(grid);
+    const gx=parseFloat(cs.columnGap)||12, gy=parseFloat(cs.rowGap)||12;
+    const colW=(grid.clientWidth-gx*(this.COLS-1))/this.COLS;
+    const rowH=(parseFloat(cs.gridAutoRows)||40)+gy;
+    const rtl=getComputedStyle(card).direction==='rtl';
+    const start=this.size(w), x0=e.clientX, y0=e.clientY, dashId=this.d.id;
+    let cur={...start};
+    // the card is looked up each time: a compute landing mid-drag replaces it
+    const el=()=>document.querySelector(`.dash-w[data-w="${wid}"]`)||card;
+    el().classList.add('resizing');
+    const mv=ev=>{
+      const dx=(ev.clientX-x0)*(rtl?-1:1), dy=ev.clientY-y0;
+      const g=this._geom(wid,{w:start.w+Math.round(dx/(colW+gx)),h:start.h+Math.round(dy/rowH)});
+      if(g.w===cur.w&&g.h===cur.h)return;
+      cur={w:g.w,h:g.h};
+      this._rsLive=this._rsLive||{}; this._rsLive[wid]={...cur};
+      const c=el(); c.classList.add('resizing');
+      c.style.setProperty('--w',cur.w); c.style.setProperty('--h',cur.h);
+    };
+    const up=()=>{
+      document.removeEventListener('pointermove',mv);
+      document.removeEventListener('pointerup',up);
+      document.removeEventListener('pointercancel',up);
+      el().classList.remove('resizing');
+      if(cur.w!==start.w||cur.h!==start.h)this.saveSize(wid,cur,dashId);
+      else if(this._rsLive)delete this._rsLive[wid];
+    };
+    document.addEventListener('pointermove',mv);
+    document.addEventListener('pointerup',up);
+    document.addEventListener('pointercancel',up);
+  },
+  // the same from the keyboard: the arrows size the focused handle, and the
+  // size is saved once the keys have been still for a moment
+  rsKey(e,wid){
+    const k=e.key; if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(k))return;
+    e.preventDefault();
+    const card=e.currentTarget.closest('.dash-w'), w=(this.d.widgets||[]).find(x=>x.id===wid);
+    if(!card||!w)return;
+    const rtl=getComputedStyle(card).direction==='rtl';
+    const was=this._rsKeySz&&this._rsKeySz.wid===wid?this._rsKeySz.sz:this.size(w);
+    const dw=k==='ArrowLeft'?(rtl?1:-1):k==='ArrowRight'?(rtl?-1:1):0;
+    const dh=k==='ArrowDown'?1:k==='ArrowUp'?-1:0;
+    const g=this._geom(wid,{w:was.w+dw,h:was.h+dh});
+    this._rsKeySz={wid,sz:{w:g.w,h:g.h},dashId:this.d.id};
+    this._rsLive=this._rsLive||{}; this._rsLive[wid]={w:g.w,h:g.h};
+    card.style.setProperty('--w',g.w); card.style.setProperty('--h',g.h);
+    clearTimeout(this._rsKeyT);
+    this._rsKeyT=setTimeout(()=>{ const s=this._rsKeySz; this._rsKeySz=null;
+      if(s)this.saveSize(s.wid,s.sz,s.dashId); },600);
+  },
+  /* One save at a time, each built when it is SENT: two quick resizes used
+     to leave together carrying one config_version, and the second came back
+     409 — "updated by another user" about her own first change. A save that
+     outlives its dashboard (she moved on within the keyboard's pause) is
+     dropped rather than written into whatever is open now. */
+  saveSize(wid,sz,dashId){
+    if(dashId==null&&this.d)dashId=this.d.id;
+    const run=async()=>{
+      if(!this.d||this.d.id!==dashId){ return; }
+      const geom=this._geom(wid,sz);
+      if(this.layout){ this.layout[String(wid)]=geom; if(this._rsLive)delete this._rsLive[wid]; return; }
+      const lay={...(this.d.layout||{}),[String(wid)]:geom};
+      try{
+        const out=await api('/api/dashboards/'+this.d.id,{
+          method:'PATCH',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({config_version:this.d.config_version,layout:lay})});
+        if(!this.d||this.d.id!==dashId)return;
+        out.view_id=out.view_id||this.d.view_id;
+        this.d=out;
+      }catch(e){
+        // not saved, so not shown as saved either
+        if(this._rsLive)delete this._rsLive[wid];
+        if(this.d&&this.d.id===dashId)this.touch(wid);
+        this.conflict(e,'הגודל לא נשמר');
+        return;
+      }
+      if(this._rsLive)delete this._rsLive[wid];
+    };
+    this._saveQ=(this._saveQ||Promise.resolve()).then(run,run);
+    return this._saveQ;
   },
   async saveLayout(){
     const order=this.order(this.d.widgets||[]);
