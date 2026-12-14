@@ -18682,8 +18682,27 @@ const SysAdmin = {
 /* Who an override may be handed to: active users, plus anyone who already holds
    one — a grant made before an account was deactivated still has to be clearable
    by hand, and a row that vanished took its select with it. */
+/* Who an item or column override can be given to: the members of THIS board,
+   each with the role they hold on it. It was every active user in the
+   directory, so the column dialog of a five-person board listed the whole
+   organisation — people for whom an override means nothing, since they cannot
+   open the board at all — and the role beside each name was their system
+   role, not the one the override is set against.
+   Anyone who already holds an override stays listed (a member who left, or a
+   deactivated account), marked as such, so the grant can still be cleared. */
 function permUsers(perms){
-  return (st.users||[]).filter(u=>u.is_active!==false||(perms||{})[u.id]);
+  perms=perms||{};
+  const users=st.users||[], mem=(st.board&&st.board.members)||[];
+  const out=mem.map(m=>({...(users.find(u=>u.id===m.id)||m),
+                          roleHE:(typeof BROLE_HE!=='undefined'&&BROLE_HE[m.role])||m.role||''}))
+               .filter(u=>u.is_active!==false||perms[u.id]);
+  const have=new Set(out.map(u=>u.id));
+  Object.keys(perms).forEach(k=>{
+    const id=Number(k); if(!perms[k]||have.has(id))return;
+    const u=users.find(x=>x.id===id);
+    out.push({...(u||{id,name:'משתמש #'+id}),roleHE:'לא חבר בלוח'}); have.add(id);
+  });
+  return out;
 }
 
 /* ===== item-level permissions (הרשאות פריט) ===== */
@@ -18696,7 +18715,7 @@ const ItemPerms = {
         <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:12px"><i class="fa-solid fa-circle-info"></i> הרשאה פר-משתמש שדורסת את תפקיד-הלוח <b>עבור פריט זה בלבד</b>. "ברירת מחדל" = לפי תפקיד הלוח.</div>
         ${permUsers(perms).map(u=>`<div class="mem-row">
           <span class="av" style="background:var(--primary)">${avatarInner(u)}</span>
-          <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13.5px">${esc(u.name)}</div><div style="font-size:11px;color:var(--text-light)">${ROLE_HE[u.role]||u.role}</div></div>
+          <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13.5px">${esc(u.name)}</div><div style="font-size:11px;color:var(--text-light)">${esc(u.roleHE||'')}</div></div>
           <select onchange="ItemPerms.set(${u.id},this.value)">${Object.entries(IPERM_HE).map(([k,he])=>`<option value="${k}" ${(perms[u.id]||'')===k?'selected':''}>${he}</option>`).join('')}</select>
         </div>`).join('')}
       </div>`);
@@ -18735,7 +18754,7 @@ const ColPerms = {
         <div style="font-size:12.5px;color:var(--text-muted);margin-bottom:12px"><i class="fa-solid fa-circle-info"></i> הרשאה פר-משתמש על העמודה. "מוסתר" מסתיר את הערכים מהמשתמש.</div>
         ${permUsers(perms).map(u=>`<div class="mem-row">
           <span class="av" style="background:var(--primary)">${avatarInner(u)}</span>
-          <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13.5px">${esc(u.name)}</div><div style="font-size:11px;color:var(--text-light)">${ROLE_HE[u.role]||u.role}</div></div>
+          <div style="flex:1;min-width:0"><div style="font-weight:600;font-size:13.5px">${esc(u.name)}</div><div style="font-size:11px;color:var(--text-light)">${esc(u.roleHE||'')}</div></div>
           <select onchange="ColPerms.set(${u.id},this.value)">${Object.entries(CPERM_HE).map(([k,he])=>`<option value="${k}" ${(perms[u.id]||'')===k?'selected':''}>${he}</option>`).join('')}</select>
         </div>`).join('')}
       </div>`);
