@@ -8164,10 +8164,17 @@ def _dash_matching(db, d, w, user_id, temp=None):
     # The dashboard's saved filter is made in the same panel as the visitor's
     # (Dash.TempFilter, "שמירה בדשבורד") and carries a mapping the same way.
     layers = ((d.filters or {}), ((w.filters or {}) if w is not None else {}), (temp or {}))
-    trees = [(f.get("adv"), f.get("mapping")) for f in layers if f.get("adv")]
+    trees = [(f.get("adv"), f.get("mapping"), f is layers[2])
+             for f in layers if f.get("adv")]
     out = []
     boards = {}
-    for t in _dash_population(db, d, w, user_id):
+    population = list(_dash_population(db, d, w, user_id))
+    # A mirror stores nothing, so a condition on one is answered only once its
+    # cells are laid into the record — the board filter does the same (see
+    # query_board_items). Warmed per board on the first record that asks, in
+    # one pass over that board's records rather than a query per record.
+    warmed = set()
+    for t in population:
         if t.board_id not in boards:
             boards[t.board_id] = db.query(Board).filter(Board.id == t.board_id).first()
         board = boards[t.board_id]
@@ -8176,8 +8183,9 @@ def _dash_matching(db, d, w, user_id, temp=None):
             continue
         bmap = mapping.get(str(t.board_id)) or {}
         item = _dash_filter_item(db, board, t)
+        mirrored = set()       # the mirror cells already laid into `item`
         keep = True
-        for raw, own_map in trees:
+        for raw, own_map, is_temp in trees:
             try:
                 # the widget's mapping, with the filter's own laid over it —
                 # a temporary filter written against the widget's fields (as
@@ -8198,6 +8206,38 @@ def _dash_matching(db, d, w, user_id, temp=None):
             pruned, gone = filter_ast.prune(parsed, fields)
             if gone:
                 return ([], gone[0])
+            # Without this a rule about a mirror would read whatever happens
+            # to be stored under its id — nothing, or a leftover from before
+            # the column was a mirror — and answer as if the cell were empty.
+            # Read with the visitor as viewer, as the grid reads it for them:
+            # a linked item they may not open contributes nothing here either.
+            _asks = _filter_field_keys({"adv": pruned})
+            _cols = _dash_cols(db, t.board_id)
+            _mir = [c for c in _cols if c.get("type") == "mirror"
+                    and str(c.get("id")) in _asks
+                    and str(c.get("id")) not in mirrored]
+            # The visitor's temporary filter is never checked against column
+            # permissions the way a saved one is (_widget_required reads the
+            # saved two only). Before mirrors had a filter kind that did not
+            # matter for them — the rule was pruned as unknown — and computing
+            # the cells now would turn a hidden mirror into a count oracle. So
+            # a temporary rule on a mirror this visitor may not see is refused
+            # exactly as it was: as a column the widget cannot answer about.
+            if is_temp:
+                _named = [c for c in _cols if c.get("type") == "mirror"
+                          and str(c.get("id")) in _asks]
+                _role = _board_role(db, t.board_id, user_id) if _named else None
+                for c in _named:
+                    if _col_perm(c, user_id, _role) == "none":
+                        return ([], str(c.get("id")))
+            if _mir:
+                if t.board_id not in warmed:
+                    warmed.add(t.board_id)
+                    _prefetch_links(db, [x for x in population if x.board_id == t.board_id],
+                                    _cols, user_id)
+                for c in _mir:
+                    item["custom_fields"][str(c["id"])] = _mirror_cells(db, t, c, user_id, _cols)
+                    mirrored.add(str(c["id"]))
             if not filter_ast.match(item, pruned, fields, today.isoformat(),
                                     offset, user_id):
                 keep = False
@@ -11115,8 +11155,27 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         # warming the links once first brings the same work to 98ms and
         # eighteen queries, which a search can afford. Only when the board
         # actually has one.
-        if q and mirror_cols:
+        #
+        # The condition tree can name a mirror too, and the item it is matched
+        # against has to carry the cell: a mirror stores nothing, so what sits
+        # under its id in custom_fields is a stale leftover or nothing at all,
+        # and every rule about it would quietly answer as if the cell were
+        # empty. Only the mirrors the (already pruned) tree actually asks
+        # about — a filter on status must not pay for every mirror on the
+        # board — and through the same warm links, with the reader as viewer,
+        # so a linked item they may not open contributes nothing to the match.
+        #
+        # Resolved against ALL the board's columns, not the reader's: the grid
+        # does (_serialize_task hands _mirror_cells the whole list), and a
+        # mirror the reader may see over a connect column they may not would
+        # otherwise show values on the board and match nothing in the filter.
+        tree_keys = _filter_field_keys({"adv": tree}) if tree else set()
+        tree_mirrors = [c for c in seen_cols
+                        if c.get("type") == "mirror" and str(c.get("id")) in tree_keys]
+        if q and mirror_cols and not tree_mirrors:
             _prefetch_links(db, rows + subs_all, seen_cols, user_id)
+        elif tree_mirrors:
+            _prefetch_links(db, rows + subs_all, all_cols, user_id)
 
         # …and the other half of the search: the items THESE rows point at.
         # Computed here, over the parents and the sub-items together, because
@@ -11135,7 +11194,11 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
                 "due_date": t.due_date.isoformat() if t.due_date else None,
                 "assignees": [{"id": u.id} for u in t.assignees],
                 # …and the columns nobody typed, beside the ones somebody did
-                "custom_fields": {**(t.custom_fields or {}), **_derived_cells(b, t)},
+                "custom_fields": {**(t.custom_fields or {}), **_derived_cells(b, t),
+                                  # …and the mirrors the tree asks about, read
+                                  # through the links as the board shows them
+                                  **{str(c["id"]): _mirror_cells(db, t, c, user_id, all_cols)
+                                     for c in tree_mirrors}},
             }
             return (_passes_toolbar(t, search)
                     and filter_ast.match(item, tree, fields, today, off, user_id))

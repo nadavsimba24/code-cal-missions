@@ -10270,6 +10270,17 @@ const ADV_KINDS = {
   // מזהה פריט — see filter_ast.KINDS: the one column every board has that the
   // filter would not offer, though the server could already answer about it
   item_id:'text',
+  /* שדה מראה — a value read off the linked item. Its own kind rather than
+     'text' or 'status' because it is neither: the cell holds a LIST (one entry
+     per linked item), and what it lists is whatever the source column holds,
+     so it takes the text questions but answers them by membership. Kept in
+     step with filter_ast.OPS["mirror"].
+     The automation builder reads a mirror as plain 'text' instead — that is
+     FIELD_MATRIX["mirror"] on the server, and its condition editor has a text
+     input and no mirror branch — so its four reads of this table map mirror
+     back to 'text' in place. Read straight from here, a mirror condition
+     matched no branch and could not be given a value. */
+  mirror:'mirror',
 };
 
 /* The operators each kind offers, in the order they are shown. `n` is how many
@@ -10284,6 +10295,8 @@ const ADV_OPS = {
   date:   [['on','ביום',1],['before','לפני',1],['after','אחרי',1],
            ['between','בטווח',2],['empty','ריק',0],['filled','אינו ריק',0]],
   check:  [['yes','מסומן',0],['no','לא מסומן',0]],
+  mirror: [['eq','שווה ל',1],['ne','לא שווה ל',1],['has','מכיל',1],
+           ['nhas','לא מכיל',1],['empty','ריק',0],['filled','אינו ריק',0]],
 };
 const advOps = kind => ADV_OPS[kind] || ADV_OPS.text;
 /* The icon a column wears on the board, worn again in the filter. A rule is
@@ -10389,7 +10402,7 @@ function advFields(){
   ].filter(f=>f.id==='title'||(!gone(f.id)&&!advColHidden(f.id)));
   (customColumns()||[]).forEach(c=>{
     const kind=ADV_KINDS[c.type];
-    if(!kind) return;                       // connect, mirror… nothing to ask yet
+    if(!kind) return;                       // connect… nothing to ask yet
     // A column this person may not see is not one they may filter by. Not a
     // tidiness rule: a filter is a question, and the row set that answers it
     // is the answer. "תקציב גדול מ-מיליון", run for somebody who cannot see
@@ -10462,6 +10475,17 @@ function advPersonLabel(id){
    list no longer has one, so a value cannot be lost by being redrawn. */
 function advChoices(f,cur){
   if(!f) return [];
+  /* A mirror has no vocabulary of its own — it shows whatever the linked
+     items hold — so its choices are the values this board's rows actually
+     carry. The builder asks for them only for שווה ל / לא שווה ל (see
+     ruleHTML): מכיל asks for a fragment of a word, and a list of whole values
+     would make it impossible to type one. */
+  if(f.kind==='mirror'){
+    const out=advMirrorValues(f).map(m=>({v:m.text,label:m.text,color:m.color}));
+    if(cur!=null && cur!=='' && !out.some(o=>o.v===String(cur)))
+      out.push({v:String(cur), label:String(cur)+' · ערך שאינו קיים עוד', gone:true});
+    return out;
+  }
   if(f.kind==='people'){
     // "(דינמי)" because it is not a person: it resolves to whoever is looking,
     // which is the whole reason to pick it over one's own name — and a filter
@@ -10540,6 +10564,21 @@ function advCell(t,f){
       return advDay(d);
     }
     case 'check':  return !!(Array.isArray(v)?v.length:v);
+    /* A mirror cell is a list of {text, color}, one per linked item. Returned
+       as the list of texts, so the Array branch of advRuleMatch answers eq/ne
+       by membership and has/nhas against any one of them, and advEmpty reads
+       a mirror with no linked value as empty. Bare strings are accepted too:
+       an older payload carried them, and a filter must not read them as
+       nothing. */
+    case 'mirror': {
+      /* A mirror is computed and is always a list. Anything else under its id
+         is a stale value left from before the column was a mirror, and the
+         server reads it as empty (filter_ast._cell) — so must this, or a big
+         board and a small one would answer the same rule differently. */
+      const arr=Array.isArray(v)?v:[];
+      return arr.map(x=>(x&&typeof x==='object')?x.text:x)
+                .filter(x=>x!=null&&String(x).trim()!=='').map(String);
+    }
     default: {
       if(v==null||v==='')return null;
       return (typeof v==='object')?JSON.stringify(v):String(v);
@@ -10924,7 +10963,43 @@ function colFilterChips(f){
   if(K==='check')       return [{op:'yes',label:'מסומן',color:'var(--green)'},
                                 {op:'no', label:'לא מסומן',color:''}];
   if(K==='date')        return ADV_DATES.map(([tok,he])=>({op:'on',v:tok,label:he,color:''}));
+  /* A mirror offers the values the rows actually show — it has no options of
+     its own to list. A value a rule already picks stays in the list after the
+     last row carrying it has changed, for the reason the deleted status
+     option does in advChoices: a lit filter must stay visible to be undone. */
+  if(K==='mirror'){
+    const out=advMirrorValues(f).map(m=>({op:'eq',v:m.text,label:m.text,color:m.color}));
+    advPickedAll(f.id).forEach(p=>{
+      if(p.op!=='eq'||p.v==null||p.v==='')return;
+      if(!out.some(c=>c.v===String(p.v)))out.push({op:'eq',v:String(p.v),label:String(p.v),color:''});
+    });
+    return out;
+  }
   return [];
+}
+/* Every distinct value a mirror column shows on this board's rows, each with
+   the colour it is drawn in when the source carries one (a status mirrored
+   from the linked item is its colour before it is its word). Same rows as
+   colAssigned, and through the same typeof, for the same reason. The colour
+   comes from another board's data and ends up inside a style attribute, so
+   only a plain colour value is kept — anything else is dropped, not escaped
+   into something a browser might still read. */
+const ADV_SAFE_COLOR=/^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|var\(--[\w-]+\))$/i;
+function advMirrorValues(f){
+  const rows=(typeof loadedRows==='function')?loadedRows():((st.board&&st.board.tasks)||[]);
+  const seen=new Map();
+  rows.forEach(t=>{
+    const raw=((t&&t.custom_fields)||{})[f.id];
+    (Array.isArray(raw)?raw:(raw==null?[]:[raw])).forEach(x=>{
+      const text=String((x&&typeof x==='object')?(x.text==null?'':x.text):x).trim();
+      if(!text)return;
+      const color=(x&&typeof x==='object'&&ADV_SAFE_COLOR.test(String(x.color||'')))?String(x.color):'';
+      if(!seen.has(text))seen.set(text,color);
+      else if(!seen.get(text)&&color)seen.set(text,color);
+    });
+  });
+  return [...seen].map(([text,color])=>({text,color}))
+    .sort((a,b)=>a.text.localeCompare(b.text,'he'));
 }
 /* Every person carried by this column on this board's items — which is not
    the same list as the board's members. Someone deactivated, or taken off the
@@ -14303,7 +14378,7 @@ const Automations = {
       const col=(customColumns()||[]).find(x=>String(x.id)===String(ref.col));
       return (col&&col.title)||String(ref.col);
     }
-    const kind=ADV_KINDS[c.colType]||'text';
+    const kind=(c.colType==='mirror')?'text':(ADV_KINDS[c.colType]||'text');   // see the note on ADV_KINDS.mirror
     if(kind==='people'){ const m=this.members.find(x=>x.user_id===+v); return m?m.name:String(v); }
     if(kind==='check')  return (v===true||v==='true')?'מסומן':'לא מסומן';
     if(kind==='date'){ const t=ADV_DATES.find(d=>d[0]===v); return t?t[1]:String(v); }
@@ -15131,7 +15206,7 @@ const Automations = {
   pickColCondValue(e,i,c){
     const anchor=e.currentTarget;
     if(!c.col){ this.pickCondCol(e,i); return; }
-    const kind=ADV_KINDS[c.colType]||'text';
+    const kind=(c.colType==='mirror')?'text':(ADV_KINDS[c.colType]||'text');   // see the note on ADV_KINDS.mirror
     const col=this._condCols().find(x=>x.id===c.col);
     if(kind==='number'||kind==='text'){
       openCellPop(anchor,`<div class="row-menu" onclick="event.stopPropagation()">
@@ -15180,7 +15255,7 @@ const Automations = {
     const v=(el?el.value:'').trim();
     const c=(this._condHome().conds||[])[i]; if(!c)return;
     if(v===''){ toast('יש להזין ערך'); return; }
-    const kind=ADV_KINDS[c.colType]||'text';
+    const kind=(c.colType==='mirror')?'text':(ADV_KINDS[c.colType]||'text');   // see the note on ADV_KINDS.mirror
     const val=kind==='number'?Number(v):v;
     const label=kind==='date'?fdate(v):String(v);
     if(this._condSecond){ c.v2=val; c.label2=label; }
@@ -16896,7 +16971,7 @@ const Automations = {
       const spec=(this.conds||[]).find(x=>x.kind===c.kind)||{};
       if(spec.type==='column'){
         if(!c.col){ toast('יש לבחור עמודה בתנאי'); return; }
-        const kind=ADV_KINDS[c.colType]||'text';
+        const kind=(c.colType==='mirror')?'text':(ADV_KINDS[c.colType]||'text');   // see the note on ADV_KINDS.mirror
         const num=v=>kind==='people'?+v:(kind==='number'?Number(v):v);
         // the operator is sent only where one was chosen: the server knows the
         // right default for each kind of column, and guessing "שווה" at a
@@ -19597,6 +19672,10 @@ function qfCounts(){
       // multi-select column showed a count of nothing beside it.
       else if(K==='status'&&!blank)
         (Array.isArray(c)?c:[c]).forEach(x=>bump('eq|'+String(x)));
+      // a mirror lists one value per linked item, and two links to items
+      // showing the same word are still one item carrying it — counted once
+      else if(K==='mirror'&&!blank)
+        [...new Set(c)].forEach(x=>bump('eq|'+String(x)));
     });
     if(K==='people'&&meId()!=null)n['has|me']=n['has|'+meId()]||0;
     if(K==='date')ADV_DATES.forEach(([tok])=>{
@@ -19632,7 +19711,7 @@ function colChipsHTML(x,picked,counts){
        the same person — which a name alone does not do on a board with two
        people called שרון. A status keeps its dot: its colour IS the value. */
     const mark=c.av?`<span class="av av-xs">${avatarInner(c.av)}</span>`
-              :(c.color?`<span class="dot" style="background:${c.color}"></span>`:'');
+              :(c.color?`<span class="dot" style="background:${esc(c.color)}"></span>`:'');
     return `<button class="qf-v${on(c)?' sel':''}${c.off?' off':''}" onclick="advPickChip('${esc(String(x.id))}',${i})"
         title="${esc(tip)}" aria-pressed="${on(c)?'true':'false'}">
       ${mark}
@@ -19643,7 +19722,9 @@ function colChipsHTML(x,picked,counts){
   const vals=colFilterChips(x);
   // a text column takes a word instead of a list: "מכיל" is the one question
   // worth asking of free text without building a sentence for it
-  const txt=(x.kind==='text')?`<input class="fcol-txt" placeholder="מכיל…"
+  // …and so does a mirror, whose values are another board's free text as often
+  // as they are a status
+  const txt=(x.kind==='text'||x.kind==='mirror')?`<input class="fcol-txt" placeholder="מכיל…"
       value="${esc(advTextOf(x.id))}" onchange="advSetText('${esc(String(x.id))}',this.value)"
       onkeydown="if(event.key==='Enter')this.blur()">`:'';
   return `${txt}<div class="qf-vals">${vals.map((c,i)=>row(c,i)).join('')}
@@ -19852,7 +19933,9 @@ const Adv = {
     const val=(which,v)=>{
       // built per input, because the option kept for a value no longer
       // offered depends on what that input holds
-      const choices=advChoices(f,v);
+      // a mirror's מכיל / לא מכיל takes a fragment typed freely, not a value
+      const frag=f&&f.kind==='mirror'&&(r.op==='has'||r.op==='nhas');
+      const choices=frag?[]:advChoices(f,v);
       if(choices.length){
         const picked=(v!=null&&v!=='')?choices.find(c=>String(c.v)===String(v)):null;
         /* A chosen value is drawn as the board draws it — a person by their

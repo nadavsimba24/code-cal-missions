@@ -54,6 +54,11 @@ OPS = {
     "people": ("has", "nhas", "empty", "filled"),
     "date":   ("on", "before", "after", "between", "empty", "filled"),
     "check":  ("yes", "no"),
+    # The questions a text column takes, in the same order, because a mirror
+    # is read as text — whatever the far column holds, the mirror is what it
+    # displays. Its own kind and not "text" because its CELL is not text: see
+    # the mirror branch of _cell.
+    "mirror": ("eq", "ne", "has", "nhas", "empty", "filled"),
 }
 ALL_OPS = {o for ops in OPS.values() for o in ops}
 
@@ -73,6 +78,13 @@ KINDS = {
     # question the automations could ask, and had no row in the filter panel.
     # Text, because an item id is matched and searched rather than compared.
     "item_id": "text",
+    # עמודת מראה — searched on every board size and yet missing from the
+    # filter panel, because nothing here named it. It is a field of a LINKED
+    # item and stores nothing of its own; whoever evaluates a tree that names
+    # one must lay the computed cells (main._mirror_cells) into the item
+    # first, exactly as the board payload does. A kind of its own, so _cell
+    # can read that list shape rather than stringify it.
+    "mirror": "mirror",
 }
 
 DATE_TOKENS = ("today", "yesterday", "tomorrow", "this_week", "next_week",
@@ -358,6 +370,20 @@ def _cell(item, field, kind, offset_min):
         return day_in_zone(d, offset_min)
     if kind == "check":
         return bool(len(v)) if isinstance(v, list) else bool(v)
+    if kind == "mirror":
+        # A computed mirror cell is the LIST of what each visible linked item
+        # shows — [{"text", "color"}, ...] — and it goes through the list
+        # branch of match_rule for the reason a dropdown does: a row linked to
+        # two items answers "is X" when either of them is X. Read through the
+        # text fallback below it came back as the list's repr, and "מכיל" then
+        # matched the word "text" on every row. A bare string in the list is
+        # taken too. Anything that is not a list is a stale value stored under
+        # the column's id before it became a mirror, which the board ignores
+        # (see _serialize_task), so it is empty here as well.
+        if not isinstance(v, list):
+            return []
+        out = [(x.get("text") if isinstance(x, dict) else x) for x in v]
+        return [str(x) for x in out if x is not None and str(x).strip() != ""]
     if v in (None, ""):
         return None
     return v if isinstance(v, str) else str(v)
