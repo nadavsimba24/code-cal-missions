@@ -4007,14 +4007,15 @@ body, body *{ font-weight:400!important; }
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
   clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
 .dash-acts{margin-inline-start:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-/* The grid, the way monday lays a dashboard out: twelve columns and rows of
-   a fixed height, and every widget its own width (--w columns) and its own
-   height (--h rows). It used to be four columns with the cards of a row
+/* The grid, the way monday lays a dashboard out: twenty-four columns and
+   rows of a fixed height, fine enough that a size can be set where it is
+   wanted, and every widget its own width (--w columns) and its own height
+   (--h rows). It used to be four columns with the cards of a row
    stretched to one height, so making one chart taller made every card beside
    it taller too — "שינוי גודל של ווידג׳ט ללא השפעה על אחרים" was the ask.
    Widgets still keep their reading order; the grid only places them. */
-.dash-grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));grid-auto-rows:40px;gap:12px}
-.dash-w{grid-column:span var(--w,3);grid-row:span var(--h,5);background:var(--surface);border:1px solid var(--border);
+.dash-grid{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));grid-auto-rows:20px;gap:12px}
+.dash-w{grid-column:span var(--w,6);grid-row:span var(--h,8);background:var(--surface);border:1px solid var(--border);
   border-radius:10px;min-height:0;display:flex;flex-direction:column;overflow:hidden;
   box-shadow:var(--shadow-sm);position:relative;transition:box-shadow .15s,border-color .15s}
 .dash-w:hover{box-shadow:var(--shadow)}
@@ -4033,6 +4034,17 @@ body, body *{ font-weight:400!important; }
   border:none;border-radius:4px;cursor:nesw-resize;opacity:0;transition:opacity .15s;z-index:1;touch-action:none;
   background:linear-gradient(45deg,transparent 40%,var(--text-light) 40% 50%,transparent 50% 65%,var(--text-light) 65% 75%,transparent 75%)}
 [dir=ltr] .dash-rs{cursor:nwse-resize}
+/* …and every edge of it, not only the corner: a strip along each side that
+   lights up under the pointer. The corner handle is the keyboard's way in;
+   the strips are for the mouse and the finger. */
+.dash-re{position:absolute;z-index:1;touch-action:none;background:transparent;transition:background .15s}
+.dash-re.e-s,.dash-re.e-e{inset-block:10px 18px;width:7px;cursor:ew-resize}
+.dash-re.e-s{inset-inline-start:0}
+.dash-re.e-e{inset-inline-end:0}
+.dash-re.e-t,.dash-re.e-b{inset-inline:10px 18px;height:7px;cursor:ns-resize}
+.dash-re.e-t{inset-block-start:0}
+.dash-re.e-b{inset-block-end:0}
+.dash-re:hover,.dash-w.resizing .dash-re.on{background:var(--primary-soft);box-shadow:inset 0 0 0 1px var(--primary)}
 .dash-w:hover .dash-rs,.dash-rs:focus-visible{opacity:1}
 @media (hover:none){ .dash-rs{opacity:.7} }
 /* the arrange buttons stay in sight in a short card that scrolls */
@@ -29699,20 +29711,26 @@ const Dash = {
   /* The reading order IS the order, and the mobile column follows it
      (R08/DASH-19.3). The grid only ever adds a width on top. */
   order(ws){ return [...ws].sort((a,b)=>(a.position||0)-(b.position||0)); },
-  /* A widget's size in grid cells: {w} of twelve columns, {h} rows of 40px.
-     The layout used to hold only `span`, a quarter of the width, and a
-     dashboard saved that way keeps its widths (span N is 3N columns). A
+  /* A widget's size in grid cells: {w} of twenty-four columns, {h} rows of
+     20px (`g:24` marks a size saved on this grid). The layout used to hold
+     only `span`, a quarter of the width, and a dashboard saved that way
+     keeps its widths (span N is 6N columns). A
      widget nobody has sized gets the width it always had and a height that
      fits what it draws. */
-  COLS:12, MIN_W:2, MIN_H:3, MAX_H:24,
+  COLS:24, MIN_W:3, MIN_H:4, MAX_H:48,
+  /* A size saved on the twelve-column grid of the first version (no `g`)
+     is carried over by pixels: its width doubled, its height re-counted in
+     20px rows — so nothing anybody sized moves when the grid got finer. */
+  _from12(g){ const px=g.h*40+(g.h-1)*12; return {w:g.w*2, h:Math.round((px+12)/32)}; },
   size(w){
     /* a size being dragged, or saved and not yet answered, is the size — a
        card repainted meanwhile (a compute landing) must not snap back */
     const live=this._rsLive&&this._rsLive[w.id];
     if(live)return {...live};
-    const g=(this.layoutNow()||{})[String(w.id)]||{};
-    const cw=g.w||(g.span?g.span*3:3);
-    const ch=g.h||(w.type==='chart'?6:w.type==='list'?7:4);
+    let g=(this.layoutNow()||{})[String(w.id)]||{};
+    if(g.w&&g.g!==24) g=this._from12(g);
+    const cw=g.w||(g.span?g.span*6:6);
+    const ch=g.h||(w.type==='chart'?10:w.type==='list'?11:6);
     return {w:Math.max(this.MIN_W,Math.min(this.COLS,cw)), h:Math.max(this.MIN_H,Math.min(this.MAX_H,ch))};
   },
   layoutNow(){ return this.layout||((this.d&&this.d.layout)||{}); },
@@ -29752,7 +29770,9 @@ const Dash = {
        focused and moved with the arrows, so the keyboard can size it too. */
     const rs=this.isEditor()&&this.isWide()?`<button class="dash-rs dash-edit-only"
         onpointerdown="Dash.rsStart(event,${w.id})" onkeydown="Dash.rsKey(event,${w.id})"
-        title="גרירה לשינוי גודל" aria-label="שינוי הגודל של ${esc(w.title||'')} — חיצים לרוחב ולגובה"></button>`:'';
+        title="גרירה לשינוי גודל" aria-label="שינוי הגודל של ${esc(w.title||'')} — חיצים לרוחב ולגובה"></button>
+      ${['s','e','t','b'].map(k=>`<div class="dash-re e-${k} dash-edit-only" aria-hidden="true"
+        onpointerdown="Dash.rsStart(event,${w.id},'${k}')"></div>`).join('')}`:'';
     return `<div class="dash-w${this.layout?' editing':''}" style="--w:${sz.w};--h:${sz.h}" data-w="${w.id}">
       <div class="dash-w-head">
         <div style="min-width:0;flex:1">
@@ -30093,14 +30113,17 @@ const Dash = {
   _geom(wid,sz){
     const {span,...was}=((this.layout||this.d.layout||{})[String(wid)])||{};
     return {...was,w:Math.max(this.MIN_W,Math.min(this.COLS,sz.w)),
-                   h:Math.max(this.MIN_H,Math.min(this.MAX_H,sz.h))};
+                   h:Math.max(this.MIN_H,Math.min(this.MAX_H,sz.h)),g:24};
   },
   /* Dragging the corner, monday's way: the card follows the pointer cell by
      cell, the cards around it keep their own sizes, and the size is saved
      when the button is let go — into the draft while the layout mode is on,
      straight onto the dashboard otherwise. In Hebrew the handle sits on the
      left, so moving left makes the widget wider. */
-  rsStart(e,wid){
+  /* `edge` is which side is held: s/e the inline start/end, t/b top and
+     bottom, nothing for the corner. A side moves one dimension, the corner
+     both; pulling a side outward always grows the widget, whichever side. */
+  rsStart(e,wid,edge){
     if(e.button!==0)return;
     e.preventDefault(); e.stopPropagation();
     const card=e.currentTarget.closest('.dash-w'), grid=document.getElementById('dash-grid');
@@ -30109,15 +30132,18 @@ const Dash = {
     const cs=getComputedStyle(grid);
     const gx=parseFloat(cs.columnGap)||12, gy=parseFloat(cs.rowGap)||12;
     const colW=(grid.clientWidth-gx*(this.COLS-1))/this.COLS;
-    const rowH=(parseFloat(cs.gridAutoRows)||40)+gy;
+    const rowH=(parseFloat(cs.gridAutoRows)||20)+gy;
     const rtl=getComputedStyle(card).direction==='rtl';
     const start=this.size(w), x0=e.clientX, y0=e.clientY, dashId=this.d.id;
     let cur={...start};
     // the card is looked up each time: a compute landing mid-drag replaces it
     const el=()=>document.querySelector(`.dash-w[data-w="${wid}"]`)||card;
     el().classList.add('resizing');
+    if(e.currentTarget.classList)e.currentTarget.classList.add('on');
+    const fx=!edge?1:edge==='e'?1:edge==='s'?-1:0;   // inline: + toward the end edge
+    const fy=!edge?1:edge==='b'?1:edge==='t'?-1:0;
     const mv=ev=>{
-      const dx=(ev.clientX-x0)*(rtl?-1:1), dy=ev.clientY-y0;
+      const dx=(ev.clientX-x0)*(rtl?-1:1)*fx, dy=(ev.clientY-y0)*fy;
       const g=this._geom(wid,{w:start.w+Math.round(dx/(colW+gx)),h:start.h+Math.round(dy/rowH)});
       if(g.w===cur.w&&g.h===cur.h)return;
       cur={w:g.w,h:g.h};
@@ -30130,6 +30156,7 @@ const Dash = {
       document.removeEventListener('pointerup',up);
       document.removeEventListener('pointercancel',up);
       el().classList.remove('resizing');
+      el().querySelectorAll('.dash-re.on').forEach(x=>x.classList.remove('on'));
       if(cur.w!==start.w||cur.h!==start.h)this.saveSize(wid,cur,dashId);
       else if(this._rsLive)delete this._rsLive[wid];
     };
