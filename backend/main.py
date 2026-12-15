@@ -4841,6 +4841,11 @@ def set_personal_view_order(board_id: int, data: dict,
 # Mirrors DERIVED_COLS in frontend/index.html — the same list, because the
 # builder and the server have to offer the same questions.
 FORM_DERIVED_TYPES = ("created_at", "created_by", "item_id", "formula", "mirror")
+# Columns that hold a value of their own and still are not a question yet. A
+# link is {url, text}, and _form_value has no rule for it — bound to a
+# question, every submission would be refused at the answer, which is a form
+# that can be published and never filled in. Not offered until it has one.
+FORM_UNASKABLE_TYPES = ("link",)
 # The five fields every item has, whatever its board's columns are.
 FORM_BUILTIN_FIELDS = ("title", "assignees", "status", "priority", "due_date")
 FORM_FONT_SIZES = ("small", "medium", "large")
@@ -4866,7 +4871,7 @@ def _form_field_keys(b):
     """
     keys = set(FORM_BUILTIN_FIELDS)
     for c in ((b.settings or {}).get("columns") or []):
-        if c.get("type") in FORM_DERIVED_TYPES:
+        if c.get("type") in FORM_DERIVED_TYPES or c.get("type") in FORM_UNASKABLE_TYPES:
             continue
         cid = c.get("id")
         if cid:
@@ -8238,8 +8243,11 @@ def _dash_matching(db, d, w, user_id, temp=None):
                 for c in _mir:
                     item["custom_fields"][str(c["id"])] = _mirror_cells(db, t, c, user_id, _cols)
                     mirrored.add(str(c["id"]))
+            # the columns' own types, for the cells whose kind does not say
+            # their shape — a link is asked as text, stored as {url, text}
             if not filter_ast.match(item, pruned, fields, today.isoformat(),
-                                    offset, user_id):
+                                    offset, user_id,
+                                    {str(c.get("id")): c.get("type") for c in _cols}):
                 keep = False
                 break
         if keep:
@@ -10708,11 +10716,11 @@ def _col_sort_values(db, b, key, rows, user_id, role, today):
     if ctype == "link":
         # by what the cell shows — its label, or its address when it has none
         # — case-folded, and a cell with no address after every one that has
+        # — the filter's "no address is empty" (filter_ast.link_words), so a
+        # cell holding only a label sorts with the blanks, as it is drawn
         def lval(t):
-            v = cell(t)
-            if not isinstance(v, dict) or not str(v.get("url") or "").strip():
-                return _COL_SORT_LAST
-            return (str(v.get("text") or "").strip() or str(v.get("url")).strip()).lower()
+            words = filter_ast.link_words(cell(t))
+            return words[0].lower() if words else _COL_SORT_LAST
         return {t.id: lval(t) for t in rows}
     if ctype == "connect":
         # Whatever an earlier pass left in the link cache is dropped first:
@@ -11034,6 +11042,9 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         # resolved per row per column, and reading every one of them on every
         # keystroke is the cost this endpoint has just stopped paying.
         all_cols = (b.settings or {}).get("columns") or []
+        # each column's own type, for the filter's cells whose kind does not
+        # say their shape (filter_ast._cell — a link is asked as text)
+        col_types = {str(c.get("id")): c.get("type") for c in all_cols}
         seen_cols = [c for c in all_cols
                      if user_id is None or _col_perm(c, user_id, my_role) != "none"]
         # EVERY column, not a chosen few. The first pass at this left four
@@ -11215,7 +11226,8 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
                                      for c in tree_mirrors}},
             }
             return (_passes_toolbar(t, search)
-                    and filter_ast.match(item, tree, fields, today, off, user_id))
+                    and filter_ast.match(item, tree, fields, today, off, user_id,
+                                         col_types))
 
         own = {t.id for t in rows if _asked(t)}
         # matching sub-items, kept in the board's own order under their parent
@@ -14153,7 +14165,12 @@ def _import_monday_board(raw, filename, name, environment_id, folder_id, actor_i
                     continue
                 if c["type"] == "link":
                     # the board's own rule for a link cell, the one every
-                    # other write goes through — see _link_cell
+                    # other write goes through — see _link_cell. A label past
+                    # the limit is cut to it first: monday allowed a longer
+                    # one, and losing the address over the length of its
+                    # label would drop the half of the cell that matters.
+                    if isinstance(v, dict) and isinstance(v.get("text"), str):
+                        v = {**v, "text": v["text"].strip()[:LINK_TEXT_MAX]}
                     stored, err = _link_cell(v)
                     if err or stored is None:
                         if len(links_refused) < 200:
@@ -23546,13 +23563,14 @@ def _cond_side_value(db, task, kind, side, offset_min):
         if len(vals) != 1:
             return None, False
         raw = vals[0]
-    if isinstance(raw, dict) and "url" in raw and "label" not in raw:
+    if col.get("type") == "link":
         # A link cell says two things, its label and its address, and as the
         # left-hand side it answers for either (filter_ast._cell). As the
         # value compared AGAINST it has to be one, and the address is the one
         # that is the link: two cells pointing at the same page are the same
         # link whatever each calls it. With no address there is no value.
-        raw = str(raw.get("url") or "").strip() or None
+        raw = ((str(raw.get("url") or "").strip() or None) if isinstance(raw, dict)
+               else raw)
     v = filter_ast._cell({"custom_fields": {col["id"]: raw}},
                          col["id"], kind, offset_min)
     if kind == "people":
@@ -23612,7 +23630,8 @@ def _column_cond_holds(db, task, spec):
             "value": v1, "value2": v2}
     fields = {col["id"]: kind}
     ask = lambda cell: filter_ast.match_rule({"custom_fields": {col["id"]: cell}},
-                                             rule, fields, today, off, None)
+                                             rule, fields, today, off, None,
+                                             {col["id"]: ctype})
     # "ריק" and "אינו ריק" are about the cell itself, however many values it
     # holds, so they are asked of it whole
     if op in ("empty", "filled"):
@@ -34654,6 +34673,12 @@ def _link_url(raw):
         return None
     if any(ch.isspace() or _ud.category(ch).startswith("C") for ch in u):
         return None
+    # A backslash is a path separator to a browser and an ordinary character
+    # to urlsplit: "https://evil.com\@good.com" is host good.com to Python and
+    # evil.com to whoever clicks it, so the host this rule checked would not
+    # be the host that opens. Refused anywhere in the address.
+    if "\\" in u:
+        return None
     try:
         parts = urllib.parse.urlsplit(u)
         _ = parts.port               # a port that is not a number raises here
@@ -34661,6 +34686,11 @@ def _link_url(raw):
         return None
     if parts.scheme.lower() not in ("http", "https") or not parts.netloc \
             or not parts.hostname:
+        return None
+    # …and no user name or password before the host. "https://good.com@evil.com"
+    # reads as good.com to a person and opens evil.com; a board link has no
+    # business carrying credentials either way.
+    if parts.username is not None or parts.password is not None:
         return None
     # a host is letters, digits, dots and hyphens (any script, for an IDN),
     # or a bracketed IPv6 — "https://{}" splits into a netloc too, and no

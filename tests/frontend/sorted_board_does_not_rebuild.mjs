@@ -88,8 +88,11 @@ const callLines = src.split('\n')
    assignee, a star rating, a file added or removed, a link — which on a heavy
    board was a flash and a jump back to the start after each of them. The
    tenth is setCell itself, redrawing the row when a rule wrote another of its
-   columns in the same request (see applyWriteEcho) — it names the column. */
-ck('there are ten callers and no more', callLines.length === 10, JSON.stringify(callLines));
+   columns in the same request (see applyWriteEcho) — it names the column.
+   The eleventh and twelfth are the link column's cell (LinkCell.save, once
+   for a selection written through setCell and once for its own PATCH), each
+   redrawing one row and naming its column. */
+ck('there are twelve callers and no more', callLines.length === 12, JSON.stringify(callLines));
 ck('every one of them names the field or column that changed',
    callLines.every(l => /refreshRow\([^;]*,[^;]*,[^;]*\)/.test(l)),
    JSON.stringify(callLines));

@@ -86,7 +86,7 @@ def test_the_menu_button_does_not_make_its_tab_taller():
     m = re.search(r"\.tab-view-menu\{([^}]*)\}", SRC)
     assert m and "height:22px" in m.group(1), m and m.group(1)
 
-    coarse = re.search(r"@media \(hover:none\),\(pointer:coarse\)\{(.*?)\n\}", SRC, re.S)
+    coarse = re.search(r"@media \(hover:none\),\(pointer:coarse\)\{\n(.*?)\n\}", SRC, re.S)
     # the menu button's own declaration inside that block — "height:44px"
     # anywhere in it also matches .tab-all's min-height, which is a different
     # control and is allowed to be 44 tall

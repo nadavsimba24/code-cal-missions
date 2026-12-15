@@ -52,7 +52,7 @@ const L = new Function('customColumns','findAnyTask','canEditCol','toast','api',
   [grabLine(/^const esc = .*$/m),
    grabLine(/^const LINK_URL_MAX=.*$/m), grabLine(/^const LINK_BAD_URL=.*$/m), grabLine(/^const LINK_LONG_TEXT=.*$/m),
    grab('copyToClipboard'),
-   grab('linkNormalize'), grab('linkSafeHref'), grab('linkValue'), grab('linkCellLabel'), grab('linkCellHTML'),
+   grab('linkNormalize'), grab('linkSafeHref'), /* a shared helper, if the two doors are given one */ (/^function linkUrlSound\(/m.test(src)?grab('linkUrlSound'):''), grab('linkValue'), grab('linkCellLabel'), grab('linkCellHTML'),
    grabObj('LinkCell'),
    'return {esc, linkCellHTML, linkCellLabel, LinkCell};'].join('\n'))(
   ()=>cols,
@@ -89,6 +89,22 @@ ck('a bare stored string is read as an address', L.linkCellLabel('https://a.com'
 ck('an empty cell says nothing', L.linkCellLabel(null,{default_text:'פתח'})==='' && L.linkCellLabel('',{})==='' && L.linkCellLabel({url:'',text:''},{})==='');
 const withDefault=cell({url:'https://a.com/x',text:''},{...col,default_text:'לחץ כאן'});
 ck('AC-05 the default text is what the drawn cell shows', withDefault.includes('<span class="wl-t">לחץ כאן</span>'), withDefault);
+
+/* A link is its address. A value with words and no address — {text:"x"},
+   or {} — is an empty cell everywhere: it has nothing to open or copy, and
+   drawing its text as a label made a cell that looks like a link and is not
+   one. */
+editable=true;
+ck('a value with text and no address says nothing', L.linkCellLabel({text:'x'},{default_text:'פתח'})==='' && L.linkCellLabel({url:'',text:'x'},{})==='');
+ck('nor does an empty object', L.linkCellLabel({},{default_text:'פתח'})==='');
+const textOnlyEd=cell({text:'כיתוב בלי כתובת'}), emptyObjEd=cell({});
+ck('an editor sees {text} with no address as an empty cell, with "add"',
+   textOnlyEd.includes('class="wl-add"') && !textOnlyEd.includes('כיתוב בלי כתובת') && !textOnlyEd.includes('wl-wrap'), textOnlyEd);
+ck('and {} the same', emptyObjEd.includes('class="wl-add"') && !emptyObjEd.includes('wl-wrap'), emptyObjEd);
+editable=false;
+const textOnlyV=cell({url:'',text:'כיתוב'});
+ck('a viewer sees it as the empty dash', textOnlyV.includes('wl-empty') && !textOnlyV.includes('כיתוב'), textOnlyV);
+editable=true;
 
 // ── AC-07: a real link, opened in a new tab without handing over this one ──
 const h=cell({url:'https://example.com/p?a=1&b=2',text:'דף'});

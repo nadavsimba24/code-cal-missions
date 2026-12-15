@@ -32,7 +32,10 @@ SRC = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
 def test_nothing_added_to_the_strip_depends_on_hover_on_a_touch_screen():
     """A touch screen has no hover. A control revealed by it is a control that
     does not exist there."""
-    m = re.search(r"@media \(hover:none\),\(pointer:coarse\)\{(.*?)\n\}", SRC, re.S)
+    # the multi-line block only: smaller touch additions elsewhere are written
+    # on one line, and the link column's, earlier in the file, was being read
+    # as this one
+    m = re.search(r"@media \(hover:none\),\(pointer:coarse\)\{\n(.*?)\n\}", SRC, re.S)
     assert m, "there is no coarse-pointer block for the view strip"
     body = m.group(1)
     assert ".tab-view-menu{opacity:1" in body, \
@@ -41,7 +44,7 @@ def test_nothing_added_to_the_strip_depends_on_hover_on_a_touch_screen():
 
 def test_every_touch_target_added_here_is_at_least_44px():
     """WCAG 2.5.5. The menu button was 22x22 — under half."""
-    m = re.search(r"@media \(hover:none\),\(pointer:coarse\)\{(.*?)\n\}", SRC, re.S)
+    m = re.search(r"@media \(hover:none\),\(pointer:coarse\)\{\n(.*?)\n\}", SRC, re.S)
     body = m.group(1)
     # The all-views picker and its rows were removed from the strip, so the
     # controls left to size are the per-view menu and the "+" menu's action

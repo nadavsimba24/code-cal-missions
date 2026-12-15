@@ -14,6 +14,8 @@
        because one spreadsheet cell holds one value (AC-14);
      - log: "טקסט (url)", or the bare url.
    And the picker names it "קישור", a name no other type shares.
+   The monday import report names the link cells it refused (escaped), a
+   dashboard list may show a link column, and the form builder offers none.
 
    Runs the real linkSortKey, linkFilterWords, linkLogText, customSortVal,
    colCompare, advCell, advRuleMatch, exportable, subColLabel, exportCell,
@@ -59,7 +61,7 @@ const X = new Function('customColumns','statusKeyOf','priorityKeyOf','advDay','a
   'colStatusOrder','linkText','st','fdateVal','boardStatusMap','boardPriorityMap','STATUS','PRIORITY',
   'taskStatusView','bStat','taskPriorityView','statusCellView','STATUS_UNSET','xdate','evalFormula','fdatetimeY',
   [grabLine(/^const advEmpty = [\s\S]*?\n\s*\|\|.*$/m),
-   grab('linkValue'), grab('linkSortKey'), grab('linkFilterWords'), grab('linkLogText'), grab('linkSafeHref'),
+   grab('linkValue'), grab('linkSortKey'), grab('linkFilterWords'), grab('linkLogText'), grab('linkSafeHref'), /* a shared helper, if the two doors are given one */ (/^function linkUrlSound\(/m.test(src)?grab('linkUrlSound'):''),
    grabLine(/^const LINK_URL_MAX=.*$/m),
    grabConst('ADV_KINDS','{','}'),
    grabConst('DERIVED_CELL','{','}'),
@@ -88,6 +90,7 @@ const T=(id,v)=>({id,title:'p'+id,custom_fields:v===undefined?{}:{lk:v}});
 ck('the sort key is the text, lower-cased', X.linkSortKey({url:'https://z.com',text:'Beta'})==='beta');
 ck('else the address, lower-cased', X.linkSortKey({url:'HTTPS://Alpha.com',text:''})==='https://alpha.com');
 ck('an empty cell sorts as \\uffff', X.linkSortKey(null)==='￿' && X.linkSortKey('')==='￿' && X.linkSortKey({url:'',text:''})==='￿');
+ck('a value with text and no address sorts as empty', X.linkSortKey({text:'Alpha'})==='\uffff' && X.linkSortKey({})==='\uffff');
 const rows=[T(1), T(2,{url:'https://z.com',text:'gamma'}), T(3,{url:'https://b.com',text:'Alpha'}),
             T(4,{url:'https://c.com',text:''}), T(5,{url:'',text:''}), T(6,{url:'https://a.com',text:'BETA'}),
             T(7,{url:'https://q.com',text:'תפוז'})];
@@ -105,6 +108,8 @@ ck('AC-13 its filter words are its text and its address',
    JSON.stringify(X.linkFilterWords({url:'https://a.com',text:'אתר'}))==='["אתר","https://a.com"]');
 ck('AC-13 a cell with no text has only the address', JSON.stringify(X.linkFilterWords({url:'https://a.com',text:''}))==='["https://a.com"]');
 ck('AC-13 an empty cell has no words', X.linkFilterWords(null).length===0 && X.linkFilterWords({url:'',text:'  '}).length===0);
+ck('AC-13 a value with text and no address has no words (it is an empty cell)',
+   X.linkFilterWords({text:'x'}).length===0 && X.linkFilterWords({}).length===0, JSON.stringify(X.linkFilterWords({text:'x'})));
 const F={id:'lk',kind:'text',col};
 ck('AC-13 advCell reads a link cell as its word list',
    JSON.stringify(X.advCell(T(1,{url:'https://a.com/x',text:'אתר העירייה'}),F))==='["אתר העירייה","https://a.com/x"]');
@@ -117,6 +122,7 @@ ck('AC-13 "לא מכיל" answers for neither', R(full,'nhas','zzz') && !R(full,
 ck('AC-13 "שווה ל" answers for the whole text or the whole address',
    R(full,'eq','טפסים מקוונים') && R(full,'eq','https://www.example.gov.il/forms') && !R(full,'eq','טפסים'));
 ck('AC-13 "ריק" is the empty cell and only it', R(none,'empty') && !R(full,'empty'));
+ck('AC-13 "ריק" counts a value with text and no address as empty', R(T(4,{text:'רק טקסט'}),'empty'));
 ck('AC-13 "לא ריק" is the filled one', R(full,'filled') && !R(none,'filled'));
 ck('AC-13 the column default text is not a word of the cell (it is not stored there)',
    !R(T(3,{url:'https://a.com',text:''}),'has','ברירת'));
@@ -159,6 +165,54 @@ const he=X.COLUMN_TYPES.map(c=>c.he);
 ck('no two types in the picker share a name', new Set(he).size===he.length, he.filter((l,i)=>he.indexOf(l)!==i).join(', '));
 ck('the accounts type is now "חשבון מקושר"', (X.COLUMN_TYPES.find(c=>c.type==='accounts')||{}).he==='חשבון מקושר');
 ck('a column can be converted to a link', X.RETYPE_TYPES.includes('link'));
+
+// ── the monday import says which link cells it left behind ──
+/* report.links_refused: {item, column, url, reason} per cell the board's rule
+   would not take. It is monday's data, so every field of it is escaped —
+   an import is exactly where a "javascript:" with markup in it arrives. */
+{
+  let shown='';
+  const importReport = new Function('showModal','st','document',
+    grabLine(/^const esc = .*$/m)+'\n'+grab('importReport')+'\nreturn importReport;')(
+    h=>{shown=h;}, {}, {querySelector:()=>null});
+  importReport({name:'לוח', items:2, report:{items:2, links_refused:[
+    {item:'<b>פריט</b>', column:'אתר"><i>', url:'javascript:alert(1)<img src=x onerror=alert(1)>', reason:'יש להזין כתובת קישור תקינה'},
+    {item:'פריט 2', column:'אתר', url:'mailto:a@example.com', reason:'יש להזין כתובת קישור תקינה'}]}});
+  ck('the import report names the refused link cells', shown.includes('mailto:a@example.com') && shown.includes('פריט 2'), shown.slice(0,400));
+  ck('and the reason', shown.includes('יש להזין כתובת קישור תקינה'));
+  ck('every field of a refused cell is escaped',
+     !shown.includes('<img') && !shown.includes('<b>פריט</b>') && !shown.includes('"><i>')
+     && shown.includes('&lt;img') && shown.includes('&lt;b&gt;פריט'), shown);
+  shown=''; importReport({name:'לוח', items:2, report:{items:2}});
+  ck('a report with no refused links says nothing about them', !shown.includes('javascript:') && !shown.includes('mailto:'));
+}
+
+// ── a dashboard list may show a link column ──
+{
+  const m=/all:\(b\.columns\|\|\[\]\)\.filter\(c=>\[([^\]]*)\]/.exec(src);
+  const types=m?[...m[1].matchAll(/'(\w+)'/g)].map(x=>x[1]):[];
+  ck('a dashboard list offers link columns as a source', types.includes('link'), types.join(','));
+}
+
+// ── the form builder does not offer a link field ──
+/* A form is filled in by a stranger, and a link question is a stranger
+   writing an href onto the board; the server's FORM_FIELD_TYPES has no link,
+   so the builder must not offer one either — neither an existing link column
+   as a question nor "link" as a new field's type. */
+{
+  const fe = new Function('customColumns','st',
+    [grabConst('FORM_BUILTIN_FIELDS','[',']'), grabConst('FORM_BUILTIN_COL_KEY','{','}'),
+     grabLine(/^const DERIVED_COLS=.*$/m), grabConst('FORM_NEW_FIELD_TYPES','[',']'),
+     // the list available() reads, when there is one; absent, it is an empty list
+     (/^const FORM_UNBOUND_TYPES=/m.test(src)?grabLine(/^const FORM_UNBOUND_TYPES=.*$/m):'const FORM_UNBOUND_TYPES=[];'),
+     'const FE={form:{components:[]},', grabMethod('FormEditor','available'), '};',
+     'return {FE, FORM_NEW_FIELD_TYPES};'].join('\n'))(
+    ()=>[{id:'lk',type:'link',title:'אתר'},{id:'tx',type:'text',title:'הערה'}], {board:{col_hidden:[]}});
+  const offered=fe.FE.available().map(f=>f.key);
+  ck('the form builder offers ordinary columns', offered.includes('tx'), offered.join(','));
+  ck('but not a link column', !offered.includes('lk'), offered.join(','));
+  ck('and "link" is not a type a new form field can be', !fe.FORM_NEW_FIELD_TYPES.some(t=>t.type==='link'));
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);

@@ -316,8 +316,27 @@ def is_empty(c):
 
 
 # ── one rule against one item ──────────────────────────────────────────────
-def _cell(item, field, kind, offset_min):
-    """What the field holds on this item, in the shape the operators expect."""
+def link_words(v):
+    """A link cell as the words it says — [text, url], or [url] — and [] when
+    it has no address, whatever text it carries: there is nothing to open,
+    and the board draws it blank, so every question but "ריק" passes it by.
+    A bare string is an older or hand-written cell and is its own one word."""
+    if isinstance(v, dict):
+        url = str(v.get("url") or "").strip()
+        if not url:
+            return []
+        text = str(v.get("text") or "").strip()
+        return [text, url] if text else [url]
+    s = "" if v is None else str(v).strip()
+    return [s] if s else []
+
+
+def _cell(item, field, kind, offset_min, ctype=None):
+    """What the field holds on this item, in the shape the operators expect.
+
+    `ctype` is the column's own type, where the kind alone cannot say how
+    its cell is shaped — a link is asked as text and stored as {url, text}.
+    """
     cf = item.get("custom_fields") or {}
     if field == "title":
         return (item.get("title") or "").strip() or None
@@ -388,29 +407,29 @@ def _cell(item, field, kind, offset_min):
             return []
         out = [(x.get("text") if isinstance(x, dict) else x) for x in v]
         return [str(x) for x in out if x is not None and str(x).strip() != ""]
-    if kind == "text" and isinstance(v, dict) and "url" in v and "label" not in v:
+    if ctype == "link":
         # A link cell, {url, text}: the words it says, as a list — so it goes
         # through the list branch of match_rule like a multi-select, and "שווה
-        # ל" or "מכיל" answers when either the label or the address does. A
-        # cell with no address is empty whatever text it carries: there is
-        # nothing to open, and the board draws it blank. str() of the dict, the
-        # fallback below, matched "url" on every row that had one.
-        url = str(v.get("url") or "").strip()
-        if not url:
-            return []
-        text = str(v.get("text") or "").strip()
-        return [text, url] if text else [url]
+        # ל" or "מכיל" answers when either the label or the address does.
+        # Known by the COLUMN's type and not by the cell's shape: {} and
+        # {"text": "x"} are link cells with no address, empty as the browser
+        # reads them, and a shape test let both fall through to str() of the
+        # dict, which matched "text" on every such row.
+        return link_words(v)
     if v in (None, ""):
         return None
     return v if isinstance(v, str) else str(v)
 
 
-def match_rule(item, rule, fields, today, offset_min, me_id):
-    """One rule. `fields` maps a field id to the kind it is asked about."""
+def match_rule(item, rule, fields, today, offset_min, me_id, types=None):
+    """One rule. `fields` maps a field id to the kind it is asked about, and
+    `types` — where the caller has the columns — to the column's own type
+    (see _cell: a link is asked as text but is not stored as text)."""
     kind = fields.get(rule["field"])
     if kind is None:
         return True                     # a column deleted since: stop filtering
-    c = _cell(item, rule["field"], kind, offset_min)
+    c = _cell(item, rule["field"], kind, offset_min,
+              (types or {}).get(rule["field"]))
     op, v, v2 = rule["operator"], rule.get("value"), rule.get("value2")
 
     if op == "empty":
@@ -498,7 +517,7 @@ def match_rule(item, rule, fields, today, offset_min, me_id):
             "has": b in a, "nhas": b not in a}.get(op, True)
 
 
-def match(item, node, fields, today, offset_min=0, me_id=None):
+def match(item, node, fields, today, offset_min=0, me_id=None, types=None):
     """The tree. An empty group matches everything — a filter nobody finished
     building must never hide the board."""
     if not node:
@@ -507,6 +526,6 @@ def match(item, node, fields, today, offset_min=0, me_id=None):
         kids = [k for k in (node.get("rules") or []) if k]
         if not kids:
             return True
-        f = lambda k: match(item, k, fields, today, offset_min, me_id)
+        f = lambda k: match(item, k, fields, today, offset_min, me_id, types)
         return any(map(f, kids)) if node["operator"] == "or" else all(map(f, kids))
-    return match_rule(item, node, fields, today, offset_min, me_id)
+    return match_rule(item, node, fields, today, offset_min, me_id, types)

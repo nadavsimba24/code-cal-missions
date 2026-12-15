@@ -48,7 +48,7 @@ let editable=true;
 const task={id:7, custom_fields:{}};
 const L = new Function('customColumns','findAnyTask','canEditCol','toast','api','withMe','applyWriteEcho',
   'refreshRow','setCell','closeCellPops','openCellPop','copyToClipboard','document','esc',
-  [CONSTS, grab('linkNormalize'), grab('linkSafeHref'), grab('linkValue'), grab('linkCellLabel'),
+  [CONSTS, grab('linkNormalize'), grab('linkSafeHref'), /* a shared helper, if the two doors are given one */ (/^function linkUrlSound\(/m.test(src)?grab('linkUrlSound'):''), grab('linkValue'), grab('linkCellLabel'),
    grabObj('LinkCell'),
    'return {LINK_URL_MAX, LINK_TEXT_MAX, LINK_BAD_URL, LINK_LONG_TEXT, linkNormalize, linkSafeHref, LinkCell};'].join('\n'))(
   ()=>[{id:'lk',type:'link'}],
@@ -122,6 +122,23 @@ ck('an address the editor accepts is one the cell will link: https:example.com (
    (r=>r.error || L.linkSafeHref(r.url)!=='')(N('https:example.com')), show('https:example.com'));
 ck('a right-to-left override inside an address is refused, as the server refuses it',
    refused('https://example.com/‮gpj.exe'), show('https://example.com/‮gpj.exe'));
+
+/* A backslash, a user part and a host that is not a host. A browser reads
+   "https://evil.com\\@good.com" as a path on evil.com, while a reader (and
+   some parsers) see good.com; "https://google.com@evil.com" shows google and
+   opens evil. The server's _link_url refuses all three shapes, and so does
+   the editor — agreeing is the point. */
+const tricky=['https://evil.com\\@good.com', 'https://good.com\\evil.com', 'example.com\\x',
+              'https://google.com@evil.com', 'https://u:p@x.com', 'google.com@evil.com', '//u@host.example',
+              'https://{}'];
+for(const s of tricky)
+  ck(`AC-16 ${JSON.stringify(s)} is refused by the editor`, refused(s), show(s));
+for(const s of ['https://evil.com\\@good.com', 'https://google.com@evil.com', 'https://u:p@x.com', 'https://{}'])
+  ck(`AC-16 a stored ${JSON.stringify(s)} gets no href`, L.linkSafeHref(s)==='', L.linkSafeHref(s));
+ck('an "@" in the path, after the host, is not a user part', ok('https://example.com/@user','https://example.com/@user'), show('https://example.com/@user'));
+ck('a bracketed IPv6 host is a host', ok('https://[::1]:8080/x','https://[::1]:8080/x'), show('https://[::1]:8080/x'));
+ck('and is linked when stored', L.linkSafeHref('https://[::1]:8080/x')==='https://[::1]:8080/x');
+ck('a hyphenated, Hebrew (IDN) host is a host', ok('https://עיריה-דוגמה.co.il/x','https://עיריה-דוגמה.co.il/x'), show('https://עיריה-דוגמה.co.il/x'));
 
 // ── linkSafeHref: the href side prefixes nothing and admits only http(s) ──
 const H = s=>L.linkSafeHref(s);

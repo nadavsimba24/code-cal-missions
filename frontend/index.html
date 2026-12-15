@@ -1641,13 +1641,10 @@ body.coldragging .col-grip{opacity:1}
 .wl-add{background:none;border:0;cursor:pointer;color:var(--text-light);font-size:12px;width:100%;min-height:24px;border-radius:5px;opacity:.45}
 .wl-cell:hover .wl-add,.wl-add:focus-visible{opacity:1;color:var(--primary)}
 .wl-empty{color:var(--text-light)}
-@media (hover:none),(pointer:coarse){
-  .wl-edit{display:none}
-  .wl-btn{opacity:.7;width:32px;height:32px}
-  /* 16px or iOS zooms the page in on focus and leaves it there */
-  .wl-f input{font-size:16px}
-  .wl-foot .btn{flex:1;min-height:44px;justify-content:center}
-}
+/* one line, the way the other small touch additions are written: a multi-line
+   block of this query above the view strip's was read as the view strip's own
+   by tests/test_view_states.py. 16px inputs, or iOS zooms in on focus. */
+@media (hover:none),(pointer:coarse){ .wl-edit{display:none} .wl-btn{opacity:.7;width:32px;height:32px} .wl-f input{font-size:16px} .wl-foot .btn{flex:1;min-height:44px;justify-content:center} }
 /* the editor: two labelled fields and two buttons, in the cell's popover */
 /* .cell-pop's own min-width is declared further down; two classes outrank it */
 .cell-pop.wl-pop{min-width:min(300px,calc(100vw - 16px))}
@@ -8913,6 +8910,23 @@ function importReport(b){
         <div class="imp-grp"><div class="imp-why">${esc(reason)}</div>
         <div class="imp-cols">${titles.map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div></div>`).join('')}
     </div>`:'';
+  /* A monday link the import would not take as a link — javascript:, a file
+     path, an address with nowhere to go. The cell came in empty rather than
+     as a link that opens something else or nothing, and that is a decision
+     made on the reader's behalf, so each one is named here with the address it
+     held: the item, the column, and the words, so it can be fixed by hand.
+     Shown in full up to a point and counted past it; the address is LTR. */
+  const lkRefused=Array.isArray(r.links_refused)?r.links_refused:[];
+  const LK_SHOW=30;
+  const linksHTML=lkRefused.length?`
+    <div class="imp-sec imp-warn"><div class="imp-sec-t">
+      <i class="fa-solid fa-link-slash"></i> ${lkRefused.length} קישורים שלא יובאו</div>
+      <div class="imp-why">הכתובות האלה אינן קישור תקין (רק http ו-https), ולכן התא נשאר ריק:</div>
+      ${lkRefused.slice(0,LK_SHOW).map(x=>`<div class="imp-grp"><div class="imp-why"><b>${esc((x&&x.item)||'—')}</b> · ${esc((x&&x.column)||'')}${
+        x&&x.reason?` — ${esc(x.reason)}`:''}</div>
+        <div class="imp-cols"><span class="tag" dir="ltr">${esc((x&&x.url)||'')}</span></div></div>`).join('')}
+      ${lkRefused.length>LK_SHOW?`<div class="imp-why">ועוד ${lkRefused.length-LK_SHOW}.</div>`:''}
+    </div>`:'';
   const mapHTML=retyped.length?`
     <div class="imp-sec"><div class="imp-sec-t">
       <i class="fa-solid fa-right-left"></i> ${retyped.length} עמודות יובאו בסוג אחר</div>
@@ -9313,7 +9327,7 @@ function importReport(b){
     </div>`;
   const title=(b.name||'הלוח יובא');
   const body=`${statsHTML}
-      ${cutHTML}${othersHTML}${nameHTML}${groupHTML}${statusHTML}${actHTML}${mapHTML}${formulaHTML}${nothingHTML}${cellFormulaHTML}${skipHTML}${subColHTML}${reexportHTML}${blankStatusHTML}${emptyHTML}${hierHTML}${talkHTML}${fileHTML}${peopleHTML}`;
+      ${cutHTML}${othersHTML}${nameHTML}${groupHTML}${statusHTML}${actHTML}${mapHTML}${formulaHTML}${nothingHTML}${cellFormulaHTML}${skipHTML}${linksHTML}${subColHTML}${reexportHTML}${blankStatusHTML}${emptyHTML}${hierHTML}${talkHTML}${fileHTML}${peopleHTML}`;
   // kept for the three things that can be done with it once it is on screen —
   // this report cannot be asked for again, so closing it is the one action
   // worth stopping to confirm
@@ -25031,7 +25045,7 @@ function linkNormalize(raw){
      character, and a right-to-left override inside an address ("…/‮gpj.exe")
      shows one file name and opens another. Agreeing here is the point — the
      editor saying "fine" and the save then failing is the worse experience. */
-  if(!s||/[\s\p{C}]/u.test(s))return bad;
+  if(!s||/[\s\p{C}]/u.test(s)||s.includes('\\'))return bad;
   const m=/^([a-z][a-z0-9+.\-]*):(?!\d)/i.exec(s);
   if(m){
     const sch=m[1].toLowerCase(); if(sch!=='http'&&sch!=='https')return bad;
@@ -25043,6 +25057,17 @@ function linkNormalize(raw){
   if(s.length>LINK_URL_MAX)return bad;
   let u; try{ u=new URL(s); }catch(_){ return bad; }
   if((u.protocol!=='http:'&&u.protocol!=='https:')||!u.hostname)return bad;
+  /* No userinfo — nothing before an "@" in the authority — and (above) no
+     backslash anywhere. Together they are how one address names two hosts:
+     "https://evil.com\@good.com" is good.com to Python's parser, so the
+     server would check one host, while a browser turns the backslash into a
+     slash and opens evil.com. A real link has no reason to carry either.
+     The host is word characters, dots and hyphens (an IDN is punycode by
+     now) or a bracketed IPv6 literal — the server's rule, so "https://{}" is
+     refused here rather than at the save. Written out again in linkSafeHref
+     rather than shared: each is lifted out and tested on its own. */
+  if(u.username||u.password||s.replace(/^https?:\/\//i,'').split(/[\/?#]/)[0].includes('@'))return bad;
+  if(!/^[\w.-]+$/.test(u.hostname)&&!/^\[[0-9a-f:.]+\]$/i.test(u.hostname))return bad;
   return {url:s};
 }
 /* The href a stored value may become, or '' when it may not become one.
@@ -25052,19 +25077,32 @@ function linkNormalize(raw){
 function linkSafeHref(url){
   if(typeof url!=='string'||!url||url.length>LINK_URL_MAX||/\s/.test(url))return '';
   if(!/^https?:\/\//i.test(url))return '';
-  try{ const u=new URL(url); return ((u.protocol==='http:'||u.protocol==='https:')&&u.hostname)?url:''; }
+  // the same three refusals as linkNormalize, and for the same reason
+  if(url.includes('\\')||url.replace(/^https?:\/\//i,'').split(/[\/?#]/)[0].includes('@'))return '';
+  try{
+    const u=new URL(url);
+    if((u.protocol!=='http:'&&u.protocol!=='https:')||!u.hostname||u.username||u.password)return '';
+    return (/^[\w.-]+$/.test(u.hostname)||/^\[[0-9a-f:.]+\]$/i.test(u.hostname))?url:'';
+  }
   catch(_){ return ''; }
 }
 /* A cell's value in the one shape the rest of this reads: {url,text}, or null
    for an empty cell. A bare string is read as an address — what a link cell
    may hold if it reached the board some other way than this editor — so it
-   still shows as itself rather than as nothing. */
+   still shows as itself rather than as nothing.
+
+   No url is an empty cell, whatever text is beside it: the server's rule. A
+   {} or a {text:'x'} left behind by an import used to read as a filled cell
+   here — "אינו ריק" found it, it sorted among the real links, and the cell
+   drew a caption that opened nothing — while a board big enough to be
+   filtered on the server called the same row empty. Every helper below reads
+   through this one, so they all follow from it. */
 function linkValue(v){
   if(v==null||v==='')return null;
-  if(typeof v==='string')return {url:v,text:''};
+  if(typeof v==='string')return v.trim()?{url:v,text:''}:null;
   if(typeof v!=='object'||Array.isArray(v))return null;
   const url=v.url==null?'':String(v.url), text=v.text==null?'':String(v.text);
-  return (url||text)?{url,text}:null;
+  return url.trim()?{url,text}:null;
 }
 /* What the cell SAYS: its own text, else the column's default text, else the
    address itself. One helper, so a change to the column's default text
@@ -31542,7 +31580,7 @@ Dash.Editor = {
              viewer, and a row of text has no way to tell that story. */
           all:(b.columns||[]).filter(c=>['text','long_text','email','phone','number',
             'rating','status','dropdown','date','timeline','checkbox','people',
-            'formula','created_at','created_by','item_id'].includes(c.type)),
+            'formula','created_at','created_by','item_id','link'].includes(c.type)),
           /* What a CONDITION can be built from, and the vocabularies it
              needs values from. R05 names the kinds; `filter_ast.KINDS` is
              the server's copy of the same table, and the two must agree or
@@ -31825,7 +31863,7 @@ Dash.Editor = {
      the same title and kind is on all of them, and the mapping is then
      filled in from that — which is DASH-07.1's "התאמה לפי שם וסוג", applied
      where it costs nothing and approved by the act of choosing it. */
-  KIND:{text:'text', long_text:'text', email:'text', phone:'text', item_id:'text',
+  KIND:{text:'text', long_text:'text', email:'text', phone:'text', item_id:'text', link:'text',
         status:'status', dropdown:'status',
         number:'number', rating:'number', formula:'number',
         people:'people', created_by:'people',
@@ -33206,6 +33244,9 @@ const FORM_NEW_FIELD_TYPES=[
    own options — a placeholder on one is a field nobody will ever read, so it
    is not offered. "Placeholder כאשר רלוונטי" is exactly this list. */
 const FORM_PLACEHOLDER_TYPES=['text','long_text','number','phone','email'];
+/* No קישור here, and FormEditor.available does not offer a link column
+   either: a stranger typing an address that the board then draws as a live
+   <a> is a door the server keeps shut — it refuses the binding. */
 
 const FormEditor={
   id:null, viewId:null, form:null, loading:false, error:null,
@@ -33536,7 +33577,8 @@ const FormEditor={
     const out=FORM_BUILTIN_FIELDS.filter(f=>!used.has(f.key)&&onBoard(f))
                                  .map(f=>({...f}));
     (customColumns()||[]).forEach(c=>{
-      if(DERIVED_COLS.includes(c.type)||used.has(c.id))return;
+      // a קישור column is not offered: the server refuses to bind a question to one
+      if(DERIVED_COLS.includes(c.type)||c.type==='link'||used.has(c.id))return;
       out.push({key:c.id, label:c.title, type:c.type});
     });
     return out;
