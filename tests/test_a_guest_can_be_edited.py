@@ -1,4 +1,5 @@
-"""A system administrator edits a guest's details from the guests tab.
+"""A system administrator edits a guest's details from the guests tab, from the
+⋯ menu at the start of the row — the users tab's way, asked for on 2026-12-15.
 
 The guests tab could invite a guest, resend the invitation and revoke it, and
 nothing else: the name an invitation went out with — often the English one Entra
@@ -109,12 +110,48 @@ def _method(name):
     return m.group(1)
 
 
-def test_every_guest_row_has_an_edit_button_that_does_not_wait_for_entra():
-    m = re.search(r"guestRowsHTML\(\)\{(.*?)\n  \},", SRC, re.S)
+def _menu():
+    m = re.search(r"^  guestMenu\(e,uid\)\{\n(.*?)^  \},\n", SRC, re.S | re.M)
+    assert m, "SysAdmin.guestMenu not found"
+    return m.group(1)
+
+
+def test_a_guest_row_opens_its_actions_from_three_dots_at_its_start_like_a_user_row():
+    # asked for on 2026-12-15: the guests tab works the way the users tab does
+    rows = re.search(r"guestRowsHTML\(\)\{(.*?)\n  \},", SRC, re.S).group(1)
+    tds = re.findall(r"<td\b[^>]*>(.*?)</td>", rows, re.S)
+    assert 'onclick="SysAdmin.guestMenu(event,${+g.id})"' in tds[0], tds[0]
+    assert "fa-ellipsis-vertical" in tds[0]
+    # the loose icons at the end of the row are gone — every action is in the menu
+    for gone in ("SysAdmin.editGuest(", "SysAdmin.inviteGuest(", "SysAdmin.revokeGuest("):
+        assert gone not in rows, gone
+    cols = re.search(r"    guests:\[\n(.*?)\n    \],", SRC, re.S).group(1)
+    assert cols.lstrip().startswith("{th:'style=\"width:34px\"'}"), "the ⋯ column must be declared first"
+
+
+def test_the_menu_edits_and_sets_the_unit_without_waiting_for_entra_but_resend_and_revoke_do():
+    menu = _menu()
+    edit = re.search(r'<button[^>]*onclick="SysAdmin\.editGuest\(\$\{\+uid\}\)"[^>]*>', menu)
+    assert edit and "can?" not in edit.group(0) and "disabled" not in edit.group(0)
+    assert 'onchange="SysAdmin.setGuestDept(${+uid},this.value)"' in menu
+    for action in ("SysAdmin.inviteGuest(${+uid})", "SysAdmin.revokeGuest(${+uid})"):
+        i = menu.index(action)
+        assert "can?" in menu[menu.rfind("<button", 0, i):i], f"{action} must wait for a configured tenant"
+
+
+def test_changing_the_unit_from_the_menu_sends_only_the_unit():
+    m = re.search(r"^  async setGuestDept\(uid,val\)\{\n(.*?)^  \},\n", SRC, re.S | re.M)
     assert m
-    btn = re.search(r'<button[^>]*onclick="SysAdmin\.editGuest\(\$\{\+g\.id\}\)"[^>]*>', m.group(1))
-    assert btn, "no edit button on the guest row"
-    assert "can?" not in btn.group(0) and "disabled" not in btn.group(0)
+    sent = re.search(r"JSON\.stringify\((\{.*?\})\)", m.group(1)).group(1)
+    assert sent == "{department_id:val?+val:null}", sent
+
+
+def test_an_administrator_changes_a_guests_unit_from_the_menu(client, guest):
+    dept = _dept_id()
+    r = client.patch(f"/api/users/{guest}", headers=AS_ADMIN, json={"department_id": dept})
+    assert r.status_code == 200, r.text
+    row = _row(client, guest)
+    assert row["department_id"] == dept and row["name"] == "Yael Cohen"
 
 
 def test_the_dialog_saves_name_unit_phone_and_title_and_never_the_address_role_or_status():

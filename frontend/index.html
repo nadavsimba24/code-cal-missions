@@ -17899,12 +17899,13 @@ const SysAdmin = {
       {key:'last_login',label:'כניסה אחרונה',find:false,text:u=>SysAdmin.fdtx(u.last_login)||'מעולם לא'},
       {key:'is_active',label:'סטטוס',find:false,val:u=>u.is_active===false?0:1,text:u=>u.is_active===false?'לא פעיל':'פעיל'},
     ],
+    // the ⋯ column first, as on the users tab — see guestMenu
     guests:[
+      {th:'style="width:34px"'},
       {key:'name',label:'שם',text:g=>g.name||'—'},
       {key:'email',label:'מייל',text:g=>g.email||'—'},
       {key:'state',label:'מצב',val:g=>SysAdmin.guestStateInfo(g).t,text:g=>SysAdmin.guestStateInfo(g).t},
       {key:'department_name',label:'יחידה ארגונית',text:g=>g.department_name||'—'},
-      {th:'style="text-align:left"'},
     ],
     depts:[
       {th:'style="width:34px"'},
@@ -18687,20 +18688,45 @@ const SysAdmin = {
   guestRowsHTML(){
     const list=this.view('guests');
     if(!list.length) return this.emptyRow('guests','אין אורחים עדיין');
-    // the two actions are only live when the tenant is actually configured for
-    // invitations — the same condition the banner above the table explains
-    const can=!!(this.guests&&this.guests.enabled&&this.guests.configured);
     return list.map(g=>`<tr class="${g.is_active===false?'inactive':''}">
+          <td><button class="sa-more" title="פעולות" aria-haspopup="true" aria-label="פעולות על ${esc(g.name||g.email||'')}" onclick="SysAdmin.guestMenu(event,${+g.id})"><i class="fa-solid fa-ellipsis-vertical"></i></button></td>
           <td><div class="sa-name"><span class="av" style="background:var(--primary)">${avatarInner(g)}</span><span style="font-weight:600">${esc(g.name||'—')}</span></div></td>
           <td style="color:var(--text-muted)">${esc(g.email||'—')}</td>
           <td>${this.guestState(g)}</td>
           <td style="color:var(--text-muted)">${esc(g.department_name||'—')}</td>
-          <td style="white-space:nowrap;text-align:left">
-            <button class="sa-more" title="עריכת פרטי האורח" aria-label="עריכת הפרטים של ${esc(g.name||g.email||'')}" onclick="SysAdmin.editGuest(${+g.id})"><i class="fa-solid fa-user-pen"></i></button>
-            <button class="sa-more" title="שליחת ההזמנה מחדש" ${can?`onclick="SysAdmin.inviteGuest(${g.id})"`:'disabled style="opacity:.35;cursor:not-allowed"'}><i class="fa-solid fa-paper-plane"></i></button>
-            <button class="sa-more" title="ביטול גישה" ${can?`onclick="SysAdmin.revokeGuest(${g.id})"`:'disabled style="opacity:.35;cursor:not-allowed"'}><i class="fa-solid fa-user-slash" style="color:var(--danger,#e2445c)"></i></button>
-          </td>
         </tr>`).join('');
+  },
+  /* A guest's actions open from the ⋯ at the start of the row, the way a
+     user's do on the users tab — asked for so the two tabs work alike. Three
+     loose icons at the far end of the row (edit, resend, revoke) had to be
+     told apart by their tooltips, and the edit pencil looked like part of the
+     invitation buttons beside it.
+
+     Resend and revoke talk to Entra, so they are live only when the tenant is
+     configured for invitations — the condition the banner above the table
+     explains; edit and the unit are our own row and always work. */
+  guestMenu(e,uid){
+    e.stopPropagation();
+    const g=((this.guests&&this.guests.guests)||[]).find(x=>x.id===uid); if(!g)return;
+    const can=!!(this.guests&&this.guests.enabled&&this.guests.configured);
+    const off='disabled style="justify-content:flex-start;gap:8px;opacity:.45;cursor:not-allowed" title="הזמנת אורחים אינה מוגדרת בסביבה זו"';
+    const deptSel=`<select class="sa-menu-sel" aria-label="יחידה ארגונית" onchange="SysAdmin.setGuestDept(${+uid},this.value)"><option value="">— ללא —</option>${(st.depts||[]).map(d=>`<option value="${+d.id}" ${g.department_id===d.id?'selected':''}>${esc(d.name)}</option>`).join('')}</select>`;
+    openCellPop(e.currentTarget,`<div class="row-menu" onclick="event.stopPropagation()" style="min-width:214px;padding:10px;gap:9px;display:flex;flex-direction:column">
+      <button class="btn btn-ghost" style="justify-content:flex-start;gap:8px" onclick="SysAdmin.editGuest(${+uid})"><i class="fa-solid fa-user-pen"></i> ערוך פרטים</button>
+      <div class="sa-menu-lbl">יחידה ארגונית</div>${deptSel}
+      <button class="btn btn-ghost" ${can?`style="justify-content:flex-start;gap:8px" onclick="SysAdmin.inviteGuest(${+uid})"`:off}><i class="fa-solid fa-paper-plane"></i> שליחת ההזמנה מחדש</button>
+      <button class="btn btn-ghost" ${can?`style="justify-content:flex-start;gap:8px;color:var(--red)" onclick="closeCellPops();SysAdmin.revokeGuest(${+uid})"`:off}><i class="fa-solid fa-user-slash"></i> ביטול גישה</button>
+    </div>`,'row-menu-pop');
+  },
+  async setGuestDept(uid,val){
+    closeCellPops();
+    try{
+      await api('/api/users/'+uid,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({department_id:val?+val:null})});
+      toast('היחידה עודכנה');
+      await this.open('guests');
+    }catch(err){
+      toast(String(err&&err.message||'').includes('403')?'רק מנהל מערכת יכול לשנות':'שגיאה בעדכון');
+    }
   },
   /* Our row and the directory can disagree, and each disagreement means
      something different to whoever has to fix it, so each gets its own badge
