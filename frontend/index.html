@@ -18630,6 +18630,7 @@ const SysAdmin = {
           <td>${this.guestState(g)}</td>
           <td style="color:var(--text-muted)">${esc(g.department_name||'—')}</td>
           <td style="white-space:nowrap;text-align:left">
+            <button class="sa-more" title="עריכת פרטי האורח" aria-label="עריכת הפרטים של ${esc(g.name||g.email||'')}" onclick="SysAdmin.editGuest(${+g.id})"><i class="fa-solid fa-user-pen"></i></button>
             <button class="sa-more" title="שליחת ההזמנה מחדש" ${can?`onclick="SysAdmin.inviteGuest(${g.id})"`:'disabled style="opacity:.35;cursor:not-allowed"'}><i class="fa-solid fa-paper-plane"></i></button>
             <button class="sa-more" title="ביטול גישה" ${can?`onclick="SysAdmin.revokeGuest(${g.id})"`:'disabled style="opacity:.35;cursor:not-allowed"'}><i class="fa-solid fa-user-slash" style="color:var(--danger,#e2445c)"></i></button>
           </td>
@@ -18724,6 +18725,58 @@ const SysAdmin = {
     const done=()=>toast('הקישור הועתק');
     if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t.value).then(done,()=>{try{document.execCommand('copy');done();}catch(e){toast('העתיקו ידנית');}});
     else { try{document.execCommand('copy');done();}catch(e){toast('העתיקו ידנית');} }
+  },
+  /* A guest's details are edited here the way a user's are on the users tab —
+     the name an invitation was sent with is often the English one Entra knew
+     them by, and the unit is usually decided only after they have joined. Both
+     were fixed at the invitation: the guests tab had no way back to them.
+
+     Deliberately NOT here, unlike the users tab:
+     • the address — it is the identity the guest signs in with through Entra
+       (auth.resolve_user matches the sign-in's address to this row); changed
+       here, the next sign-in matches nobody. A different address is a new
+       invitation.
+     • the role — a guest is a guest; making someone a member is the users tab.
+     • the status — that is "ביטול גישה", which also takes them out of the
+       Entra group; a bare is_active here would leave the two disagreeing.
+     Editing does not need the tenant configured, unlike the two buttons beside
+     it: nothing here talks to Entra, it is our own row. */
+  editGuest(uid){
+    closeCellPops();
+    const g=((this.guests&&this.guests.guests)||[]).find(x=>x.id===uid); if(!g)return;
+    showModal(`<h2><i class="fa-solid fa-user-pen" style="color:var(--primary)"></i> עריכת אורח — ${esc(g.name||g.email||'')}</h2>
+      <div class="mbody">
+        <div class="field"><label>שם מלא</label><input id="eg-name" value="${esc(g.name||'')}" placeholder="לדוגמה: יעל כהן"></div>
+        <div class="field"><label>כתובת מייל</label><input value="${esc(g.email||'')}" readonly dir="ltr" style="background:var(--bg);color:var(--text-muted)">
+          <div style="font-size:11px;color:var(--text-light);margin-top:4px">זו הכתובת שאיתה האורח מתחבר, ולכן אי אפשר לשנות אותה. לכתובת אחרת שולחים הזמנה חדשה.</div></div>
+        <div class="field"><label>יחידה ארגונית</label><select id="eg-dept"><option value="">— ללא —</option>${(st.depts||[]).map(d=>`<option value="${+d.id}" ${g.department_id===d.id?'selected':''}>${esc(d.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>טלפון</label><input id="eg-phone" value="${esc(g.phone||'')}" placeholder="050-0000000"></div>
+        <div class="field"><label>תפקיד בארגון שלו</label><input id="eg-title" value="${esc(g.title||'')}" placeholder="לדוגמה: יועצת חיצונית"></div>
+      </div>
+      <div class="mfoot"><button class="btn btn-ghost" onclick="SysAdmin.open('guests')">ביטול</button><button class="btn btn-primary" id="eg-go" onclick="SysAdmin.saveGuest(${+uid})"><i class="fa-solid fa-check"></i> שמור</button></div>`);
+    setTimeout(()=>{const i=document.getElementById('eg-name');if(i)i.focus();},60);
+  },
+  async saveGuest(uid){
+    const g=id=>document.getElementById(id);
+    const name=(g('eg-name').value||'').trim();
+    if(!name){toast('חסר שם');return;}
+    const dept=g('eg-dept').value;
+    // the same route the users tab saves through, with only the fields this
+    // dialog owns — never email, role or is_active (see editGuest)
+    const body={name,department_id:dept?+dept:null,
+      phone:(g('eg-phone').value||'').trim(),
+      title:(g('eg-title').value||'').trim()};
+    const btn=g('eg-go'); if(btn)btn.disabled=true;
+    try{
+      await api('/api/users/'+uid,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      // the name shows in every people list and avatar, not only on this tab
+      try{ st.users=await api('/api/users'); }catch(e){}
+      toast('פרטי האורח עודכנו');
+      await this.open('guests');
+    }catch(err){
+      if(btn)btn.disabled=false;
+      toast(String(err&&err.message||'').includes('403')?'רק מנהל מערכת יכול לערוך':'שגיאה בעדכון');
+    }
   },
   revokeGuest(uid){
     const g=((this.guests&&this.guests.guests)||[]).find(x=>x.id===uid); if(!g)return;

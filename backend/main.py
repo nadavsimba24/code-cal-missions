@@ -39558,6 +39558,9 @@ def _guest_row(u: User, dept_names: dict, directory: dict, directory_read: bool)
     return {
         "id": u.id, "name": u.name, "email": u.email,
         "role": u.role, "avatar_url": u.avatar_url,
+        # the guest's edit dialog fills these in; without them it would open
+        # blank and saving would wipe whatever the guest had set themselves
+        "phone": u.phone, "title": u.title,
         "department_id": u.department_id,
         "department_name": dept_names.get(u.department_id),
         "is_active": bool(u.is_active) if u.is_active is not None else True,
