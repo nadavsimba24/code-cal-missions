@@ -1,10 +1,13 @@
-"""The column type formerly called "חשבונות" is called "קישור".
+"""Column types are named, and no two of them share a name.
 
-The word was already in use — the cross-board type's default title was
-"קישור" — so the rename had to move that one along with it, or two different
-column types would have been created under the same name. These read the real
-COLUMN_TYPES, COL_DEFAULTS and FIELD_TYPE_HE out of index.html and check that
-no two types share a name or a default title, this one included.
+"חשבונות" was first renamed "קישור", which pushed the cross-board type to
+"קישור בין לוחות". Then a web-address type (`link`) arrived and is what
+"קישור" means to a person, so — as a deliberate requirement change — it took
+the name and the accounts type became "חשבון מקושר" (picker, default title,
+form builder, and its cell editor's heading). The expectations moved with it;
+the rule did not: these read the real COLUMN_TYPES, COL_DEFAULTS and
+FORM_FIELD_TYPE_HE out of index.html and check that no two types share a name
+or a default title.
 """
 import pathlib
 import shutil

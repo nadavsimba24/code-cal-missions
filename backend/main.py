@@ -10064,7 +10064,8 @@ LIST_DEFAULT_ROWS = 10
 # has no way to tell. They are reachable from the item itself, one click on.
 LIST_COLUMN_TYPES = ("text", "long_text", "email", "phone", "number", "rating",
                      "status", "dropdown", "date", "timeline", "checkbox",
-                     "people", "formula", "created_at", "created_by", "item_id")
+                     "people", "formula", "created_at", "created_by", "item_id",
+                     "link")
 
 
 def _dash_list_cfg(w):
@@ -10134,6 +10135,10 @@ def _dash_cell_text(db, t, col, cols, viewer, today):
     if ctype == "timeline" and isinstance(v, dict):
         a, b = v.get("from") or v.get("start"), v.get("to") or v.get("end")
         return f"{a} – {b}" if a and b else (a or b or "")
+    if ctype == "link" and isinstance(v, dict):
+        # its words, as text — the label where it has one, the address where
+        # it does not; a list row is read, and nothing in it is an href
+        return str(v.get("text") or "").strip() or str(v.get("url") or "")
     if isinstance(v, dict):
         return v.get("label") or v.get("text") or ""
     if isinstance(v, list):
@@ -10700,6 +10705,15 @@ def _col_sort_values(db, b, key, rows, user_id, role, today):
                        else "9999-99-99") for t in rows}
     if ctype == "files":
         return {t.id: (len(cell(t)) if isinstance(cell(t), list) else 0) for t in rows}
+    if ctype == "link":
+        # by what the cell shows — its label, or its address when it has none
+        # — case-folded, and a cell with no address after every one that has
+        def lval(t):
+            v = cell(t)
+            if not isinstance(v, dict) or not str(v.get("url") or "").strip():
+                return _COL_SORT_LAST
+            return (str(v.get("text") or "").strip() or str(v.get("url")).strip()).lower()
+        return {t.id: lval(t) for t in rows}
     if ctype == "connect":
         # Whatever an earlier pass left in the link cache is dropped first:
         # _prefetch_links appends two-way rows to it rather than replacing them,
@@ -14057,6 +14071,9 @@ def _import_monday_board(raw, filename, name, environment_id, folder_id, actor_i
             elif c["type"] == "number" and c.get("unit"):
                 # the unit monday shows beside the figures — see import_monday.number_unit
                 col["number"] = _number_col_cfg({"unit": c["unit"]})
+            elif c["type"] == "link":
+                # the settings a link column made here starts with
+                col.update(_link_col_cfg({}))
             custom_cols.append(col)
         # Columns that exist on monday's sub-item board and nowhere on the parent
         # one. They are board columns here, shown on the sub-item rows and never
@@ -14122,13 +14139,32 @@ def _import_monday_board(raw, filename, name, environment_id, folder_id, actor_i
         db.flush()
         g1 = groups[0]
 
-        def cells(values, track_sub=False):
+        # Link cells whose address this board will not draw as a link — a
+        # javascript: or mailto: in monday, or something that is not an
+        # address at all. The item comes in without that cell, and each one is
+        # named here so the report says what was left behind and where.
+        links_refused = []
+
+        def cells(values, track_sub=False, item=""):
             cf = {"status_unset": True, "priority_unset": True}
             for c in parsed["columns"]:
                 v = values.get(c["key"])
                 if v is None or v == "" or v == []:
                     continue
-                if c["type"] == "status":
+                if c["type"] == "link":
+                    # the board's own rule for a link cell, the one every
+                    # other write goes through — see _link_cell
+                    stored, err = _link_cell(v)
+                    if err or stored is None:
+                        if len(links_refused) < 200:
+                            links_refused.append({
+                                "item": str(item)[:200], "column": c["title"][:60],
+                                "url": str((v.get("url") if isinstance(v, dict) else v)
+                                           or "")[:300],
+                                "reason": err or LINK_BAD_URL})
+                        continue
+                    v = stored
+                elif c["type"] == "status":
                     # A status cell references an option; it does not hold a
                     # word. Written as the bare label monday rendered, it
                     # matches nothing in the column's vocabulary and the board
@@ -14212,7 +14248,7 @@ def _import_monday_board(raw, filename, name, environment_id, folder_id, actor_i
             pos = gpos[grp.id] = gpos.get(grp.id, -1) + 1
             t = Task(board_id=b.id, group_id=grp.id, title=row["name"][:500],
                      status=TaskStatus.BACKLOG, priority=Priority.MEDIUM, position=pos,
-                     created_by=actor_id, custom_fields=cells(row["values"]),
+                     created_by=actor_id, custom_fields=cells(row["values"], item=row["name"]),
                      item_uid=next(uids), item_uid_board=b.id)
             db.add(t)
             db.flush()
@@ -14225,7 +14261,7 @@ def _import_monday_board(raw, filename, name, environment_id, folder_id, actor_i
                              title=sub["name"][:500], status=TaskStatus.BACKLOG,
                              priority=Priority.MEDIUM, position=spos,
                              created_by=actor_id,
-                             custom_fields=cells(sub["values"], track_sub=True),
+                             custom_fields=cells(sub["values"], track_sub=True, item=sub["name"]),
                              item_uid=next(uids), item_uid_board=b.id)
                 db.add(stask)
                 db.flush()
@@ -14341,7 +14377,11 @@ def _import_monday_board(raw, filename, name, environment_id, folder_id, actor_i
                            # opposed to one the file never carried
                            "messages_dropped": max(0, wanted - talked),
                            "people_matched": len(set(by_token.values())),
-                           "people_unmatched": unmatched}}
+                           "people_unmatched": unmatched,
+                           # link cells left empty because their address is not
+                           # one this board draws as a link — the item is here,
+                           # that one cell is not, and this says which
+                           "links_refused": links_refused}}
 
 
 @app.post("/api/boards/import")
@@ -15183,9 +15223,13 @@ def update_board(board_id: int, data: dict, actor_id: int = Depends(current_user
             # them as FIELDS — a question's type is its column's type, so a
             # form cannot ask for a paragraph or a phone number unless the
             # board can hold one.
+            # "link" — a web address with words of its own — is new as well.
+            # monday's links used to arrive as "label — https://…" in a text
+            # column, which nobody could click; the cell's value is held to
+            # http/https on every write (_link_cell), not here.
             allowed = {"timeline", "text", "long_text", "phone", "email", "number", "date",
                        "rating", "status", "people", "dropdown", "files", "accounts",
-                       "checkbox", "formula",
+                       "checkbox", "formula", "link",
                        "connect", "created_at", "created_by", "item_id", "mirror"}
             old_cols = {c.get("id"): c for c in (b.settings or {}).get("columns", [])}
             # where each one sat, so a restore can put it back in its place
@@ -15273,6 +15317,12 @@ def update_board(board_id: int, data: dict, actor_id: int = Depends(current_user
                     # dict does not name is a key the next save drops.
                     "with_time": bool(c.get("with_time")) if c["type"] == "date" else None,
                     "perms": c.get("perms") or {},
+                    # "קישור": the words a cell with no text of its own is
+                    # drawn with, and how a click opens it. Only on a link
+                    # column — three keys of None on every other column would
+                    # be noise in every board payload — and dropped by the
+                    # next save if not named here, like everything above.
+                    **(_link_col_cfg(c) if c["type"] == "link" else {}),
                 })
             _conn_n = sum(1 for c in cols if c.get("type") == "connect")
             _conn_was = sum(1 for c in old_cols.values() if c.get("type") == "connect")
@@ -18655,6 +18705,13 @@ def create_task(data: dict, request: Request = None,
                     cf[_k] = _date_cell_store(_dc, _v, _board_tz(db, board))
                 except ValueError:
                     raise HTTPException(400, "השעה שבתאריך אינה תקינה")
+        # …and a link cell in the shape, and to the schemes, update_task holds
+        # it to (see _link_cell) — a duplicate, a paste or a script creating
+        # an item is the same write as editing one. An emptied link is no key.
+        _link_cells_or_400(_cf_cols, cf)
+        for _k in [k for k, v in cf.items()
+                   if v is None and (_cf_cols.get(k) or {}).get("type") == "link"]:
+            cf.pop(_k, None)
         _filter_people_values(db, board_id, cf, None, task)   # invited members only
         # …and the circles, when they are NOT the perm column: on such a board
         # being in them gives no access, so an assigned_only member placed
@@ -19139,6 +19196,18 @@ def _mirror_one(db, t, field):
         return e("כן" if v else "לא")
     if ctype == "files":
         return e(f"{len(v)} קבצים" if isinstance(v, list) else None)
+    if ctype == "link":
+        # A mirror shows words, and a link's words are what its own cell
+        # draws: its text, else the column's default text, else the address.
+        # The dict itself came through the generic branch below as its text
+        # alone, so a link with no text of its own mirrored as a blank.
+        if not isinstance(v, dict):
+            return e(str(v).strip() or None)
+        if not str(v.get("url") or "").strip():
+            return []
+        return e(str(v.get("text") or "").strip()
+                 or str(col.get("default_text") or "").strip()
+                 or str(v.get("url")).strip())
     if ctype == "connect":
         return []          # a mirror of a link is its own feature, not this one
     if isinstance(v, list):
@@ -19913,9 +19982,14 @@ def column_impact(board_id: int, col_id: str, actor_id: int = Depends(current_us
 #   · accounts points at a linked record rather than holding a word
 # Source and target are the same set on purpose: everything in it can be read
 # into words, and everything in it can be written from them.
+#
+# "link" is in it both ways. Read, a link says its text and its address;
+# written, it takes the first address found in the words — which is how a
+# board whose monday links came across as "label — https://…" in a text
+# column gets a column that can actually be clicked.
 COLUMN_RETYPE_TYPES = frozenset({
     "text", "long_text", "email", "phone", "number", "rating",
-    "status", "dropdown", "date", "timeline", "checkbox", "people"})
+    "status", "dropdown", "date", "timeline", "checkbox", "people", "link"})
 
 # A list nobody can scroll is not a list. The refusal says the count, because
 # the useful next step is to look at what the column actually holds: a free
@@ -19932,7 +20006,7 @@ COLUMN_TYPE_HE = {
     "text": "טקסט", "long_text": "טקסט ארוך", "email": 'דוא"ל', "phone": "טלפון",
     "number": "מספר", "rating": "דירוג", "status": "סטטוס",
     "dropdown": "רשימה נפתחת", "date": "תאריך", "timeline": "ציר זמן",
-    "checkbox": "תיבת סימון", "people": "אנשים",
+    "checkbox": "תיבת סימון", "people": "אנשים", "link": "קישור",
 }
 
 # The words a checkbox will accept as "yes". Anything else — "לא", "", a date,
@@ -19983,6 +20057,11 @@ def _cell_words(col, task, names):
     if t in ("text", "long_text", "email", "phone"):
         s = str(v).strip()
         return [s] if s else []
+    if t == "link":
+        # the text first, so a link converted to a list or a status is named
+        # by what it was called; the address after it, so a conversion to
+        # text keeps where it led
+        return _link_words(v)
     if t in ("number", "rating"):
         if isinstance(v, bool):
             return []
@@ -20034,6 +20113,11 @@ def _words_cell(words, to, ctx):
     if to == "email":
         return next((w for w in words
                      if _FORM_EMAIL_RE.match(w) and len(w) <= 254), None)
+    if to == "link":
+        # the first address in the words, with no text of its own: a label
+        # beside it in the same cell is somebody's sentence, and guessing
+        # which half of it was meant as the label would be inventing one
+        return _link_from_words(words)
     if to == "phone":
         # a word with seven digits or more in it, which is the loosest rule
         # that still refuses to call "תשתיות" a telephone number
@@ -20198,6 +20282,8 @@ def _cell_preview(val, to):
         return "כן"
     if to == "people":
         return str(len(val))
+    if to == "link":
+        return (val or {}).get("url")
     return str(val)
 
 
@@ -20214,7 +20300,7 @@ def _retype_or_403(db, board_id, col_id, to, actor_id):
     was = col.get("type") or "text"
     if was not in COLUMN_RETYPE_TYPES:
         raise HTTPException(400, "אי אפשר לשנות את הסוג של עמודה זו — היא אינה "
-                                 "מחזיקה ערך משלה (נוסחה, שדה מראה, קישור, קבצים "
+                                 "מחזיקה ערך משלה (נוסחה, שדה מראה, קישור בין לוחות, קבצים "
                                  "או עמודה שהמערכת מייצרת)")
     if to not in COLUMN_RETYPE_TYPES:
         raise HTTPException(400, "אי אפשר להמיר לסוג הזה")
@@ -20308,6 +20394,11 @@ def column_retype(board_id: int, col_id: str, data: dict,
                       "number": c.get("number") if to == "number" else None,
                       "with_time": c.get("with_time") if to == "date" else None,
                       "copy_mode": None, "connect": None, "mirror_of": None})
+            # a link column's settings come with it and go with it
+            for _lk in ("default_text", "new_tab", "show_icon"):
+                c.pop(_lk, None)
+            if to == "link":
+                c.update(_link_col_cfg(c))
         s = dict(b.settings or {})
         s["columns"] = cols
         b.settings = s
@@ -21151,7 +21242,7 @@ def _link_match_col(db, board_id, col_id):
     was = col.get("type") or "text"
     if was not in COLUMN_RETYPE_TYPES:
         raise HTTPException(400, "אי אפשר להמיר עמודה זו לעמודת קישור — היא אינה "
-                                 "מחזיקה ערך משלה (נוסחה, שדה מראה, קישור, קבצים "
+                                 "מחזיקה ערך משלה (נוסחה, שדה מראה, קישור בין לוחות, קבצים "
                                  "או עמודה שהמערכת מייצרת)")
     return col, was
 
@@ -23455,6 +23546,13 @@ def _cond_side_value(db, task, kind, side, offset_min):
         if len(vals) != 1:
             return None, False
         raw = vals[0]
+    if isinstance(raw, dict) and "url" in raw and "label" not in raw:
+        # A link cell says two things, its label and its address, and as the
+        # left-hand side it answers for either (filter_ast._cell). As the
+        # value compared AGAINST it has to be one, and the address is the one
+        # that is the link: two cells pointing at the same page are the same
+        # link whatever each calls it. With no address there is no value.
+        raw = str(raw.get("url") or "").strip() or None
     v = filter_ast._cell({"custom_fields": {col["id"]: raw}},
                          col["id"], kind, offset_min)
     if kind == "people":
@@ -24619,6 +24717,28 @@ def _coerce_cell(db, board_id, col, value):
     column's business.
     """
     kind = recipes.column_kind(col.get("type"))
+    # A link column takes a link: another link cell carried across as it is,
+    # or an address found in the words a rule built. Held to the same rule
+    # as a hand-typed one (_link_cell) — a cross-board copy is not a way to
+    # put a javascript: address into a cell somebody else will click.
+    if col.get("type") == "link":
+        # Words are searched for an address rather than taken whole: a rule's
+        # "{{שם הפריט}}" resolving to "שלום" is not the host https://שלום.
+        if isinstance(value, str):
+            stored, err = _link_from_words([value]), None
+        else:
+            stored, err = _link_cell(value)
+        if err:
+            return None, err
+        if stored is None:
+            return None, ("אין ערך לכתוב" if value in (None, "", {}) else
+                          f"'{str(value).strip()[:80]}' אינו קישור תקין — לא נכתב לעמודה")
+        return stored, None
+    # …and a link carried into a column of words arrives as the words it
+    # says, "text — address" the way the monday import wrote links into text
+    # columns, rather than as the repr of a dict.
+    if isinstance(value, dict) and "url" in value and "label" not in value:
+        value = " — ".join(_link_words(value))
     # A status cell is not always a bare word. The monday import, a form and the
     # status picker store it as the option itself — {id, label, color} — and a
     # mapped value is read straight off the source cell. str() of that dict is
@@ -25418,6 +25538,12 @@ def _shown_cell(db, board, v):
     if isinstance(v, list):
         return ", ".join(_shown_cell(db, board, x) for x in v if x not in (None, ""))
     if isinstance(v, dict):
+        if "url" in v and "label" not in v and "name" not in v:
+            # a link reads as its words and where they lead — the text alone
+            # would hide the address from a mail that cannot be clicked
+            # through, and an address with no text is its own words
+            t, u = str(v.get("text") or "").strip(), str(v.get("url") or "").strip()
+            return f"{t} ({u})" if t and u else (t or u)
         return str(v.get("label") or v.get("text") or v.get("from") or v.get("value") or "")
     return str(v)
 
@@ -34479,6 +34605,185 @@ def _timeline_backwards(v):
     return bool(iso.fullmatch(f) and iso.fullmatch(t) and t < f)
 
 
+# ── עמודת "קישור": a web address and the words shown for it ──────────────
+# A link cell is {"url", "text"} and nothing else, and it is the one cell on
+# the board whose value the browser turns into an href. That is the whole
+# reason the rule lives here and not only in the picker: a cell written by a
+# script, an older tab, a bulk edit, a rule or an import is drawn by the same
+# code as one typed by hand, and "javascript:alert(1)" stored once is a click
+# away from running in the session of whoever opens the board next. So the
+# scheme is held to http/https on every path that writes one, and an address
+# typed without a scheme ("gov.il/x") is read the way a person means it —
+# https — rather than refused or, worse, kept as a relative link into this app.
+LINK_URL_MAX = 2048
+LINK_TEXT_MAX = 255
+LINK_BAD_URL = "יש להזין כתובת קישור תקינה"
+LINK_TEXT_TOO_LONG = f"טקסט התצוגה ארוך מדי (עד {LINK_TEXT_MAX} תווים)"
+# A scheme is the letters before a colon that is NOT followed by a digit:
+# "example.com:8080/x" and "localhost:3000" are a host and a port somebody
+# typed without https://, not an "example.com" scheme to refuse. The browser
+# reads it by the same pattern, so the two agree on which addresses exist.
+_LINK_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d)")
+
+
+def _link_url(raw):
+    """The address as it is stored, or None when it is not one this board
+    will ever draw as a link.
+
+    Whitespace and control characters are refused anywhere in it, not
+    trimmed out of the middle: a browser quietly drops a tab or a newline
+    from "java\\tscript:", which is exactly how a scheme check that only
+    reads the first characters is walked past. The Unicode format characters
+    go with them (category C*), because a right-to-left override inside an
+    address shows the reader a different host from the one it opens.
+    """
+    if not isinstance(raw, str):
+        return None
+    u = raw.strip()
+    if not u:
+        return None
+    # Kept as typed with only the scheme put in front — never re-serialised
+    # through urlsplit, which would percent-encode a Hebrew path into
+    # something nobody can read back off the cell. "//host/x" is a
+    # scheme-relative address, and https is the scheme it is given.
+    if u.startswith("//"):
+        u = "https:" + u
+    elif not _LINK_SCHEME_RE.match(u):
+        u = "https://" + u
+    if len(u) > LINK_URL_MAX:
+        return None
+    if any(ch.isspace() or _ud.category(ch).startswith("C") for ch in u):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(u)
+        _ = parts.port               # a port that is not a number raises here
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc \
+            or not parts.hostname:
+        return None
+    # a host is letters, digits, dots and hyphens (any script, for an IDN),
+    # or a bracketed IPv6 — "https://{}" splits into a netloc too, and no
+    # browser would open it
+    if not re.fullmatch(r"[\w.\-]+|[0-9a-fA-F:.]+", parts.hostname):
+        return None
+    return u
+
+
+def _link_cell(value):
+    """(stored, error) for a value written into a link column.
+
+    `stored` is {"url", "text"}, or None for a cell being emptied — the way a
+    cleared cell of any type is stored, an absent key. `error` is the 400's
+    sentence, and when there is one nothing about the cell is to be written:
+    the caller refuses the whole value, so a bad address never leaves a new
+    display text behind over the old address, or the other way round.
+
+    A bare string is the address with no words of its own — what a paste, an
+    API call or a cell converted from text holds. The text is plain words and
+    is never read as markup anywhere it is drawn; it is held to a length only
+    because a label is a label, not a paragraph.
+    """
+    if value is None or value == "" or value == {}:
+        return None, None
+    if isinstance(value, str):
+        url, text = value, ""
+    elif isinstance(value, dict):
+        url, text = value.get("url"), value.get("text")
+        if url is None or (isinstance(url, str) and not url.strip()):
+            return None, None
+        if not isinstance(url, str):
+            return None, LINK_BAD_URL
+        if text is None:
+            text = ""
+        if not isinstance(text, str):
+            return None, "טקסט התצוגה אינו תקין"
+    else:
+        return None, LINK_BAD_URL
+    if not url.strip():
+        return None, None
+    good = _link_url(url)
+    if good is None:
+        return None, LINK_BAD_URL
+    text = text.strip()
+    if len(text) > LINK_TEXT_MAX:
+        return None, LINK_TEXT_TOO_LONG
+    return {"url": good, "text": text}, None
+
+
+def _link_col_cfg(c):
+    """A link column's own settings, as the board keeps them.
+
+    A new tab and the icon are on unless the column says otherwise: an
+    address that replaced the board it was clicked from is how somebody loses
+    the place they were working in. The default text is words, like a cell's,
+    and held to the same length.
+    """
+    dt = c.get("default_text")
+    dt = dt.strip()[:LINK_TEXT_MAX] if isinstance(dt, str) else ""
+    return {"default_text": dt,
+            "new_tab": c.get("new_tab") is not False,
+            "show_icon": c.get("show_icon") is not False}
+
+
+def _link_cells_or_400(cols, cf):
+    """Hold every link cell in `cf` to _link_cell, in place, before anything
+    is written. `cols` is {column id: column}. A cleared cell comes back as
+    None, which both write paths already read as "drop the key"."""
+    for k, v in list(cf.items()):
+        if (cols.get(k) or {}).get("type") != "link":
+            continue
+        stored, err = _link_cell(v)
+        if err:
+            raise HTTPException(400, err)
+        cf[k] = stored
+
+
+# An address inside somebody's words — "האתר - https://x.gov.il/a." — up to
+# the first space, with the punctuation a sentence puts after it taken back
+# off. Only explicit http(s) addresses: a bare "gov.il" in the middle of a
+# sentence is far more often a mention than a link.
+_LINK_IN_WORDS_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
+# A word that is nothing BUT a host and maybe a path, with no scheme — what
+# people type into a text column when they mean a link. A dot and a
+# letters-only last label are required, so a Hebrew word or a number does not
+# turn into "https://שלום" the way the bare link rule alone would let it.
+_LINK_BARE_HOST_RE = re.compile(
+    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}(?:[/?#]\S*)?$")
+
+
+def _link_from_words(words):
+    """The first address in these words, as a link cell with no text — or
+    None. How a column of words becomes a link column (the retype), and how a
+    rule's text lands in one: monday's links were imported as text for a long
+    time, as "label — https://…" or the address alone, and converting such a
+    column has to find the address inside the label, not refuse the cell
+    because the whole of it is not one."""
+    for w in words:
+        for m in _LINK_IN_WORDS_RE.finditer(str(w or "")):
+            stored, _ = _link_cell(m.group(0).rstrip(".,;:!?)]}»\"'״׳"))
+            if stored:
+                return {"url": stored["url"], "text": ""}
+    for w in words:
+        s = str(w or "").strip()
+        if _LINK_BARE_HOST_RE.match(s):
+            stored, _ = _link_cell(s)
+            if stored:
+                return {"url": stored["url"], "text": ""}
+    return None
+
+
+def _link_words(v):
+    """A link cell as the words it says — its text, then its address. []
+    when it holds nothing. A bare string is an older or hand-written cell and
+    is its own one word."""
+    if isinstance(v, dict):
+        return [s for s in (str(v.get("text") or "").strip(),
+                            str(v.get("url") or "").strip()) if s]
+    s = "" if v is None else str(v).strip()
+    return [s] if s else []
+
+
 @app.patch("/api/tasks/{task_id}")
 def update_task(task_id: int, data: dict, request: Request = None,
                 background: BackgroundTasks = None,
@@ -34554,6 +34859,13 @@ def update_task(task_id: int, data: dict, request: Request = None,
                     data["custom_fields"][_k] = _date_cell_store(_dc, _v, _cf_tz)
                 except ValueError:
                     raise HTTPException(400, "השעה שבתאריך אינה תקינה")
+            # A link cell is held to http/https and its shape here, beside the
+            # two above and for the same reason: before anything reads or
+            # writes the new value, so a refused address leaves the cell — and
+            # every other field of this request — exactly as it was. A link
+            # column the actor may not edit is still dropped below, as any
+            # other column's cell is; this only decides what a cell may hold.
+            _link_cells_or_400(cols, data["custom_fields"])
             # Optimistic concurrency, for connect cells only. The client sends
             # the whole desired list, so two people editing the same cell means
             # the second save silently erases the first — the picker was opened
@@ -36556,6 +36868,16 @@ def _log_value(v):
     time only when it has one), anything else goes through unchanged."""
     if v is None:
         return ""
+    if isinstance(v, str) and v.startswith('{"url"'):
+        # a link cell's row holds the cell itself, {url, text}, so the log can
+        # draw it; a spreadsheet reads it as "text (address)" instead of JSON
+        try:
+            d = json.loads(v)
+        except ValueError:
+            d = None
+        if isinstance(d, dict):
+            t, u = str(d.get("text") or "").strip(), str(d.get("url") or "").strip()
+            return f"{t} ({u})" if t and u else (t or u)
     m = _LOG_ISO_DAY.match(str(v).strip())
     if not m:
         return v
@@ -36967,6 +37289,13 @@ def _bulk_body(board, field, value):
             raise HTTPException(400, "לא ניתן לעדכן עמודה מסוג זה בכמה פריטים יחד")
         if col.get("type") == "timeline" and _timeline_backwards(value):
             raise HTTPException(400, "מועד הסיום לא יכול להיות לפני מועד ההתחלה")
+        if col.get("type") == "link":
+            # one address for every item alike, so one 400 rather than forty
+            # identical skipped lines — and the normalised value (https://
+            # added) is what each item's own write then compares and logs
+            value, err = _link_cell(value)
+            if err:
+                raise HTTPException(400, err)
         return {"custom_fields": {col["id"]: value}}, col
     raise HTTPException(400, "שדה לא נתמך בעדכון מרובה")
 

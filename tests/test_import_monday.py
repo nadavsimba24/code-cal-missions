@@ -325,7 +325,10 @@ def test_every_type_on_the_mapping_sheet_lands_where_the_sheet_says(client):
         # flatten into text for want of anywhere to put them, and the sheet
         # said so; a board imported today keeps the distinction it arrived
         # with — see the allowlist in main.update_board.
-        "link": "text", "location": "text", "long_text": "long_text", "mirror": "text",
+        # link has a column of its own too, by the link-column spec: "במיגרציה
+        # מmonday … המיפוי יהיה ישיר". It used to land as text holding
+        # "label - url", which kept the words and lost the thing you click.
+        "link": "link", "location": "text", "long_text": "long_text", "mirror": "text",
         "numbers": "number", "people": "people", "phone": "phone",
         "rating": "rating", "status": "status", "tags": "dropdown", "text": "text",
         "timeline": "timeline", "week": "text", "world_clock": "text",

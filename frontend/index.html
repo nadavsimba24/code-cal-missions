@@ -1621,6 +1621,43 @@ body.coldragging .col-grip{opacity:1}
 .cc-links{position:absolute;inset-inline-end:8px;top:50%;transform:translateY(-50%);display:flex;align-items:center;gap:2px;background:var(--surface);border-radius:4px}
 .cell-custom:has(> .cc-links) > .cc-inp{padding-inline-end:44px}
 .cc-linkcopy{background:none;border:0;cursor:pointer;font-family:inherit}
+/* The link column. The cell is the link: one line, cut with an ellipsis so a
+   long address never widens the row or wraps it (a phone included), and the
+   whole of it in the tooltip. The pencil and the ⋯ beside it are small and
+   come up on hover or when the keyboard reaches them; on a touch screen there
+   is no hover, so the ⋯ stays visible and the pencil gives way to it — the
+   menu holds "עריכת קישור" too, and the narrow cell keeps its room for the
+   words. */
+.wl-wrap{display:flex;align-items:center;gap:2px;min-width:0;justify-content:center}
+.wl-a{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%;color:var(--primary);text-decoration:none;font-size:13px;padding:3px 4px;border-radius:5px}
+.wl-a:hover .wl-t{text-decoration:underline}
+.wl-a:focus-visible,.wl-btn:focus-visible,.wl-add:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+.wl-a.wl-bad{color:var(--text)}
+.wl-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.wl-ic{font-size:11px;flex:0 0 auto}
+.wl-btn{flex:0 0 auto;background:none;border:0;cursor:pointer;color:var(--text-light);font-size:11px;width:22px;height:22px;border-radius:5px;display:grid;place-items:center;opacity:0;font-family:inherit}
+.wl-btn:hover{color:var(--primary);background:var(--primary-soft)}
+.wl-cell:hover .wl-btn,.wl-wrap:focus-within .wl-btn{opacity:1}
+.wl-add{background:none;border:0;cursor:pointer;color:var(--text-light);font-size:12px;width:100%;min-height:24px;border-radius:5px;opacity:.45}
+.wl-cell:hover .wl-add,.wl-add:focus-visible{opacity:1;color:var(--primary)}
+.wl-empty{color:var(--text-light)}
+@media (hover:none),(pointer:coarse){
+  .wl-edit{display:none}
+  .wl-btn{opacity:.7;width:32px;height:32px}
+  /* 16px or iOS zooms the page in on focus and leaves it there */
+  .wl-f input{font-size:16px}
+  .wl-foot .btn{flex:1;min-height:44px;justify-content:center}
+}
+/* the editor: two labelled fields and two buttons, in the cell's popover */
+/* .cell-pop's own min-width is declared further down; two classes outrank it */
+.cell-pop.wl-pop{min-width:min(300px,calc(100vw - 16px))}
+.wl-ed{display:flex;flex-direction:column;gap:6px;padding:4px}
+.wl-f{display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:600;color:var(--text-muted)}
+.wl-f input{padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;font-family:inherit;color:var(--text);background:var(--surface);font-weight:400}
+.wl-f input:focus{outline:none;border-color:var(--primary)}
+.wl-f input.wl-invalid{border-color:var(--red);box-shadow:0 0 0 1px var(--red)}
+.wl-err{color:var(--red);font-size:11.5px;margin-top:-2px}
+.wl-foot{display:flex;gap:6px;margin-top:4px}
 /* A date cell is a box to type in, like the text and number cells beside it,
    plus a button for the calendar. The native `<input type="date">` is still
    there behind both — it holds the value and it is what the picker opens over —
@@ -10281,6 +10318,11 @@ function searchWordsOf(t){
 const ADV_KINDS = {
   // what the column holds -> how it can be asked about
   text:'text', email:'text', long_text:'text', phone:'text',
+  /* קישור — asked about as text, over BOTH halves of the cell: its display
+     text and its address (advCell reads it as that two-word list). Kept in
+     step with filter_ast on the server, which answers a board too big for
+     the browser. */
+  link:'text',
   status:'status', dropdown:'status', priority:'status',
   number:'number', rating:'number', formula:'number',
   people:'people', created_by:'people', assignees:'people',
@@ -10551,6 +10593,11 @@ function advCell(t,f){
   const derived=DERIVED_CELL[f.col&&f.col.type];
   if(derived) return derived(t);
   const v=cf[f.id];
+  /* A link is {url,text}, and the default branch below would compare against
+     its JSON. Returned as the list of its words, so the list branch of
+     advRuleMatch answers מכיל / שווה ל for either the text or the address,
+     their negations for neither, and an empty cell is an empty list. */
+  if(f.col&&f.col.type==='link') return linkFilterWords(v);
   switch(f.kind){
     case 'people': {
       const arr=Array.isArray(v)?v:(v==null||v===''?[]:[v]);
@@ -11374,6 +11421,7 @@ function customSortVal(t,col){
   if(col.type==='status')  return colStatusOrder(t,col.id);
   if(col.type==='timeline')return (v&&v.from)?String(v.from):'9999-99-99';   // by start, empty last
   if(col.type==='files')   return Array.isArray(v)?v.length:0;               // how many attachments
+  if(col.type==='link')    return linkSortKey(v);                            // text, else url; empty last
   // Sorting a connect column has to mean one thing. A single-link column has
   // exactly one name to sort by, so it sorts by that name. A column that holds
   // several has no single name — sorting by "the first" is a sort by whichever
@@ -21723,7 +21771,8 @@ const COLUMN_TYPES=[
   {type:'dropdown',he:'רשימה נפתחת',ic:'fa-list-check',desc:'בחירה מרשימת אפשרויות'},
   {type:'date',he:'תאריך',ic:'fa-calendar-day',desc:'תאריך בודד'},
   {type:'files',he:'קבצים',ic:'fa-paperclip',desc:'העלאת קבצים'},
-  {type:'accounts',he:'קישור',ic:'fa-building',desc:'חשבון/לקוח מקושר'},
+  {type:'link',he:'קישור',ic:'fa-link',desc:'כתובת אינטרנט וטקסט לתצוגה'},
+  {type:'accounts',he:'חשבון מקושר',ic:'fa-building',desc:'חשבון/לקוח מקושר'},
   {type:'timeline',he:'ציר זמן',ic:'fa-timeline',desc:'טווח תאריכים (התחלה–סיום)'},
   {type:'checkbox',he:'תיבת סימון',ic:'fa-square-check',desc:'סימון כן/לא'},
   {type:'formula',he:'נוסחה',ic:'fa-calculator',desc:'חישוב מעמודות אחרות'},
@@ -21748,7 +21797,7 @@ const STATUS_OPTS=[
   {label:'בוטל',  color:'#9BADBC'},
 ];
 const COL_DEFAULTS={timeline:'ציר זמן',status:'סטטוס מותאם',date:'תאריך',text:'טקסט',email:'דוא"ל',number:'מספר',rating:'דירוג',
-  people:'אנשים',dropdown:'רשימה נפתחת',files:'קבצים',accounts:'קישור',checkbox:'סימון',formula:'נוסחה',connect:'קישור בין לוחות',
+  people:'אנשים',dropdown:'רשימה נפתחת',files:'קבצים',link:'קישור',accounts:'חשבון מקושר',checkbox:'סימון',formula:'נוסחה',connect:'קישור בין לוחות',
   created_at:'מועד יצירה',created_by:'יוצר הרשומה',item_id:'מזהה פריט',mirror:'שדה מראה'};
 /* columns the system derives from the item itself — they have no value to fill
    in, so they are read-only in the grid and never offered as form fields */
@@ -21862,7 +21911,12 @@ function _subColumns(){
   const have=new Set(base.map(c=>String(c.id)));
   return base.concat(subOnly.filter(c=>!have.has(String(c.id))));
 }
-function subColLabel(c){return c.kind==='builtin'?c.label:(c.col&&c.col.title)||'';}
+/* A column's heading. An export descriptor may be one half of a link column
+   (`part`, see exportable), and is then headed with which half it is. */
+function subColLabel(c){
+  const base=c.kind==='builtin'?c.label:(c.col&&c.col.title)||'';
+  return c.part==='url'?base+' - כתובת':c.part==='text'?base+' - טקסט לתצוגה':base;
+}
 function totalCols(){ return _memoCols('total',()=>orderedColumns().length+(isBoardAdmin()?1:0)); }
 /* built-in (fixed) columns, in display order — keys drive drag-to-resize widths */
 const BUILTIN_COLS=[
@@ -22486,6 +22540,8 @@ function customCellHTML(c,t){
   if(c.type==='dropdown')return `<td class="cell cell-custom" ${cc} style="cursor:pointer" onclick="dropdownCellMenu(event,${id},'${c.id}')"><span class="cell-disp">${dropdownDisp(v)}</span></td>`;
   if(c.type==='files')   return `<td class="cell cell-custom">${filesDisp(v,id,c.id)}</td>`;
   if(c.type==='accounts')return `<td class="cell cell-custom" style="cursor:pointer" onclick="accountCell(${id},'${c.id}')">${v&&v.label?`<span class="acct-chip"><i class="fa-solid fa-building"></i> ${esc(v.label)}</span>`:'<span style="color:var(--text-light)"><i class="fa-solid fa-circle-plus"></i></span>'}</td>`;
+  // a web address and its display text — see linkCellHTML
+  if(c.type==='link')    return linkCellHTML(c,t);
   if(c.type==='connect'){
     /* A cell the conversion could not match shows the words it used to hold,
        not an empty cell. An empty cell is indistinguishable from "the
@@ -22640,6 +22696,16 @@ function exportCell(c,t){
     case 'dropdown': return (Array.isArray(v)?v:[]).join(', ');
     case 'files':    return (Array.isArray(v)?v:[]).map(f=>f&&f.name).filter(Boolean).join(', ');
     case 'accounts': return (v&&v.label)?v.label:'';
+    /* Two columns in the sheet, the address and the text — exportable
+       splits the column and names the half in `part`. Read inline rather than
+       through linkExportValue so this function still runs lifted out alone. A
+       descriptor with no part (a caller that did not expand) gets the address,
+       which is the half that cannot be reconstructed from the other. */
+    case 'link':{
+      const o=(v&&typeof v==='object')?v:(typeof v==='string'&&v?{url:v}:null);
+      if(!o)return '';
+      return c.part==='text'?String(o.text==null?'':o.text):String(o.url==null?'':o.url);
+    }
     case 'connect':  return (Array.isArray(v)?v:[]).map(id=>linkText(id,col.id)).join(', ');
     case 'mirror':{const a=Array.isArray(v)?v:[];return a.map(x=>(x&&x.text)||'').join(', ');}
     case 'formula':{const r=evalFormula(col,t);return r==null?'':r;}
@@ -22665,7 +22731,12 @@ function exportCell(c,t){
    are read as data that came from somewhere. The board goes on showing them;
    what is being asked for here is the file. */
 const EXPORT_AUTO_COLS=new Set(['item_id','created_at','created_by']);
-const exportable=cols=>cols.filter(c=>c.kind!=='custom'||!EXPORT_AUTO_COLS.has(c.col.type));
+/* …and a link column is two columns in the file — the address and the text
+   (see exportCell's `part`) — because a spreadsheet cell holds one value and
+   either half alone loses the other; subColLabel names each half. One line,
+   and copies rather than the descriptors themselves: orderedColumns() is
+   shared within a render and must not be mutated. */
+const exportable=cols=>cols.filter(c=>c.kind!=='custom'||!EXPORT_AUTO_COLS.has(c.col.type)).flatMap(c=>(c.kind==='custom'&&c.col&&c.col.type==='link')?[{...c,part:'url'},{...c,part:'text'}]:[c]);
 function exportGrid(){
   const cols=exportable(orderedColumns());
   const subs=exportable(subColumns());
@@ -22691,7 +22762,7 @@ function exportGrid(){
       });
     });
   });
-  const head=cols.map(c=>c.kind==='builtin'?c.label:(c.col.title||''));
+  const head=cols.map(subColLabel);
   return {columns:pad(head),rows};
 }
 async function exportBoardExcel(){
@@ -24910,7 +24981,7 @@ const FilePreview={
 function accountCell(taskId,colId){
   const v=(findAnyTask(taskId).custom_fields||{})[colId]||{};
   const ds='padding:7px 10px;border:1px solid var(--border-strong);border-radius:6px;font-size:13px;font-family:inherit;width:100%';
-  showModal(`<h2>קישור</h2><div class="mbody">
+  showModal(`<h2>חשבון מקושר</h2><div class="mbody">
     <div class="field"><label>שם</label><input id="ac-label" value="${esc(v.label||'')}" style="${ds}"></div>
     <div class="field"><label>כתובת (אופציונלי)</label><input id="ac-url" value="${esc(v.url||'')}" placeholder="https://" style="${ds}"></div>
   </div><div class="mfoot"><button class="btn btn-primary" onclick="saveAccount(${taskId},'${colId}')">שמור</button><button class="btn btn-ghost" onclick="closeModals()">ביטול</button><div style="flex:1"></div><button class="btn btn-ghost" style="color:var(--red)" onclick="saveAccount(${taskId},'${colId}',true)">נקה</button></div>`);
@@ -24920,6 +24991,372 @@ async function saveAccount(taskId,colId,clear){
   let val=null;
   if(!clear){const l=(document.getElementById('ac-label').value||'').trim();const u=(document.getElementById('ac-url').value||'').trim();if(l)val={label:l,url:u||undefined};}
   await setCell(taskId,colId,val);closeModals();refreshRow(taskId,false,colId);
+}
+/* ===== link column (קישור) =====
+   A web address and the words it is shown as. The accounts column above also
+   carries a url, but it is a record with a name ("חשבון מקושר") and the url is
+   its afterthought; here the address IS the value, and the text is how it
+   reads on the board.
+
+   The cell is a real <a>. That is the whole reason for the type: a url typed
+   into a text column is an <input>, so a click put the caret in it instead of
+   opening it (see cellUrl). Here a click opens the link, and editing is a
+   separate, smaller control beside it — the pencil, the ⋯ menu, or a right
+   click on the cell.
+
+   Every href this column draws passes linkSafeHref first, which admits only
+   http and https. The server refuses anything else on write, but a value can
+   reach a board without passing that door — an import, a retype, a row from
+   before the rule — and an href is the one place a stored string turns into
+   something the browser executes. A value that fails is shown as plain text.
+
+   The small pure helpers are top-level and take everything they need as
+   arguments, so a harness can lift each one out by name and test it alone. */
+const LINK_URL_MAX=2048, LINK_TEXT_MAX=255;
+const LINK_BAD_URL='יש להזין כתובת קישור תקינה';
+const LINK_LONG_TEXT='טקסט התצוגה ארוך מדי (עד 255 תווים)';
+/* What the person typed, as the address that will be stored — or why not.
+   The same rule the server applies on write: trimmed; https:// put in front
+   of a bare "example.com"; only http and https; a host; no whitespace; at
+   most 2048 characters. "Has a scheme" is a word and a colon NOT followed by
+   a digit, so "example.com:8080/x" is a host with a port and gets https://,
+   while "javascript:…", "data:…", "mailto:…" and "file:…" are refused rather
+   than being turned into the user part of an https address. What is stored is
+   the string as typed (with the prefix), not URL.href — that would percent-
+   encode a Hebrew path into something nobody can read back in the editor. */
+function linkNormalize(raw){
+  const bad={error:LINK_BAD_URL};
+  let s=(raw==null?'':String(raw)).trim();
+  /* \p{C} as well as whitespace: the server refuses every control and format
+     character, and a right-to-left override inside an address ("…/‮gpj.exe")
+     shows one file name and opens another. Agreeing here is the point — the
+     editor saying "fine" and the save then failing is the worse experience. */
+  if(!s||/[\s\p{C}]/u.test(s))return bad;
+  const m=/^([a-z][a-z0-9+.\-]*):(?!\d)/i.exec(s);
+  if(m){
+    const sch=m[1].toLowerCase(); if(sch!=='http'&&sch!=='https')return bad;
+    // "https:example.com" parses in a browser but has no host to the server,
+    // and linkSafeHref would never link it — the slashes are required
+    if(!/^https?:\/\//i.test(s))return bad;
+  }
+  else s=(s.startsWith('//')?'https:':'https://')+s;   // "//host/x" is already scheme-relative
+  if(s.length>LINK_URL_MAX)return bad;
+  let u; try{ u=new URL(s); }catch(_){ return bad; }
+  if((u.protocol!=='http:'&&u.protocol!=='https:')||!u.hostname)return bad;
+  return {url:s};
+}
+/* The href a stored value may become, or '' when it may not become one.
+   Stricter than linkNormalize on purpose: nothing is prefixed here — a stored
+   value without its scheme is data that did not come through the door, and it
+   is shown, not linked. */
+function linkSafeHref(url){
+  if(typeof url!=='string'||!url||url.length>LINK_URL_MAX||/\s/.test(url))return '';
+  if(!/^https?:\/\//i.test(url))return '';
+  try{ const u=new URL(url); return ((u.protocol==='http:'||u.protocol==='https:')&&u.hostname)?url:''; }
+  catch(_){ return ''; }
+}
+/* A cell's value in the one shape the rest of this reads: {url,text}, or null
+   for an empty cell. A bare string is read as an address — what a link cell
+   may hold if it reached the board some other way than this editor — so it
+   still shows as itself rather than as nothing. */
+function linkValue(v){
+  if(v==null||v==='')return null;
+  if(typeof v==='string')return {url:v,text:''};
+  if(typeof v!=='object'||Array.isArray(v))return null;
+  const url=v.url==null?'':String(v.url), text=v.text==null?'':String(v.text);
+  return (url||text)?{url,text}:null;
+}
+/* What the cell SAYS: its own text, else the column's default text, else the
+   address itself. One helper, so a change to the column's default text
+   reaches every cell that has no text of its own, and only those. */
+function linkCellLabel(v,col){
+  const o=linkValue(v); if(!o)return '';
+  return o.text||(col&&col.default_text?String(col.default_text):'')||o.url;
+}
+/* Sorted by what a person would call the link — its text, else its address —
+   case-insensitively; an empty cell sorts last on ascending, as every other
+   column here does. Not by the column's default text: on a column where most
+   cells lean on it, every one of those would tie. */
+function linkSortKey(v){
+  const o=linkValue(v); if(!o)return '￿';
+  return String(o.text||o.url||'').toLowerCase()||'￿';
+}
+/* The words a filter asks of a link: its text and its address, as a list, so
+   "מכיל" finds either and "שווה ל" answers for either (the list branch of
+   advRuleMatch). An empty cell is an empty list, which advEmpty reads as ריק. */
+function linkFilterWords(v){
+  const o=linkValue(v); if(!o)return [];
+  return [o.text,o.url].filter(x=>x!=null&&String(x).trim()!=='').map(String);
+}
+/* A link as the activity log writes it: "טקסט (url)", or the bare url. */
+function linkLogText(v){
+  const o=linkValue(v); if(!o)return '';
+  return o.text&&o.url?`${o.text} (${o.url})`:(o.text||o.url);
+}
+/* The cell. `t` is the row — an item or a sub-item; both tables come here. */
+function linkCellHTML(c,t){
+  const id=t.id, cid=esc(String(c.id)), v=linkValue((t.custom_fields||{})[c.id]);
+  const may=(typeof canEditCol==='function')?canEditCol(t,c.id):false;
+  const head=`<td class="cell cell-custom wl-cell" data-task="${id}" data-col="${cid}"`
+    +` oncontextmenu="LinkCell.menu(event,${id},'${cid}');return false"`;
+  if(!v){
+    // nothing to open, copy or write: no menu, and the browser's own stays
+    if(!may)return `<td class="cell cell-custom wl-cell" data-task="${id}" data-col="${cid}"><span class="wl-empty">—</span></td>`;
+    return `${head} onclick="LinkCell.edit(event,${id},'${cid}')"><button type="button" class="wl-add" title="הוספת קישור" aria-label="הוספת קישור"
+      onclick="LinkCell.edit(event,${id},'${cid}')"><i class="fa-solid fa-link" aria-hidden="true"></i></button></td>`;
+  }
+  const label=linkCellLabel(v,c), href=linkSafeHref(v.url);
+  const ic=c.show_icon===false?'':'<i class="fa-solid fa-link wl-ic" aria-hidden="true"></i>';
+  const tgt=c.new_tab===false?'':' target="_blank"';
+  const body=href
+    ? `<a class="wl-a" href="${esc(href)}"${tgt} rel="noopener noreferrer" title="${esc(v.url)}" onclick="event.stopPropagation()">${ic}<span class="wl-t">${esc(label)}</span></a>`
+    : `<span class="wl-a wl-bad" title="${esc(v.url)}">${ic}<span class="wl-t">${esc(label)}</span></span>`;
+  const edit=may?`<button type="button" class="wl-btn wl-edit" title="עריכת קישור" aria-label="עריכת קישור"
+      onclick="LinkCell.edit(event,${id},'${cid}')"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>`:'';
+  const more=`<button type="button" class="wl-btn wl-more" title="פעולות על הקישור" aria-label="פעולות על הקישור" aria-haspopup="menu"
+      onclick="LinkCell.menu(event,${id},'${cid}')"><i class="fa-solid fa-ellipsis" aria-hidden="true"></i></button>`;
+  return `${head}><div class="wl-wrap">${body}${edit}${more}</div></td>`;
+}
+const LinkCell={
+  _col(colId){ return customColumns().find(c=>String(c.id)===String(colId))||null; },
+  _val(taskId,colId){ const t=findAnyTask(taskId); return t?linkValue((t.custom_fields||{})[colId]):null; },
+  _cell(taskId,colId){
+    return document.querySelector(`td.wl-cell[data-task="${CSS.escape(String(taskId))}"][data-col="${CSS.escape(String(colId))}"]`);
+  },
+  /* Focus goes back to where the person was, or as close to it as the redrawn
+     row allows — a popover is appended to <body>, and closing it otherwise
+     leaves the keyboard at the end of the page. */
+  _refocus(taskId,colId){
+    const td=this._cell(taskId,colId); if(!td)return;
+    const b=td.querySelector('.wl-edit,.wl-add,.wl-more'); if(b)b.focus();
+  },
+  /* ---- the editor ---- */
+  edit(e,taskId,colId){
+    if(e){ e.stopPropagation(); if(e.preventDefault)e.preventDefault(); }
+    const t=findAnyTask(taskId); if(!t)return;
+    if(!canEditCol(t,colId)){ toast('אין לך הרשאת עריכה לעמודה זו'); return; }
+    const anchor=this._cell(taskId,colId)||(e&&e.currentTarget);
+    if(!anchor)return;
+    const v=linkValue((t.custom_fields||{})[colId]), col=this._col(colId);
+    const ph=col&&col.default_text?col.default_text:'ברירת מחדל: הכתובת עצמה';
+    const html=`<div class="wl-ed" role="dialog" aria-label="עריכת קישור" onclick="event.stopPropagation()">
+      <label class="wl-f"><span>כתובת הקישור</span>
+        <input class="wl-url" type="text" inputmode="url" dir="ltr" autocomplete="off" spellcheck="false"
+          maxlength="${LINK_URL_MAX}" required aria-required="true" aria-describedby="wl-err-u"
+          placeholder="https://" value="${esc(v?v.url:'')}" oninput="LinkCell._clearErr(this)"></label>
+      <div class="wl-err" id="wl-err-u" role="alert" hidden></div>
+      <label class="wl-f"><span>טקסט לתצוגה</span>
+        <input class="wl-text" type="text" maxlength="${LINK_TEXT_MAX}" aria-describedby="wl-err-t"
+          placeholder="${esc(ph)}" value="${esc(v?v.text:'')}" oninput="LinkCell._clearErr(this)"></label>
+      <div class="wl-err" id="wl-err-t" role="alert" hidden></div>
+      <div class="wl-foot">
+        <button type="button" class="btn btn-primary" onclick="LinkCell.commit(false)">שמירה</button>
+        <button type="button" class="btn btn-ghost" onclick="LinkCell.cancel()">ביטול</button>
+      </div></div>`;
+    const pop=openCellPop(anchor,html,'wl-pop');
+    if(!pop)return;
+    pop._lk={taskId,colId,prev:v};
+    // the popover's own padding is inside it too — a click there is not "outside"
+    pop.onclick=ev=>ev.stopPropagation();
+    /* Every key stays inside: the board has shortcuts of its own, and a letter
+       typed into an address must not trigger one. */
+    pop.onkeydown=ev=>{
+      ev.stopPropagation();
+      if(ev.key==='Escape'){ ev.preventDefault(); this.cancel(); return; }
+      if(ev.key==='Enter'&&!ev.isComposing&&ev.target&&ev.target.tagName==='INPUT'){
+        ev.preventDefault(); this.commit(false);
+      }
+    };
+    /* A click outside keeps what was typed if it is a valid link, and drops it
+       quietly if not: an error message under a field that is already closing
+       is one nobody reads. Taken in the capture phase, so it is seen before
+       whatever the click lands on — another cell's popover included — and
+       before openCellPop's own listener closes this one. */
+    const outside=ev=>{
+      if(!pop.isConnected){ document.removeEventListener('click',outside,true); return; }
+      if(pop.contains(ev.target))return;
+      document.removeEventListener('click',outside,true);
+      this.commit(true);
+    };
+    setTimeout(()=>document.addEventListener('click',outside,true),0);
+    const u=pop.querySelector('.wl-url'); if(u){ u.focus(); u.select(); }
+  },
+  _pop(){ const p=document.querySelector('.cell-pop.wl-pop'); return (p&&p._lk)?p:null; },
+  _clearErr(inp){
+    inp.classList.remove('wl-invalid'); inp.removeAttribute('aria-invalid');
+    const box=document.getElementById(inp.getAttribute('aria-describedby'));
+    if(box){ box.hidden=true; box.textContent=''; }
+  },
+  _err(inp,msg){
+    inp.classList.add('wl-invalid'); inp.setAttribute('aria-invalid','true');
+    const box=document.getElementById(inp.getAttribute('aria-describedby'));
+    if(box){ box.textContent=msg; box.hidden=false; }
+    inp.focus();
+  },
+  cancel(){
+    const pop=this._pop(); const ctx=pop&&pop._lk;
+    closeCellPops();
+    if(ctx)this._refocus(ctx.taskId,ctx.colId);
+  },
+  /* `quiet` is the click outside: save if valid, otherwise just close. */
+  async commit(quiet){
+    const pop=this._pop(); if(!pop)return;
+    const ctx=pop._lk, ui=pop.querySelector('.wl-url'), ti=pop.querySelector('.wl-text');
+    const r=linkNormalize(ui?ui.value:'');
+    const text=((ti&&ti.value)||'').trim();
+    if(r.error||text.length>LINK_TEXT_MAX){
+      if(quiet){ closeCellPops(); return; }
+      if(r.error)this._err(ui,r.error); else this._err(ti,LINK_LONG_TEXT);
+      return;
+    }
+    closeCellPops();
+    const prev=ctx.prev;
+    if(prev&&prev.url===r.url&&(prev.text||'')===text){ if(!quiet)this._refocus(ctx.taskId,ctx.colId); return; }
+    const ok=await this.save(ctx.taskId,ctx.colId,{url:r.url,text});
+    if(ok&&!quiet)this._refocus(ctx.taskId,ctx.colId);
+  },
+  /* Written first and drawn after. setCell draws the new value at once and
+     leaves it there when the server says no; for a link the refusal is the
+     common case worth getting right (an address the server will not take),
+     and a cell showing a link that was never stored is a link somebody will
+     share. So the old value stays on screen until the server has the new one,
+     and a refusal is said in the server's own words.
+
+     Several ticked items are the exception: that write is BulkEdit's, which
+     already draws first and puts everything back on a refusal. */
+  async save(taskId,colId,value){
+    const t=findAnyTask(taskId); if(!t)return false;
+    if(!canEditCol(t,colId)){ toast('אין לך הרשאת עריכה לעמודה זו'); return false; }
+    if(typeof BulkEdit!=='undefined'&&BulkEdit.cellApplies(taskId,colId)){
+      await setCell(taskId,colId,value); refreshRow(taskId,false,colId); return true;
+    }
+    let res;
+    try{
+      res=await api('/api/tasks/'+taskId,{method:'PATCH',headers:{'Content-Type':'application/json'},
+        body:withMe({custom_fields:{[colId]:value}})});
+    }catch(e){
+      toast((e&&typeof e.detail==='string'&&e.detail)||'שגיאה בשמירת הקישור');
+      return false;
+    }
+    /* What the server stored, when it says — it may have tidied the address —
+       and otherwise what was sent. */
+    const got=res&&res.custom_fields&&typeof res.custom_fields==='object'
+      ? (colId in res.custom_fields?res.custom_fields[colId]:null) : value;
+    t.custom_fields=Object.assign({},t.custom_fields||{});
+    if(got==null)delete t.custom_fields[colId]; else t.custom_fields[colId]=got;
+    applyWriteEcho(t,res,colId);
+    refreshRow(taskId,false,colId);
+    return true;
+  },
+  /* ---- the cell's menu ----
+     Open and the two copies for everybody who can see the cell; edit, paste
+     and clear only for someone who may write to it — the same canEditCol the
+     write itself is refused by. Reached by the ⋯ beside the link, which is
+     also what a phone and a keyboard use, and by a right click on the cell. */
+  menu(e,taskId,colId){
+    if(e){ e.stopPropagation(); if(e.preventDefault)e.preventDefault(); }
+    const t=findAnyTask(taskId); if(!t)return;
+    const v=linkValue((t.custom_fields||{})[colId]);
+    const may=canEditCol(t,colId);
+    const href=v?linkSafeHref(v.url):'';
+    const it=(act,ic,label,cls)=>`<button type="button" role="menuitem" class="rm-item${cls?' '+cls:''}"
+        onclick="LinkCell.act('${act}',${taskId},'${esc(String(colId))}')"><i class="fa-solid ${ic}" aria-hidden="true"></i> ${label}</button>`;
+    const rows=[];
+    if(href)rows.push(it('open','fa-arrow-up-right-from-square','פתיחת קישור'));
+    if(may)rows.push(it('edit','fa-pen','עריכת קישור'));
+    if(v&&v.url)rows.push(it('copy','fa-copy','העתקת קישור'));
+    if(v)rows.push(it('copytext','fa-font','העתקת טקסט התצוגה'));
+    if(may)rows.push(it('paste','fa-paste','הדבקת קישור'));
+    if(may&&v)rows.push(it('clear','fa-eraser','ניקוי התא','danger'));
+    if(!rows.length)return;
+    const anchor=this._cell(taskId,colId)||(e&&e.currentTarget); if(!anchor)return;
+    const pop=openCellPop(anchor,`<div class="row-menu" role="menu" aria-label="פעולות על הקישור" onclick="event.stopPropagation()">${rows.join('')}</div>`,'row-menu-pop');
+    if(!pop)return;
+    pop.onkeydown=ev=>{
+      ev.stopPropagation();
+      if(ev.key==='Escape'){ ev.preventDefault(); closeCellPops(); this._refocus(taskId,colId); return; }
+      if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
+        ev.preventDefault();
+        const bs=[...pop.querySelectorAll('.rm-item')], i=bs.indexOf(document.activeElement);
+        const n=bs[(i+(ev.key==='ArrowDown'?1:-1)+bs.length)%bs.length]; if(n)n.focus();
+      }
+    };
+    const first=pop.querySelector('.rm-item'); if(first)first.focus();
+  },
+  async act(what,taskId,colId){
+    closeCellPops();
+    const t=findAnyTask(taskId); if(!t)return;
+    const v=linkValue((t.custom_fields||{})[colId]), col=this._col(colId);
+    if(what==='open'){
+      const href=v?linkSafeHref(v.url):''; if(!href)return;
+      if(col&&col.new_tab===false) window.location.assign(href);
+      else window.open(href,'_blank','noopener,noreferrer');
+      return;
+    }
+    if(what==='edit'){ this.edit(null,taskId,colId); return; }
+    if(what==='copy'){ if(v&&v.url)copyToClipboard(v.url,()=>toast('הקישור הועתק')); this._refocus(taskId,colId); return; }
+    if(what==='copytext'){
+      const s=linkCellLabel(v,col); if(s)copyToClipboard(s,()=>toast('טקסט התצוגה הועתק'));
+      this._refocus(taskId,colId); return;
+    }
+    if(what==='paste'){
+      let raw='';
+      try{ raw=await navigator.clipboard.readText(); }
+      catch(_){ toast('לא ניתן לקרוא מהלוח — אפשר להדביק בעורך הקישור'); this.edit(null,taskId,colId); return; }
+      const r=linkNormalize(raw);
+      if(r.error){ toast(r.error); return; }
+      /* The new address takes the cell's place whole: text written for the
+         old address would now be a caption for a different page. */
+      if(await this.save(taskId,colId,{url:r.url,text:''}))toast('הקישור הודבק');
+      this._refocus(taskId,colId);
+      return;
+    }
+    if(what==='clear'){
+      if(await this.save(taskId,colId,null))toast('התא נוקה');
+      this._refocus(taskId,colId);
+    }
+  },
+};
+/* "הגדרות עמודת קישור" — how the column draws its cells: the text a cell
+   without its own shows, whether a link opens in a new tab, and whether the
+   link icon is drawn. All three are the column's, not the cells': changing
+   the default text reaches every cell that has no text of its own, through
+   linkCellLabel, and no cell is written. Admin only, as the date column's
+   settings are. */
+function linkColSettings(colId){
+  const c=customColumns().find(x=>x.id===colId); if(!c||c.type!=='link')return;
+  if(!isBoardAdmin()){toast('רק מנהל הלוח');return;}
+  showModal(`<h2><i class="fa-solid fa-link" style="color:var(--primary)"></i> הגדרות עמודת קישור</h2>
+    <div class="mbody">
+      <div class="field"><label for="lcs-default">טקסט ברירת מחדל לתצוגה</label>
+        <input id="lcs-default" type="text" maxlength="${LINK_TEXT_MAX}" value="${esc(c.default_text||'')}"
+          placeholder="ריק — תוצג הכתובת עצמה" aria-describedby="lcs-default-d">
+        <small id="lcs-default-d" style="color:var(--text-light);font-size:11.5px">מוצג בתאים שלא הוזן בהם טקסט משלהם.</small></div>
+      <label class="subc-opt"><input type="checkbox" id="lcs-new-tab" ${c.new_tab===false?'':'checked'}>
+        <b style="font-weight:600">פתיחה בלשונית חדשה</b></label>
+      <label class="subc-opt"><input type="checkbox" id="lcs-icon" ${c.show_icon===false?'':'checked'}>
+        <b style="font-weight:600">הצגת אייקון קישור</b></label>
+    </div>
+    <div class="mfoot">
+      <button class="btn btn-primary" onclick="saveLinkColSettings('${esc(String(colId))}')"><i class="fa-solid fa-check"></i> שמור</button>
+      <button class="btn btn-ghost" onclick="closeModals()">ביטול</button>
+    </div>`);
+}
+async function saveLinkColSettings(colId){
+  const d=document.getElementById('lcs-default'), nt=document.getElementById('lcs-new-tab'), ic=document.getElementById('lcs-icon');
+  const default_text=((d&&d.value)||'').trim();
+  if(default_text.length>LINK_TEXT_MAX){ toast(LINK_LONG_TEXT); return; }
+  const new_tab=!!(nt&&nt.checked), show_icon=!!(ic&&ic.checked);
+  const cols=customColumns().map(x=>x.id===colId?{...x,default_text,new_tab,show_icon}:x);
+  closeModals();
+  if(!await saveColumns(cols))return;
+  /* As with the date column: a server older than this page drops keys it does
+     not know with a 200, which would read as saved and change nothing. */
+  const back=customColumns().find(x=>x.id===colId)||{};
+  if((back.new_tab!==false)!==new_tab||(back.show_icon!==false)!==show_icon||(back.default_text||'')!==default_text){
+    toast('השרת לא שמר את ההגדרה — ייתכן שהוא לא עודכן'); return;
+  }
+  toast('ההגדרה נשמרה');
 }
 /* ===== formula column =====
    A formula reads "{Column Title}" references and works out one value per item.
@@ -25144,6 +25581,8 @@ function evalFormula(col,t){
     const v=cellValue(t,c.id);
     if(c.type==='checkbox')return v?1:0;
     if(c.type==='number')return v==null||v===''?null:_fnum(v);
+    // a link is read as what its cell shows, default text and all
+    if(c.type==='link')return v==null?null:_ftext(linkCellLabel(v,c));
     return v==null?null:(typeof v==='object'?_ftext(v.label||v.text||''):v);
   };
   try{
@@ -26934,6 +27373,9 @@ function colTypeOptsHTML(c,colId,isAdmin){
       </div>
     </div>`:'')
     +(c&&c.type==='mirror'?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();openMirrorConfig('${colId}')"><i class="fa-solid fa-clone"></i> הגדרות שדה מראה</button>`:'')
+    /* "קישור": default display text, new tab, icon — admin only, like the
+       date column's with_time. See linkColSettings. */
+    +(isAdmin&&c&&c.type==='link'?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();linkColSettings('${colId}')"><i class="fa-solid fa-link"></i> הגדרות עמודת קישור</button>`:'')
     +(c&&c.type==='connect'&&isBoardAdmin()?`<button class="cell-pop-opt2" onclick="event.stopPropagation();closeCellPops();openConnectConfig('${colId}')"><i class="fa-solid fa-diagram-project"></i> הגדרות קישור</button>`:'')
     /* An open conversion is unfinished work on this column, and the only place
        it can be finished from. Named with the count because "there are
@@ -27038,7 +27480,7 @@ function colMenu(e,colId){
    it would refuse. tests/test_column_type_conversion.py pins the two lists
    together. */
 const RETYPE_TYPES=['text','long_text','email','phone','number','rating',
-                    'status','dropdown','date','timeline','checkbox','people'];
+                    'status','dropdown','date','timeline','checkbox','people','link'];
 /* The one rule, said once and shown wherever the conversion is: the cell is
    read into the WORDS it says, and those words are written back in the shape
    the new type holds. */
@@ -32684,7 +33126,7 @@ async function deleteGroup(gid){
    Nothing here reads a column for anything but its TYPE; the wording is the
    form's own and is stored with it. */
 const FORM_STATUS_HE={DRAFT:'טיוטה', PUBLISHED:'מפורסם', DISABLED:'מושבת'};
-const FORM_FIELD_TYPE_HE={text:'טקסט חופשי',long_text:'טקסט ארוך',phone:'טלפון',email:'דוא"ל',people:'אנשים',status:'סטטוס',priority:'עדיפות',date:'תאריך',dropdown:'רשימה נפתחת',number:'מספר',rating:'דירוג',checkbox:'סימון',timeline:'ציר זמן',files:'קבצים',accounts:'קישור',connect:'קישור'};
+const FORM_FIELD_TYPE_HE={text:'טקסט חופשי',long_text:'טקסט ארוך',phone:'טלפון',email:'דוא"ל',people:'אנשים',status:'סטטוס',priority:'עדיפות',date:'תאריך',dropdown:'רשימה נפתחת',number:'מספר',rating:'דירוג',checkbox:'סימון',timeline:'ציר זמן',files:'קבצים',accounts:'חשבון מקושר',connect:'קישור בין לוחות',link:'קישור'};
 /* The five every item has, whatever the board's columns are. The same list
    the server keeps in FORM_BUILTIN_FIELDS — it decides, this one only draws,
    and a key missing from the server's list is refused on save rather than
@@ -35693,6 +36135,9 @@ const Chat = {
     const d=this._decode(v);
     if(d==null||d==='')return '—';
     if(typeof d==='object'){
+      /* A link column's {url,text} — "טקסט (url)". Before the label fallback,
+         which finds no label on it and would print "—" for a change. */
+      if(!Array.isArray(d)&&typeof d.url==='string'&&d.label==null)return linkLogText(d)||'—';
       if(Array.isArray(d))
         return d.map(x=>(x&&typeof x==='object')?(x.label||x.name||x.title||''):String(x))
                 .filter(Boolean).join(', ')||'—';

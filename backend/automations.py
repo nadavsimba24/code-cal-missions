@@ -121,6 +121,11 @@ FIELD_MATRIX = {
                    "rule": "אימות סוג"},
     "phone":      {"trigger": True,  "condition": True,  "action": False, "kind": "text",
                    "rule": "אימות סוג"},
+    # קישור — asked as text: its label and its address are both its words
+    # (filter_ast._cell). Not written by a rule: an address a rule composed
+    # is one nobody looked at before it became clickable on the board.
+    "link":       {"trigger": True,  "condition": True,  "action": False, "kind": "text",
+                   "rule": "אימות סוג"},
     "number":     {"trigger": True,  "condition": True,  "action": False, "kind": "number",
                    "rule": "אימות סוג"},
     "rating":     {"trigger": True,  "condition": True,  "action": False, "kind": "number",

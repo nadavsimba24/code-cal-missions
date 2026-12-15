@@ -65,6 +65,10 @@ ALL_OPS = {o for ops in OPS.values() for o in ops}
 # What a column type can be asked about. Mirrors ADV_KINDS in the frontend.
 KINDS = {
     "text": "text", "email": "text", "long_text": "text", "phone": "text",
+    # קישור — asked as text. Its cell is {url, text}, and _cell reads it as
+    # the two words it says, so "מכיל gov.il" finds the address and "מכיל
+    # טופס" the label.
+    "link": "text",
     "status": "status", "dropdown": "status", "priority": "status",
     "number": "number", "rating": "number", "formula": "number",
     "people": "people", "created_by": "people", "assignees": "people",
@@ -384,6 +388,18 @@ def _cell(item, field, kind, offset_min):
             return []
         out = [(x.get("text") if isinstance(x, dict) else x) for x in v]
         return [str(x) for x in out if x is not None and str(x).strip() != ""]
+    if kind == "text" and isinstance(v, dict) and "url" in v and "label" not in v:
+        # A link cell, {url, text}: the words it says, as a list — so it goes
+        # through the list branch of match_rule like a multi-select, and "שווה
+        # ל" or "מכיל" answers when either the label or the address does. A
+        # cell with no address is empty whatever text it carries: there is
+        # nothing to open, and the board draws it blank. str() of the dict, the
+        # fallback below, matched "url" on every row that had one.
+        url = str(v.get("url") or "").strip()
+        if not url:
+            return []
+        text = str(v.get("text") or "").strip()
+        return [text, url] if text else [url]
     if v in (None, ""):
         return None
     return v if isinstance(v, str) else str(v)

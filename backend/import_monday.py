@@ -51,7 +51,10 @@ TYPE_MAP = {
     "long_text":      "long_text",
     "long-text":      "long_text",
     "phone":          "phone",
-    "link":           "text",
+    # a link is a link column now: its address opens, its label is the label.
+    # It used to arrive as "label — https://…" in a text column, which kept
+    # both halves readable and neither of them clickable.
+    "link":           "link",
     "location":       "text",
     "country":        "text",
     "color_picker":   "text",
@@ -106,7 +109,8 @@ RETYPED = {
     "board_relation": "שמות הפריטים המקושרים יובאו כטקסט; הלוח המקושר לא יובא",
     "item_id":        "מזהה מאנדיי נשמר כטקסט; הפריט מקבל מזהה MISSIONS משלו",
     "button":         "כפתור — יובא כעמודת סטטוס",
-    "link":           "קישור יובא כטקסט (תווית + כתובת)",
+    "link":           "קישור יובא כעמודת קישור (כתובת + טקסט תצוגה); "
+                      "כתובת שאינה http/https תקינה לא יובאה, והפריט יובא בלעדיה",
     "location":       "מיקום יובא כטקסט",
 }
 
@@ -1171,6 +1175,22 @@ def _cell_value(cv, ctype, assets_by_name, assets_by_id=None, people_by_id=None)
 
     if ctype == "dropdown":
         return [p.strip() for p in text.split(",") if p.strip()] or None
+
+    if ctype == "link":
+        # {"url", "text"} as monday's value states it, and its rendering
+        # "label - url" when the value is not in the file. Returned as it was
+        # found: whether the address is one this board will draw as a link is
+        # the board's rule (main._link_cell), applied where the cell is written,
+        # and a cell it refuses is named in the report rather than dropped.
+        if isinstance(val, dict) and (val.get("url") or val.get("text")):
+            return {"url": str(val.get("url") or "").strip(),
+                    "text": str(val.get("text") or "").strip()}
+        if text:
+            label, sep, url = text.rpartition(" - ")
+            if sep and "://" in url:
+                return {"url": url.strip(), "text": label.strip()}
+            return {"url": text, "text": ""}
+        return None
 
     if ctype == "people":
         # Names as monday shows them, and e-mail addresses when the export
