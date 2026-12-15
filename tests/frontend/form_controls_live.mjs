@@ -145,6 +145,7 @@ for (const [file, src] of [['index.html', INDEX], ['public-form.html', PUBLIC]])
 
 const WHO = [{value: 3, label: 'דנה'}, {value: 4, label: 'אורי'}];
 const CHOICES = [{value: 'א', label: 'א'}, {value: 'ב', label: 'ב'}];
+const ITEMS = [{value: 11, label: 'לקוח א'}, {value: 12, label: 'לקוח ב'}];
 
 /* type → what the respondent must find on the page. `multi` is a tick box
    per option, which is what a multi select and an אחראים question both are:
@@ -173,6 +174,10 @@ const KINDS = [
   {type: 'email',     el: 'input',    attr: 'email'},
   {type: 'files',     el: 'upload',   attr: 'file'},
   {type: 'people',    el: 'multi',    options: WHO},
+  /* A link to items on another board. A tick per item, like אחראים, with a
+     search box above the list — a target board can hold a thousand items.
+     `multiple` is the column's own; left unsaid it is a multi-link. */
+  {type: 'connect',   el: 'connect',  options: ITEMS},
 ];
 ck('every type the renderer calls fillable is covered here',
    JSON.stringify([...FormPaper.FILLABLE].sort()) === JSON.stringify(KINDS.map(k => k.type).sort()),
@@ -250,6 +255,16 @@ function surface(name, site) {
          b.slice(0, 260));
       ck(`${where}: each box carries its own value`,
          k.options.every(o => b.includes(`value="${o.value}"`)));
+    } else if (k.el === 'connect') {
+      const boxes = tag('input').filter(c => !/type="search"/.test(c.attrs));
+      ck(`${where}: a tick box per linked item`,
+         /class="fv-in fv-multi fv-cx-list"/.test(b)
+         && boxes.length === k.options.length
+         && boxes.every(c => /type="checkbox"/.test(c.attrs)), b.slice(0, 400));
+      ck(`${where}: each box carries the item's id`,
+         k.options.every(o => b.includes(`value="${o.value}"`)));
+      ck(`${where}: …and a search box over the list`,
+         tag('input').filter(c => /type="search"/.test(c.attrs)).length === 1);
     } else if (k.el === 'textarea') {
       ck(`${where}: a <textarea>, so more than one line can be typed`,
          tag('textarea').length === 1 && !tag('input').length, b.slice(0, 200));
@@ -274,7 +289,8 @@ function surface(name, site) {
        holds them is ignored by every browser and every screen reader alike,
        so those are named through the group instead. */
     ck(`${where}: its label points at the control, so the label is a target too`,
-       /class="fv-q-l" for="fa-/.test(b) || k.el === 'multi', b.slice(0, 160));
+       /class="fv-q-l" for="fa-/.test(b) || k.el === 'multi' || k.el === 'connect',
+       b.slice(0, 160));
   });
 
   return html;
@@ -387,8 +403,9 @@ ck('…which the preview says out loud rather than drawing a dead picker',
               priority: 'א', checkbox: true, date: '2026-10-28',
               phone: '050-1234567', email: 'a@b.co', files: null};
   const vals = {}; for (const t in by) vals[ID(t)] = by[t];
-  const ticked = {[ID('dropdown')]: [{value: 'ב'}], [ID('people')]: [{value: '4'}]};
-  const MULTI = [ID('dropdown'), ID('people')];
+  const ticked = {[ID('dropdown')]: [{value: 'ב'}], [ID('people')]: [{value: '4'}],
+                  [ID('connect')]: [{value: '12'}]};
+  const MULTI = [ID('dropdown'), ID('people'), ID('connect')];
   const root = {querySelector(sel) {
     const id = +sel.replace('#fa-', '');
     if (MULTI.indexOf(id) >= 0) return {
@@ -406,6 +423,8 @@ ck('…which the preview says out loud rather than drawing a dead picker',
   ck('…a ticked box as true, not as nothing', got.answers[ID('checkbox')] === true);
   ck('…a multi select as its values', JSON.stringify(got.answers[ID('dropdown')]) === '["ב"]');
   ck('…a person as an id, which is a number', JSON.stringify(got.answers[ID('people')]) === '[4]');
+  ck('…a linked item as an id, which is a number',
+     JSON.stringify(got.answers[ID('connect')]) === '[12]');
   ck('…a file as the token the upload answered with',
      JSON.stringify(got.answers[ID('files')]) === '["tk"]');
   ck('…and nothing was refused', !got.bad.length && !got.missing.length,

@@ -5775,6 +5775,73 @@ def _form_people_options(db, b, viewer_id):
                         .order_by(User.name).all())]
 
 
+# How many items a connect question offers. A form is not the board's paged
+# picker — the page draws the whole list at once — so the list is cut here
+# and the answer says it was cut, rather than a board of twenty thousand
+# items becoming a response nobody's browser finishes reading.
+FORM_CONNECT_OPTIONS_MAX = int(os.getenv("FORM_CONNECT_OPTIONS_MAX", "1000"))
+
+
+def _form_connect_boards(col):
+    """The target boards a connect column links to, as ints."""
+    out = []
+    for x in (_connect_cfg(col).get("board_ids") or []):
+        try:
+            out.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _form_connect_options(db, col, viewer_id):
+    """(options, truncated) — the items on the far board this reader may link.
+
+    The line is the one _form_people_options draws, for the same reason: a
+    form must not hand out anything the reader could not already see in the
+    app. The list is offered only to somebody who may open the target board,
+    and only the items on it they may see — so a stranger on a public link,
+    or a signed-in user the far board never invited, gets nothing, and the
+    page says the question is open only to people with access.
+
+    "May see" is the connect cell's own picker rule (/api/items/search): a
+    board out of _visible_board_ids is not searched, an item closed to the
+    reader by a per-user override is left out, and on a board where they are
+    assigned_only it is their own items only. Then every survivor goes
+    through _visible_link_ids, which is what _merge_link_ids applies when the
+    link is actually made — so nothing is offered here that the submission
+    would refuse. Archived items, sub-items and the bin are not offered, as
+    the picker does not offer them either.
+    """
+    if viewer_id is None:
+        return [], False
+    visible = _visible_board_ids(db, viewer_id)
+    ids = [i for i in _form_connect_boards(col) if i in visible]
+    if not ids:
+        return [], False
+    # Spelled out rather than left to the soft-delete hook: this is a column
+    # query, and the hook is applied to entity queries — see
+    # _board_item_count, which learned the same thing.
+    query = db.query(Task.id, Task.title).filter(
+        Task.is_archived == False, Task.parent_id == None,  # noqa: E712
+        Task.deleted_at == None, Task.board_id.in_(ids))     # noqa: E711
+    denied = [r[0] for r in db.query(Task.id).filter(
+        Task.board_id.in_(ids),
+        Task.permissions[str(viewer_id)].as_string() == "none").all()]
+    if denied:
+        query = query.filter(~Task.id.in_(denied))
+    for _bid in ids:
+        if _board_role(db, _bid, viewer_id) == "assigned_only":
+            _bb = db.query(Board).filter(Board.id == _bid).first()
+            query = query.filter(or_(Task.board_id != _bid,
+                                     _assigned_only_sql(db, _bb, viewer_id)))
+    cap = max(1, FORM_CONNECT_OPTIONS_MAX)
+    rows = query.order_by(Task.title, Task.id).limit(cap + 1).all()
+    truncated = len(rows) > cap
+    rows = rows[:cap]
+    ok = set(_visible_link_ids(db, [r[0] for r in rows], viewer_id))
+    return [{"value": r[0], "label": r[1] or ""} for r in rows if r[0] in ok], truncated
+
+
 def _form_question_shape(db, b, key, people_options=None):
     """(type, options) — what a browser needs to draw this question.
 
@@ -5848,6 +5915,13 @@ def _form_public_json(db, f, b, viewer_id=None):
     # working it out inside the loop cost four queries per question for an
     # answer already known.
     people_options = _form_people_options(db, b, viewer_id)
+    # The same reasoning for a connect question, keyed by the boards it links
+    # to: two questions on one column — or on two columns pointing at the same
+    # board — offer the same items to the same reader, and the list is a
+    # query per target board plus a visibility pass over up to a thousand
+    # rows. Worked out the first time it is needed and not before, so a form
+    # with no connect question pays nothing.
+    connect_options = {}
     out = []
     for c in rows:
         if c.kind != "question":
@@ -5873,6 +5947,20 @@ def _form_public_json(db, f, b, viewer_id=None):
              "settings": c.settings or {}}
         if options:
             q["options"] = options
+        if t == "connect":
+            # Always carries `options`, empty included: an empty list is the
+            # page's cue to say the question is open only to people with
+            # access to the other board, which is a different thing from a
+            # question that has no list to draw at all.
+            col = _form_col(b, c.field_key)
+            k = tuple(sorted(set(_form_connect_boards(col))))
+            if k not in connect_options:
+                connect_options[k] = _form_connect_options(db, col, viewer_id)
+            opts, cut = connect_options[k]
+            q["options"] = opts
+            q["multiple"] = _is_multi(col)
+            if cut:
+                q["truncated"] = True
         out.append(q)
     return {
         # The token, which the respondent already holds — it is how they got
@@ -6103,11 +6191,16 @@ def _form_bad(label, why):
     raise HTTPException(400, f"'{label}': {why}")
 
 
-def _form_value(db, b, c, ctype, val, label):
+def _form_value(db, b, c, ctype, val, label, submitter_id=None):
     """One answer, checked against the field it is going to be written to.
 
     Returns the value to store. Raises 400 naming the question — never the
     column, the board or anything else behind it.
+
+    `submitter_id` is who is sending it, resolved by the caller from the
+    transport — None for a stranger. Only a connect answer reads it: which
+    items on another board may be linked is a question about the person, not
+    about the form.
     """
     # ── text-shaped ──
     if ctype in ("text", "long_text", "title"):
@@ -6231,6 +6324,60 @@ def _form_value(db, b, c, ctype, val, label):
                 _form_bad(label, "אחד האנשים שנבחרו אינו חבר בלוח")
             if uid not in ids:
                 ids.append(uid)
+        return ids
+
+    # ── items on another board ──
+    # Checked again here, one id at a time, against the person SENDING it —
+    # never against the list the page was drawn from. That list is what the
+    # reader was allowed to see when the page opened; between then and now an
+    # item can be archived, binned or closed to them, and a hand-made request
+    # can name any id at all. A stranger may link nothing: the form never
+    # offered them the list, and an id they send names an item on a board
+    # they were never shown.
+    if ctype == "connect":
+        col = _form_col(b, c.field_key)
+        if submitter_id is None:
+            _form_bad(label, "השאלה פתוחה רק למי שיש לו גישה ללוח המקושר")
+        vals = val if isinstance(val, list) else [val]
+        ids = []
+        for v in vals:
+            # bool is an int to Python, and True is not item 1
+            if isinstance(v, bool):
+                _form_bad(label, "ערך פריט לא תקין")
+            try:
+                tid = int(v)
+            except (TypeError, ValueError):
+                _form_bad(label, "ערך פריט לא תקין")
+            if isinstance(v, float) and not float(v).is_integer():
+                _form_bad(label, "ערך פריט לא תקין")
+            if tid not in ids:
+                ids.append(tid)
+        if not ids:
+            return []
+        if not _is_multi(col) and len(ids) > 1:
+            _form_bad(label, "אפשר לבחור פריט אחד בלבד")
+        if len(ids) > _max_links_per_cell():
+            _form_bad(label, f"אפשר לבחור עד {_max_links_per_cell()} פריטים")
+        targets = set(_form_connect_boards(col))
+        visible = _visible_board_ids(db, submitter_id)
+        state = _link_states(db, ids, submitter_id)
+        found = {t.id: t for t in db.query(Task).filter(Task.id.in_(ids)).all()}
+        for tid in ids:
+            t = found.get(tid)
+            # One message for every way an id can fail — missing, binned,
+            # archived, a sub-item, on another board, or closed to this
+            # person. Telling them apart would tell a stranger to the far
+            # board which ids are real items on it.
+            if (t is None or t.board_id not in targets or t.board_id not in visible
+                    or t.is_archived or t.parent_id is not None
+                    or state.get(tid) != "live"):
+                _form_bad(label, "אחד הפריטים שנבחרו אינו זמין")
+            # A two-way link is a row that both boards read, and it needs a
+            # column on the far board to show the other end. Without one
+            # _set_links would drop the link after the record was made — a
+            # submission that said yes and kept half of the answer.
+            if _is_two_way(col) and not _mirror_col_for(db, col, t.board_id):
+                _form_bad(label, "אחד הפריטים שנבחרו אינו זמין")
         return ids
 
     # A column type a form has no way to collect. Reached only by a request
@@ -6421,7 +6568,7 @@ def _form_errors_400(errors):
     })
 
 
-def _form_validate(db, f, b, answers, *, claim):
+def _form_validate(db, f, b, answers, *, claim, submitter_id=None):
     """Check a whole submission and return what it would write.
 
     The one place that decides whether a submission is valid, used by the
@@ -6431,6 +6578,10 @@ def _form_validate(db, f, b, answers, *, claim):
 
     `claim` is the only difference between the two callers: a dry run checks
     that the files are this form's and unclaimed, and does not take them.
+
+    `submitter_id` is who is sending, from the transport — None for a
+    stranger. A connect answer is checked against what THIS person may see,
+    so the dry run passes the manager and the real thing the respondent.
 
     Returns (payload, cf, claimed). Raises 400 with every problem at once.
     """
@@ -6483,7 +6634,8 @@ def _form_validate(db, f, b, answers, *, claim):
                 cf[c.field_key] = cell
                 claimed.extend(frows)
                 continue
-            value = _form_value(db, b, c, ctype, val, label)
+            value = _form_value(db, b, c, ctype, val, label,
+                                submitter_id=submitter_id)
         except HTTPException as exc:
             # Collected rather than thrown: the person filling the form is
             # owed every problem at once. Only a 400 — a 410 or a 429 from
@@ -6538,7 +6690,8 @@ def _form_submit(db, f, b, answers, user, request, submission_id=None):
     if not _form_rate_ok(f.public_token, request):
         raise HTTPException(429, "נשלחו יותר מדי פניות מהכתובת הזאת. נסו שוב בעוד כמה דקות.")
 
-    payload, cf, claimed = _form_validate(db, f, b, answers, claim=True)
+    payload, cf, claimed = _form_validate(db, f, b, answers, claim=True,
+                                          submitter_id=user.id if user is not None else None)
 
     # A record has to be called something. A form that does not ask for the
     # item's name gets the form's own name — said here rather than left to
@@ -6572,9 +6725,31 @@ def _form_submit(db, f, b, answers, user, request, submission_id=None):
     if ids:
         task.assignees = db.query(User).filter(User.id.in_(ids)).all()
     _filter_people_values(db, b.id, cf, None, task)  # invited members only
+    # A connect answer is not a cell to copy in: it is links, made the way a
+    # person makes them in the grid. A one-way column keeps the ids in the
+    # cell, passed through _merge_link_ids exactly as create_task and
+    # update_task pass them; a two-way column keeps them in item_links, which
+    # need the record's id and so wait until it exists (below). Either way
+    # the rules are applied as the SUBMITTER — the person who was shown the
+    # list — and not as `actor`, which is None on a form told not to record
+    # who sent it and would make _merge_link_ids an internal caller that
+    # filters for nobody. _form_value already refused anonymous answers.
+    submitter = user.id if user is not None else None
+    pending_links = []
     for col in ((b.settings or {}).get("columns") or []):
-        if col.get("type") in ("mirror", "connect"):
-            cf.pop(col["id"], None)     # not a cell a form writes
+        if col.get("type") == "mirror":
+            cf.pop(col["id"], None)     # computed on read; never stored
+        elif col.get("type") == "connect":
+            want = cf.pop(col["id"], None)
+            if not isinstance(want, list) or not want or submitter is None:
+                continue
+            if _is_two_way(col):
+                pending_links.append((col, want))
+            else:
+                got = _merge_link_ids(db, want, [], submitter, _is_multi(col))
+                if got:
+                    cf[col["id"]] = got
+                    pending_links.append((col, None))
     if not payload.get("status"):
         cf.setdefault("status_unset", True)
     if not payload.get("priority"):
@@ -6615,8 +6790,35 @@ def _form_submit(db, f, b, answers, user, request, submission_id=None):
         # cells, file claims — goes with it.
         db.add(AutomationActionKey(key=idem, board_id=b.id,
                                    created_at=now.replace(tzinfo=None)))
+    # The two-way links, now that the record has an id to hang them on —
+    # create_task's order too. The rows are stamped with `actor` and not the
+    # submitter: a form told not to record who sent it must not record them
+    # on the relationship either, and _set_links stamps whoever it checked.
+    linked = {}
+    for col, want in pending_links:
+        if want is None:                     # one-way, already in the cell
+            linked[col["id"]] = list((task.custom_fields or {}).get(col["id"]) or [])
+            continue
+        _set_links(db, task, col, want, submitter)
+        now_ids = _linked_ids(db, task.id, col["id"])
+        if now_ids:
+            linked[col["id"]] = now_ids
+    if actor != submitter and any(w is not None for _c, w in pending_links):
+        # every link row on a record made a moment ago is this submission's
+        db.query(ItemLink).filter(
+            or_(ItemLink.a_task_id == task.id, ItemLink.b_task_id == task.id)
+        ).update({ItemLink.created_by: actor}, synchronize_session=False)
     made = _event("item_created", "form")
     _run_automations(db, task, made, actor)
+    # …and a link being made is an event of its own, the one update_task
+    # raises when a person links items in the grid. Without it a rule "כאשר
+    # מקשרים פריט" would hear every link but the ones a form made. After
+    # item_created, so a rule on creation sees the item before one on its
+    # links does — the order a person creating and then linking would give.
+    for cid, added in linked.items():
+        if added:
+            _run_automations(db, task, _event("link_added", "form", col=cid,
+                                              item_ids=added), actor)
     tid = task.id
     try:
         db.commit()
@@ -6870,7 +7072,8 @@ def preview_form_submit(form_id: int, data: dict = None,
             raise HTTPException(400, "חסרות תשובות")
         # claim=False: the files are checked for being this form's and
         # unclaimed, and are left exactly as they were.
-        _payload, _cf, _claimed = _form_validate(db, f, b, answers, claim=False)
+        _payload, _cf, _claimed = _form_validate(db, f, b, answers, claim=False,
+                                                 submitter_id=user_id)
         # Nothing was written, and nothing is about to be — the session is
         # read-only by construction here and is rolled back on the way out.
         db.rollback()

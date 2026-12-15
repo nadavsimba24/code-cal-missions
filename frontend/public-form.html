@@ -90,6 +90,15 @@ button{font-family:inherit;cursor:pointer;border:0;background:none}
    (_form_people_options) and the renderer says why instead of drawing an
    empty box. It is a sentence, not a control, and it is dressed like one. */
 .fv-people{color:var(--text-light);font-size:.85em;border-style:dashed;text-align:center}
+/* A connect question: a search box over a list of the linked board's items.
+   The list scrolls inside itself, half a phone screen at most, so a board of
+   a thousand items does not push the send button a thousand rows down. */
+.fv-cx-q{margin-bottom:6px}
+.fv-cx-list{max-height:min(320px,50vh);overflow-y:auto;overscroll-behavior:contain}
+.fv-cx-empty,.fv-cx-more{color:var(--text-light);font-size:.8em;margin-top:5px}
+/* The same sentence as .fv-people, for a reader who may not see the linked
+   board: the server sends no items and the renderer says why. */
+.fv-connect-off{color:var(--text-light);font-size:.85em;border-style:dashed;text-align:center}
 .fv-err{color:var(--red);font-size:.82em;margin-top:5px;font-weight:600}
 .fv-in.bad{border-color:var(--red)}
 .fv-paper-f{margin-top:22px}

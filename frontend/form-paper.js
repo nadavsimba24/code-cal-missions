@@ -43,9 +43,15 @@ const FormPaper = {
      vocabulary and validate against one both already name it beside
      `status`. Only this list did not — so a priority question reached the
      page and drew "שדה מסוג זה אינו נתמך במילוי טופס" over a question the
-     whole rest of the stack was ready to answer. */
+     whole rest of the stack was ready to answer.
+
+     `connect` — a link to items on another board — joined it once the
+     server learned to send the target board's items as options, and only to
+     a reader allowed to see them (the same rule אחראים lives by). Before
+     that, a form bound to a connect column drew the "not supported" line
+     over a question the board itself fills every day. */
   FILLABLE: ['text','long_text','number','status','priority','dropdown',
-             'checkbox','date','phone','email','files','people'],
+             'checkbox','date','phone','email','files','people','connect'],
 
   /* The product's own font stack and nothing else — Figtree for the Latin,
      Rubik for the Hebrew (CONVENTIONS.md). A form picks its size and its
@@ -150,7 +156,8 @@ const FormPaper = {
      which is a single control and keeps its label. */
   isGroup(c){
     const t = c && c.type;
-    return t === 'people' || (t === 'dropdown' && ((c.options||[]).length > 0));
+    return t === 'people' || t === 'connect'
+      || (t === 'dropdown' && ((c.options||[]).length > 0));
   },
 
   inputHTML(c, opts){
@@ -250,6 +257,7 @@ const FormPaper = {
         who.map(o=>`<label class="fv-opt${live?'':' fv-opt-off'}"><input type="checkbox" ${live?'':'disabled'}
           value="${fpEsc(o.value)}"> ${fpEsc(o.label)}</label>`).join('')}</div>`;
     }
+    if(type === 'connect') return this.connectHTML(c, opts, live);
     const opt = c.options || [];
     /* Multi select is several values out of a plain list, and a <select
        multiple> is the control nobody can work on a phone. Checkboxes say
@@ -274,6 +282,87 @@ const FormPaper = {
       return `<select ${A}><option value="">—</option></select>`;
     const t = {date:'date', number:'number', email:'email'}[type] || 'text';
     return `<input ${A} type="${t}" placeholder="${ph}">`;
+  },
+
+  /* A link to items on another board (a `connect` column).
+
+     The list is the target board's items as the SERVER was willing to show
+     them to this reader — so, exactly like אחראים, it is empty for a stranger
+     on a public link or for a signed-in user who may not see that board, and
+     then the page says so rather than drawing a list with nothing in it.
+
+     With items: a search box over a scrolling list. A target board can hold
+     a thousand items, and a thousand radio buttons with no way to narrow them
+     is a list nobody finishes reading on a phone; the filtering is local,
+     over what was sent, because what was sent is everything this reader may
+     pick from (or the first thousand of it, and then the note says so).
+     Radios where the column takes one item, ticks where it takes several —
+     the column's own `multiple`, which the server answers with.
+
+     The search box is not the answer: collect() reads #fa-<id>, which is the
+     list. It is kept out of implicit submission because Enter in the only
+     text field on a form submits it, and on the public page that sends the
+     form half-filled from a box somebody was merely searching in. */
+  connectHTML(c, opts, live){
+    const id = 'fa-' + c.id, items = c.options || [];
+    const desc = c.description ? ` aria-describedby="${id}-d"` : '';
+    if(!items.length){
+      /* The builder's canvas is a board member drawing a form that has not
+         been fetched for anybody yet — it holds no list of the other board's
+         items, and the sentence below would tell the builder their own form
+         is closed to them. The preview is drawn from the server's answer and
+         shows the real list; the canvas just says what the question is. */
+      const said = (live && !opts.editable)
+        ? 'בחירת פריט מקושר פתוחה למי שיש לו גישה ללוח המקושר — לא ניתן לענות על השאלה הזאת כאן.'
+        : 'בחירת פריט מקושר';
+      return `<div class="fv-in fv-connect-off" id="${id}" data-q="${c.id}" data-type="connect"
+        tabindex="-1"${desc}>${said}</div>`;
+    }
+    const multi = c.multiple !== false;
+    const off = live ? '' : ' disabled';
+    const kind = multi ? 'checkbox' : 'radio';
+    /* A radio cannot be un-chosen. Where the question may be left blank, the
+       first choice is "none" — otherwise one stray tap on an optional
+       question is an answer nobody can take back without reloading. */
+    const none = (!multi && !c.required)
+      ? `<label class="fv-opt fv-cx-none${live?'':' fv-opt-off'}"><input type="radio" name="${id}-r"
+          value=""${off}> ללא</label>` : '';
+    return `<div class="fv-connect" id="${id}-wrap">
+      <input type="search" class="fv-in fv-cx-q" id="${id}-q" autocomplete="off"
+        placeholder="חיפוש פריט…" aria-label="חיפוש פריט: ${fpEsc(c.label||'')}"
+        aria-controls="${id}"${off}
+        oninput="FormPaper.filterConnect(this)"
+        onkeydown="if(event.key==='Enter')event.preventDefault()">
+      <div class="fv-in fv-multi fv-cx-list" id="${id}" data-q="${c.id}" data-type="connect"
+        tabindex="-1" role="${multi?'group':'radiogroup'}" aria-labelledby="fvq-${c.id}-l"${
+        c.required?' aria-required="true"':''}${desc}>${none}${
+        items.map(o=>`<label class="fv-opt${live?'':' fv-opt-off'}" data-l="${
+          fpEsc(String(o.label==null?'':o.label).toLowerCase())}"><input type="${kind}"${
+          multi?'':` name="${id}-r"`} value="${fpEsc(o.value)}"${off}> ${
+          fpEsc(o.label==null||o.label===''?'#'+o.value:o.label)}</label>`).join('')}</div>
+      <div class="fv-cx-empty" id="${id}-none" role="status" hidden>לא נמצאו פריטים</div>
+      ${c.truncated?`<div class="fv-cx-more">מוצגים 1000 הפריטים הראשונים — הקלידו כדי לחפש</div>`:''}
+    </div>`;
+  },
+
+  /* The search box under a connect question, narrowing its list as it is
+     typed into. Hidden through style and not the `hidden` attribute: .fv-opt
+     is display:flex, and an author rule beats the attribute's display:none,
+     so `hidden` on one of these rows changes nothing at all. A chosen item
+     that no longer matches stays chosen — the filter is a view of the list,
+     not an edit of the answer. */
+  filterConnect(inp){
+    const list = inp && document.getElementById(inp.getAttribute('aria-controls'));
+    if(!list) return;
+    const q = String(inp.value||'').trim().toLowerCase();
+    let shown = 0;
+    list.querySelectorAll('.fv-opt[data-l]').forEach(row=>{
+      const hit = !q || row.getAttribute('data-l').indexOf(q) >= 0;
+      row.style.display = hit ? '' : 'none';
+      if(hit) shown++;
+    });
+    const none = document.getElementById(list.id + '-none');
+    if(none) none.hidden = shown > 0;
   },
 
   /* What the person typed, keyed by component id — the only identifier the
@@ -309,6 +398,18 @@ const FormPaper = {
            an empty list, and that falls out below as null — which is what
            makes it reportable as missing instead of invisible. */
         val = [...el.querySelectorAll('input:checked')].map(x=>Number(x.value));
+        if(!val.length) val = null;
+      }
+      /* A connect answer is a list of item ids, as numbers, whichever of
+         radio or tick drew it — the column holds a list either way. The
+         "ללא" radio carries an empty value and is dropped here, so choosing
+         it is the same as choosing nothing. Where the reader may not see the
+         linked board, the element is the explanatory sentence, finds no
+         boxes, and falls out as null — reportable as missing, with the
+         reason, exactly like אחראים above. */
+      else if(type === 'connect'){
+        val = [...el.querySelectorAll('input:checked')]
+          .filter(x=>x.value !== '').map(x=>Number(x.value));
         if(!val.length) val = null;
       }
       else if(type === 'files') val = (el._tokens && el._tokens.length)
@@ -349,6 +450,7 @@ const FormPaper = {
     const cl = el && el.classList;
     if(!cl || !cl.contains) return '';
     if(cl.contains('fv-people')) return 'לא ניתן לבחור אחראים בטופס הזה';
+    if(cl.contains('fv-connect-off')) return 'לא ניתן לבחור פריט מקושר בטופס הזה';
     if(cl.contains('fv-files-off')) return 'אפשר לצרף קבצים בטופס המפורסם בלבד';
     return '';
   },
@@ -381,7 +483,7 @@ const FormPaper = {
     if((t === 'status' || t === 'priority') && (c.options||[]).length
         && !(c.options||[]).some(o => String(o.value) === String(val)))
       return 'האפשרות שנבחרה כבר אינה קיימת';
-    if((t === 'dropdown' || t === 'people') && (c.options||[]).length){
+    if((t === 'dropdown' || t === 'people' || t === 'connect') && (c.options||[]).length){
       const ok = (c.options||[]).map(o => String(o.value));
       if((Array.isArray(val)?val:[val]).some(v => ok.indexOf(String(v)) < 0))
         return 'אחת האפשרויות שנבחרו כבר אינה קיימת';
