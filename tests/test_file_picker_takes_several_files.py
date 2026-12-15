@@ -31,9 +31,13 @@ def _body(start):
 
 
 def test_the_files_column_picker_asks_for_several_files_and_keeps_them_all():
-    fn = _body("function uploadFileCell(taskId,colId){")
-    assert "inp.multiple=true" in fn
-    assert "inp.files[0]" not in fn, "reading only the first file drops the rest"
+    picker = _body("function uploadFileCell(taskId,colId){")
+    assert "inp.multiple=true" in picker
+    assert "inp.files[0]" not in picker, "reading only the first file drops the rest"
+    # the picker hands the whole list on; the batch itself lives in
+    # uploadFilesToCell, shared with a drop onto the cell
+    assert "uploadFilesToCell(taskId,colId,inp.files)" in picker
+    fn = _body("async function uploadFilesToCell(taskId,colId,fileList){")
     assert re.search(r"for\(let i=0;i<files\.length;i\+\+\)", fn)
     # one write for the whole batch: five writes would be five audit lines and
     # five automation runs for one gesture
@@ -42,7 +46,7 @@ def test_the_files_column_picker_asks_for_several_files_and_keeps_them_all():
 
 
 def test_a_files_column_upload_that_partly_fails_keeps_what_made_it_and_says_so():
-    fn = _body("function uploadFileCell(taskId,colId){")
+    fn = _body("async function uploadFilesToCell(taskId,colId,fileList){")
     assert "failed++" in fn
     assert "לא הועלו" in fn
 

@@ -2075,6 +2075,8 @@ body.coldragging .col-grip{opacity:1}
 .file-x:hover{color:var(--red)}
 .file-add{width:24px;height:24px;border-radius:6px;border:1px dashed var(--border-strong);color:var(--text-light);font-size:11px;margin-inline-start:3px}
 .file-add:hover{border-color:var(--primary);color:var(--primary)}
+/* a file is being dragged over a cell that will take it (FileCellDrop) */
+td.cell-files.file-drop-over{outline:2px dashed var(--primary);outline-offset:-3px;background:var(--primary-soft)}
 /* From three files up the cell stops spelling names out. Three names never fit
    a grid column — each was cut to nine characters and the row grew a line per
    chip — so what was on screen said neither what the files are nor how many.
@@ -22552,7 +22554,8 @@ function customCellHTML(c,t){
   if(c.type==='checkbox')return `<td class="cell cell-custom"><input type="checkbox" class="cc-check" ${v?'checked':''} onchange="setCell(${id},'${c.id}',this.checked?true:null)"></td>`;
   if(c.type==='people')  return `<td class="cell cell-custom" ${cc} style="cursor:pointer" onclick="peopleCellMenu(event,${id},'${c.id}')"><span class="cell-disp">${peopleDisp(v)}</span></td>`;
   if(c.type==='dropdown')return `<td class="cell cell-custom" ${cc} style="cursor:pointer" onclick="dropdownCellMenu(event,${id},'${c.id}')"><span class="cell-disp">${dropdownDisp(v)}</span></td>`;
-  if(c.type==='files')   return `<td class="cell cell-custom">${filesDisp(v,id,c.id)}</td>`;
+  // data-ftask/data-fcol name the cell for a file dropped onto it (FileCellDrop)
+  if(c.type==='files')   return `<td class="cell cell-custom cell-files" data-ftask="${id}" data-fcol="${esc(c.id)}">${filesDisp(v,id,c.id)}</td>`;
   if(c.type==='accounts')return `<td class="cell cell-custom" style="cursor:pointer" onclick="accountCell(${id},'${c.id}')">${v&&v.label?`<span class="acct-chip"><i class="fa-solid fa-building"></i> ${esc(v.label)}</span>`:'<span style="color:var(--text-light)"><i class="fa-solid fa-circle-plus"></i></span>'}</td>`;
   // a web address and its display text — see linkCellHTML
   if(c.type==='link')    return linkCellHTML(c,t);
@@ -24135,33 +24138,105 @@ async function removeFileFromList(e,taskId,colId,idx){
    ones that made it are still kept. */
 function uploadFileCell(taskId,colId){
   const inp=document.createElement('input');inp.type='file';inp.multiple=true;
-  inp.onchange=async()=>{
-    const files=[...(inp.files||[])].filter(f=>!fileTooBig(f));
-    if(!files.length)return;
-    const many=files.length>1;
-    busyCover('מעלה את '+(many?`${files.length} הקבצים`:(files[0].name||'הקובץ'))+'…');
-    await paintFirst();                      // or the cover is never drawn
-    const up=[]; let failed=0;
-    try{
-      for(let i=0;i<files.length;i++){
-        const f=files[i];
-        if(many)busyCover(`מעלה ${i+1} מתוך ${files.length}: ${f.name||'קובץ'}…`);
-        const fd=new FormData();fd.append('file',f);
-        try{const r=await fetch('/api/upload',{method:'POST',body:fd,headers:authHeaders()});if(!r.ok)throw 0;up.push(await r.json());}
-        catch(e){failed++;}
-      }
-      if(up.length){
-        const t=findAnyTask(taskId);const arr=((t.custom_fields||{})[colId]||[]).slice().concat(up);
-        await setCell(taskId,colId,arr);refreshRow(taskId,false,colId);
-      }
-      if(!failed) toast(many?`${up.length} קבצים הועלו`:'הקובץ הועלה');
-      else if(up.length) toast(`הועלו ${up.length} קבצים · ${failed} לא הועלו`);
-      else toast(many?'שגיאה בהעלאת הקבצים':'שגיאה בהעלאת הקובץ');
-    }catch(e){toast('שגיאה בהעלאת הקובץ');}
-    finally{ busyCoverDone(); }              // a failed upload must not leave the page covered
-  };
+  inp.onchange=()=>uploadFilesToCell(taskId,colId,inp.files);
   inp.click();
 }
+/* The picker and a drop onto the cell (FileCellDrop) hand their files here,
+   so both go up under the same cover and land in the cell in one write. */
+async function uploadFilesToCell(taskId,colId,fileList){
+  const files=[...(fileList||[])].filter(f=>!fileTooBig(f));
+  if(!files.length)return;
+  const many=files.length>1;
+  busyCover('מעלה את '+(many?`${files.length} הקבצים`:(files[0].name||'הקובץ'))+'…');
+  await paintFirst();                      // or the cover is never drawn
+  const up=[]; let failed=0;
+  try{
+    for(let i=0;i<files.length;i++){
+      const f=files[i];
+      if(many)busyCover(`מעלה ${i+1} מתוך ${files.length}: ${f.name||'קובץ'}…`);
+      const fd=new FormData();fd.append('file',f);
+      try{const r=await fetch('/api/upload',{method:'POST',body:fd,headers:authHeaders()});if(!r.ok)throw 0;up.push(await r.json());}
+      catch(e){failed++;}
+    }
+    if(up.length){
+      const t=findAnyTask(taskId);const arr=((t.custom_fields||{})[colId]||[]).slice().concat(up);
+      await setCell(taskId,colId,arr);refreshRow(taskId,false,colId);
+    }
+    if(!failed) toast(many?`${up.length} קבצים הועלו`:'הקובץ הועלה');
+    else if(up.length) toast(`הועלו ${up.length} קבצים · ${failed} לא הועלו`);
+    else toast(many?'שגיאה בהעלאת הקבצים':'שגיאה בהעלאת הקובץ');
+  }catch(e){toast('שגיאה בהעלאת הקובץ');}
+  finally{ busyCoverDone(); }              // a failed upload must not leave the page covered
+}
+/* ===== Dropping files onto a files cell =====
+   A file already on the desktop had to go through the ➕, the system dialog
+   and a hunt for the folder it was already showing in. Now it is dragged
+   onto the cell: the cell lights up while a file is over it, and
+   the drop uploads exactly as the picker does (uploadFilesToCell).
+
+   One listener set on the document, not one per cell — the grid is redrawn
+   constantly and thousands of cells would each carry their own. Only a drag
+   that carries FILES is taken; a row being dragged by Sortable carries none
+   and passes straight through. A cell the viewer may not edit (canEditCol)
+   is not lit and does not accept the drop, so a צופה is not told "drop here"
+   and then refused.
+
+   A file let go a few pixels beside the cell — anywhere in the board view,
+   or on the cover of an upload still running — is swallowed rather than left
+   to the browser, which would navigate away to the file and take the board,
+   and anything half-typed, with it. A real <input type=file> keeps its own
+   drop.
+
+   Not taken: an attachment dragged straight out of Outlook for Mac. It
+   arrives as a "promised" file with no 'Files' in its types (see
+   Chat._isImport, which rebuilds the mail itself); save it first, or use ➕. */
+const FileCellDrop={
+  cur:null,
+  hasFiles(e){ const ty=e.dataTransfer&&e.dataTransfer.types; return !!ty&&Array.from(ty).includes('Files'); },
+  cell(e){
+    const td=e.target&&e.target.closest?e.target.closest('td.cell-files'):null;
+    if(!td)return null;
+    const t=findAnyTask(+td.dataset.ftask);
+    return (t&&canEditCol(t,td.dataset.fcol))?td:null;
+  },
+  // inside the board view or on the upload cover, and not a native file input
+  guarded(e){
+    const t=e.target;
+    if(!t||!t.closest||(t.tagName==='INPUT'&&t.type==='file'))return false;
+    return !!t.closest('#view, #imp-busy');
+  },
+  light(td){
+    if(this.cur===td)return;
+    if(this.cur)this.cur.classList.remove('file-drop-over');
+    this.cur=td;
+    if(td)td.classList.add('file-drop-over');
+  },
+  init(){
+    const over=e=>{
+      if(!this.hasFiles(e))return;
+      const td=this.cell(e);
+      this.light(td);
+      if(td){ e.preventDefault(); e.dataTransfer.dropEffect='copy'; }
+      else if(this.guarded(e)){ e.preventDefault(); e.dataTransfer.dropEffect='none'; }
+    };
+    document.addEventListener('dragenter',over);
+    document.addEventListener('dragover',over);
+    document.addEventListener('dragleave',e=>{
+      if(this.cur&&!(e.relatedTarget&&this.cur.contains(e.relatedTarget)))this.light(null);
+    });
+    document.addEventListener('dragend',()=>this.light(null));
+    document.addEventListener('drop',e=>{
+      if(!this.hasFiles(e))return;
+      const td=this.cell(e);
+      this.light(null);
+      if(td){
+        e.preventDefault(); e.stopPropagation();
+        uploadFilesToCell(+td.dataset.ftask,td.dataset.fcol,e.dataTransfer.files);
+      }else if(this.guarded(e)) e.preventDefault();
+    });
+  }
+};
+FileCellDrop.init();
 async function removeFile(e,taskId,colId,idx){
   e.preventDefault();e.stopPropagation();
   const t=findAnyTask(taskId);const arr=((t.custom_fields||{})[colId]||[]).slice();arr.splice(idx,1);
@@ -34164,6 +34239,9 @@ const FormEditor={
               label:c.label, description:c.description, placeholder:c.placeholder,
               required:!!c.required, settings:c.settings||{},
               options:this.optionsFor(c.field_key, fl&&fl.type),
+              // a connect column takes one item or several, and the public
+              // answer says which; the canvas reads it off the column itself
+              multiple:this.connectMultiple(c.field_key),
               hidden:c.visible===false, gone:!fl};
     })};
   },
@@ -34248,6 +34326,16 @@ const FormEditor={
     return Object.assign({}, this.pub,
       {design: Object.assign({}, d,
         {logo_token: d.show_logo===false ? null : d.logo_token})});
+  },
+
+  /* Whether a connect column takes several items, the way the server reads
+     it (_connect_cfg: anything but an explicit false is several). Only a
+     connect column has the setting, so anything else answers undefined and
+     the renderer ignores it. */
+  connectMultiple(key){
+    const col=(customColumns()||[]).find(c=>c.id===key);
+    if(!col||col.type!=='connect') return undefined;
+    return (col.connect||{}).multiple!==false;
   },
 
   optionsFor(key, type){
@@ -34759,6 +34847,14 @@ const FormEditor={
        not mistaken for one that is merely refusing to work. */
     .fv-files-off{border-style:dashed;text-align:center;color:var(--text-light)}
     .fv-opt-off{cursor:pointer;opacity:.6}
+    /* A connect question: the twin of the rules in public-form.html. The
+       list scrolls inside itself so a linked board of a thousand items does
+       not stretch the canvas, and the sentence drawn where there is no list
+       is dressed like .fv-people, the other question that can have none. */
+    .fv-cx-q{margin-bottom:6px}
+    .fv-cx-list{max-height:min(320px,50vh);overflow-y:auto;overscroll-behavior:contain}
+    .fv-cx-empty,.fv-cx-more{color:var(--text-light);font-size:.8em;margin-top:5px}
+    .fv-connect-off{border-style:dashed;text-align:center;color:var(--text-light)}
     .fv-note-quiet{background:none;padding:6px 0 0;color:var(--text-light)}
     .fv-alt-why{display:block;margin-top:7px;font-size:12px;color:var(--text-muted)}
     .fv-files-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}

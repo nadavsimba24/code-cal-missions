@@ -183,7 +183,7 @@ ck('and the pointer says the page is busy rather than broken',
 ck('the import keeps its own names for the cover',
    /const importBusy=busyCover, importBusyDone=busyCoverDone;/.test(src));
 for(const [what, fn, label] of [
-      ['a file column', grab('uploadFileCell'), /busyCover\('מעלה את '/],
+      ['a file column', grab('uploadFilesToCell'), /busyCover\('מעלה את '/],
       ['a workspace icon', src.slice(src.indexOf('uploadLook(){'), src.indexOf('uploadLook(){')+1200), /busyCover\('מעלה את התמונה/],
       ['a profile photo', src.slice(src.indexOf('async uploadAvatar(userId,file'), src.indexOf('async uploadAvatar(userId,file')+2400), /busyCover\('מעלה את התמונה/]]){
   ck(`${what} says it is uploading, before it uploads`,

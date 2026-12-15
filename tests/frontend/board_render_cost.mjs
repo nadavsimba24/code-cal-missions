@@ -202,8 +202,8 @@ for (const name of ['togglePersonPop','setRating','removeFile','saveAccount']) {
   const body = grab(name);
   ck(name+' updates its own row', /refreshRow\(taskId,false,/.test(body) && !/renderView\(\)/.test(body), body.slice(0,240));
 }
-const up = grab('uploadFileCell');
-ck('uploadFileCell updates its own row', /refreshRow\(taskId,false,colId\)/.test(up) && !/renderView\(\)/.test(up));
+const up = grab('uploadFilesToCell');
+ck('uploadFilesToCell updates its own row', /refreshRow\(taskId,false,colId\)/.test(up) && !/renderView\(\)/.test(up));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
