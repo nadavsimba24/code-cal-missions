@@ -312,9 +312,13 @@ const FormPaper = {
          items, and the sentence below would tell the builder their own form
          is closed to them. The preview is drawn from the server's answer and
          shows the real list; the canvas just says what the question is. */
-      const said = (live && !opts.editable)
-        ? 'בחירת פריט מקושר פתוחה למי שיש לו גישה ללוח המקושר — לא ניתן לענות על השאלה הזאת כאן.'
-        : 'בחירת פריט מקושר';
+      /* may_see is the server saying the reader CAN open the linked board —
+         the list is empty because there is nothing on it for them, not
+         because they are shut out. Telling a member "open only to people
+         with access" about their own board is the wrong reason. */
+      const said = !(live && !opts.editable) ? 'בחירת פריט מקושר'
+        : c.may_see ? 'אין בלוח המקושר פריטים שאפשר לבחור כרגע.'
+        : 'בחירת פריט מקושר פתוחה למי שיש לו גישה ללוח המקושר — לא ניתן לענות על השאלה הזאת כאן.';
       return `<div class="fv-in fv-connect-off" id="${id}" data-q="${c.id}" data-type="connect"
         tabindex="-1"${desc}>${said}</div>`;
     }
@@ -341,7 +345,10 @@ const FormPaper = {
           multi?'':` name="${id}-r"`} value="${fpEsc(o.value)}"${off}> ${
           fpEsc(o.label==null||o.label===''?'#'+o.value:o.label)}</label>`).join('')}</div>
       <div class="fv-cx-empty" id="${id}-none" role="status" hidden>לא נמצאו פריטים</div>
-      ${c.truncated?`<div class="fv-cx-more">מוצגים 1000 הפריטים הראשונים — הקלידו כדי לחפש</div>`:''}
+      ${/* The search box filters what was sent, and past the cap that is not
+           the whole board — so the note says how many are shown and does not
+           promise that typing reaches the rest. The number is the server's. */
+        c.truncated?`<div class="fv-cx-more">מוצגים ${fpEsc(c.limit||items.length)} הפריטים הראשונים בסדר אלפביתי — פריט שאינו ברשימה אינו זמין לבחירה בטופס</div>`:''}
     </div>`;
   },
 

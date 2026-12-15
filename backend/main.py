@@ -5955,12 +5955,24 @@ def _form_public_json(db, f, b, viewer_id=None):
             col = _form_col(b, c.field_key)
             k = tuple(sorted(set(_form_connect_boards(col))))
             if k not in connect_options:
-                connect_options[k] = _form_connect_options(db, col, viewer_id)
-            opts, cut = connect_options[k]
+                # …and whether the reader may open any of the target boards
+                # at all, so an empty list on a board they can see (nothing
+                # on it yet, nothing assigned to them) is not explained as
+                # "open only to people with access". It says something about
+                # the READER only — a stranger is told nothing more than
+                # before.
+                may_see = (viewer_id is not None
+                           and bool(set(k) & set(_visible_board_ids(db, viewer_id))))
+                connect_options[k] = (*_form_connect_options(db, col, viewer_id), may_see)
+            opts, cut, may_see = connect_options[k]
             q["options"] = opts
             q["multiple"] = _is_multi(col)
+            q["may_see"] = may_see
             if cut:
                 q["truncated"] = True
+                # the page says how many it shows, and the number is the
+                # server's: FORM_CONNECT_OPTIONS_MAX is an env setting
+                q["limit"] = FORM_CONNECT_OPTIONS_MAX
         out.append(q)
     return {
         # The token, which the respondent already holds — it is how they got
@@ -6344,11 +6356,17 @@ def _form_value(db, b, c, ctype, val, label, submitter_id=None):
             # bool is an int to Python, and True is not item 1
             if isinstance(v, bool):
                 _form_bad(label, "ערך פריט לא תקין")
+            # OverflowError too: int(float("inf")) raises it, and an id past
+            # the database's 64 bits reached the IN query below and came back
+            # as a 500 from SQLite (and a DataError from Postgres) instead of
+            # the 400 every other bad answer gets.
             try:
                 tid = int(v)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 _form_bad(label, "ערך פריט לא תקין")
             if isinstance(v, float) and not float(v).is_integer():
+                _form_bad(label, "ערך פריט לא תקין")
+            if not 0 < tid < 2 ** 63:
                 _form_bad(label, "ערך פריט לא תקין")
             if tid not in ids:
                 ids.append(tid)
