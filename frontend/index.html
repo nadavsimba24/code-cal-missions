@@ -29675,13 +29675,29 @@ const BulkEdit={
       .then(()=>{ if(this._waiting===job)this._waiting=null; return this._send(job); })
       .then(r=>job.resolve(r), ()=>job.resolve(null));
   },
+  /* One request for the whole selection, usually quick — so the cover waits
+     300ms before it shows. A cover that flashes on every quick edit is
+     noise; one that comes up once an edit over two hundred items is
+     visibly taking its time says the edit was heard. Only a cover this edit
+     put up is taken down: busyCover is one element for the whole page, so a
+     cover already up — a file still uploading — is left alone and stays its
+     owner's to take down. */
+  async _send(job){
+    let shown=false;
+    const slow=setTimeout(()=>{
+      if(typeof busyCover!=='function'||document.getElementById('imp-busy'))return;
+      shown=true; busyCover(`מעדכן ${job.ids.length} פריטים…`);
+    },300);
+    try{ return await this._write(job); }
+    finally{ clearTimeout(slow); if(shown&&typeof busyCoverDone==='function')busyCoverDone(); }
+  },
   /* Send it, take the server's copy of every item it wrote, say what
      happened. Refused as a whole, nothing was written anywhere, so `rollback`
      takes back whatever the caller already changed on the edited item
      (setCell changes it first, as its single path does), and the row is
      drawn again from the item — the input or picker still shows the value
      that was refused. */
-  async _send(job){
+  async _write(job){
     const {id,ids,field,value,changed,rollback}=job;
     let res;
     try{
@@ -29799,6 +29815,29 @@ const BulkEdit={
     return res;
   },
 };
+/* ===== The wait on an action over several ticked items =====
+   Deleting, copying or moving forty ticked items is forty requests one after
+   another, and the bar sat there unchanged the whole time: no sign anything
+   had started, a second press of the same button started it again, and a
+   click on the board meanwhile landed on rows that were about to go. The
+   import's cover (busyCover) is put over the page for the length of the work
+   and counts the items off as they go, so the wait is seen and nothing else
+   can be pressed during it.
+
+   Through these two rather than busyCover itself: some of the functions below
+   are lifted into the test harnesses alone, without the cover beside them,
+   and a missing cover must not turn a finished action into a failed one. */
+async function bulkCover(text){
+  if(typeof busyCover!=='function')return;
+  /* The cover takes the mouse, not the keyboard: focus stays on the bar's
+     button that was pressed, and Enter under the cover pressed it again —
+     a second שכפול running over the same selection copied every item twice. */
+  if(typeof document!=='undefined'&&document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+  busyCover(text);
+  if(typeof paintFirst==='function')await paintFirst();   // or the cover is never drawn
+}
+function bulkCoverSay(text){ if(typeof busyCover==='function')busyCover(text); }
+function bulkCoverDone(){ if(typeof busyCoverDone==='function')busyCoverDone(); }
 async function bulkDelete(){
   const items=_selectedTopItems().concat(_selectedSubItems()); if(!items.length)return;
   // A selection can be mixed. Refusing the whole thing would be wrong, and so
@@ -29816,11 +29855,16 @@ async function bulkDelete(){
     + (denied?`\n${denied} מהפריטים שנבחרו אינם ברי-מחיקה עבורך ויישארו.`:'');
   askConfirm(`למחוק ${allowed.length} פריטים?`,async()=>{
     let ok=0, refused=0, failed=0;
-    for(const t of allowed){
-      try{ await api('/api/tasks/'+t.id,{method:'DELETE'}); removeTaskLocal(t.id); ok++; }
-      catch(e){ if(String(e.message||'').includes('403')) refused++; else failed++; }
-    }
-    clearSelection(); renderView();
+    await bulkCover(`מוחק ${allowed.length} פריטים…`);
+    try{
+      for(let i=0;i<allowed.length;i++){
+        const t=allowed[i];
+        bulkCoverSay(`מוחק ${i+1} מתוך ${allowed.length}…`);
+        try{ await api('/api/tasks/'+t.id,{method:'DELETE'}); removeTaskLocal(t.id); ok++; }
+        catch(e){ if(String(e.message||'').includes('403')) refused++; else failed++; }
+      }
+      clearSelection(); renderView();
+    }finally{ bulkCoverDone(); }          // a failure must not leave the page covered
     // The server is the authority, so a refusal can still arrive here — a
     // permission changed under us, or another tab moved the board on. What it
     // must never do again is report that as a bare count of zero.
@@ -29832,31 +29876,39 @@ async function bulkDelete(){
 async function bulkDuplicate(){
   const items=_selectedTopItems(); if(!st.selected.size)return;
   let ok=0;
-  for(const t of items){
-    const body={board_id:st.board.id,group_id:t.group_id,title:(t.title||'')+' (עותק)',
-                status:t.status,priority:t.priority,
-                custom_fields:{...(t.custom_fields||{})}};
-    // the copy is put straight into the list that is on screen, which past the
-    // threshold is Paged's and not the board's — appended there, it was pushed
-    // into an array nothing draws from and the copies never appeared
-    // …and its group is one item bigger. The copy goes into the list on screen
-    // and nothing refetches the board, so the header is told as well.
-    try{ const nt=await api('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe(body)}); loadedRows().push(nt); bumpGroupCount(nt.group_id,1); ok++; }catch(e){}
-  }
-  // A ticked sub-item is copied under its own parent, beside the original.
-  // The server takes the board and the group from the parent.
-  for(const s of [...st.selected].map(id=>findAnyTask(id)).filter(x=>x&&x.parent_id)){
-    const body={parent_id:s.parent_id,title:(s.title||'')+' (עותק)',
-                status:s.status,priority:s.priority,
-                custom_fields:{...(s.custom_fields||{})}};
-    try{
-      const ns=await api('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe(body)});
-      const p=findAnyTask(s.parent_id);
-      if(p&&ns&&ns.id){ p.subtasks=(p.subtasks||[]).concat(ns); p.subtask_count=(p.subtask_count||0)+1; bumpSubTotal(p,1); keepSubShown(ns.id); }
-      ok++;
-    }catch(e){}
-  }
-  clearSelection(); renderView(); toast(`${ok} פריטים שוכפלו`);
+  const subs=[...st.selected].map(id=>findAnyTask(id)).filter(x=>x&&x.parent_id);
+  const total=items.length+subs.length; let n=0;
+  await bulkCover(`משכפל ${total} פריטים…`);
+  try{
+    for(const t of items){
+      bulkCoverSay(`משכפל ${++n} מתוך ${total}…`);
+      const body={board_id:st.board.id,group_id:t.group_id,title:(t.title||'')+' (עותק)',
+                  status:t.status,priority:t.priority,
+                  custom_fields:{...(t.custom_fields||{})}};
+      // the copy is put straight into the list that is on screen, which past the
+      // threshold is Paged's and not the board's — appended there, it was pushed
+      // into an array nothing draws from and the copies never appeared
+      // …and its group is one item bigger. The copy goes into the list on screen
+      // and nothing refetches the board, so the header is told as well.
+      try{ const nt=await api('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe(body)}); loadedRows().push(nt); bumpGroupCount(nt.group_id,1); ok++; }catch(e){}
+    }
+    // A ticked sub-item is copied under its own parent, beside the original.
+    // The server takes the board and the group from the parent.
+    for(const s of subs){
+      bulkCoverSay(`משכפל ${++n} מתוך ${total}…`);
+      const body={parent_id:s.parent_id,title:(s.title||'')+' (עותק)',
+                  status:s.status,priority:s.priority,
+                  custom_fields:{...(s.custom_fields||{})}};
+      try{
+        const ns=await api('/api/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:withMe(body)});
+        const p=findAnyTask(s.parent_id);
+        if(p&&ns&&ns.id){ p.subtasks=(p.subtasks||[]).concat(ns); p.subtask_count=(p.subtask_count||0)+1; bumpSubTotal(p,1); keepSubShown(ns.id); }
+        ok++;
+      }catch(e){}
+    }
+    clearSelection(); renderView();
+  }finally{ bulkCoverDone(); }
+  toast(`${ok} פריטים שוכפלו`);
 }
 function bulkMoveMenu(e){
   e.stopPropagation();
@@ -29909,6 +29961,8 @@ function bulkMoveMenu(e){
 async function bulkMoveToGroup(e,gid){
   e.stopPropagation(); closeCellPops();
   const items=_selectedTopItems(); if(!items.length)return;
+  const cover=typeof bulkCover==='function';      // see bulkCover: the harness lifts this alone
+  if(cover)await bulkCover(`מעביר ${items.length} פריטים…`);
   try{
     const r=await api('/api/boards/'+st.board.id+'/items/move',{method:'POST',
       headers:{'Content-Type':'application/json'},
@@ -29934,6 +29988,7 @@ async function bulkMoveToGroup(e,gid){
         : already ? `${n} הועברו, ${already} כבר בקבוצה`
         : `${n} מתוך ${items.length} הועברו`);
   }catch(err){ toast('שגיאה בהעברת הפריטים'); }
+  finally{ if(cover)bulkCoverDone(); }
 }
 async function bulkMoveToBoard(e,boardId){
   e.stopPropagation(); closeCellPops();
@@ -29941,10 +29996,16 @@ async function bulkMoveToBoard(e,boardId){
   if(!items.length||!b)return;
   askConfirm(`להעביר ${items.length} פריטים ללוח "${b.name}"?`,async()=>{
     let ok=0;
-    for(const t of items){
-      try{ await api('/api/tasks/'+t.id+'/move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({board_id:boardId,actor_id:meId()})}); removeTaskLocal(t.id); ok++; }catch(err){}
-    }
-    clearSelection(); renderView(); toast(`${ok} פריטים הועברו ללוח ${b.name}`);
+    await bulkCover(`מעביר ${items.length} פריטים ללוח ${b.name}…`);
+    try{
+      for(let i=0;i<items.length;i++){
+        const t=items[i];
+        bulkCoverSay(`מעביר ${i+1} מתוך ${items.length} ללוח ${b.name}…`);
+        try{ await api('/api/tasks/'+t.id+'/move',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({board_id:boardId,actor_id:meId()})}); removeTaskLocal(t.id); ok++; }catch(err){}
+      }
+      clearSelection(); renderView();
+    }finally{ bulkCoverDone(); }
+    toast(`${ok} פריטים הועברו ללוח ${b.name}`);
   },{title:'העברת פריטים ללוח אחר',confirmText:'העבר',icon:'fa-right-left',
      note:'מזהה הפריט יונפק מחדש בלוח היעד. תת-פריטים עוברים יחד עם הפריט.'});
 }
