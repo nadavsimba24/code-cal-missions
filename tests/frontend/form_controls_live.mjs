@@ -258,7 +258,8 @@ function surface(name, site) {
     } else if (k.el === 'connect') {
       const boxes = tag('input').filter(c => !/type="search"/.test(c.attrs));
       ck(`${where}: a tick box per linked item`,
-         /class="fv-in fv-multi fv-cx-list"/.test(b)
+         // the list may also be shut until asked for (fv-cx-shut) — it is still there
+         /class="fv-in fv-multi fv-cx-list( fv-cx-shut)?"/.test(b)
          && boxes.length === k.options.length
          && boxes.every(c => /type="checkbox"/.test(c.attrs)), b.slice(0, 400));
       ck(`${where}: each box carries the item's id`,

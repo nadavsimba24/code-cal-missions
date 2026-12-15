@@ -98,6 +98,25 @@ button{font-family:inherit;cursor:pointer;border:0;background:none}
 .fv-cx-empty,.fv-cx-more{color:var(--text-light);font-size:.8em;margin-top:5px}
 /* "ללא" — the way out of a single choice, quieter than the items */
 .fv-cx-none{color:var(--text-light)}
+/* Shut until asked for (FormPaper.openConnect): collapsed rather than
+   display:none, so the page can still focus it to point at a blank required
+   question — taking that focus opens it. */
+/* min-height too: .fv-in gives every field one, and a min-height beats a
+   max-height — the shut list stood one row tall with that row clickable.
+   The rows are hidden, not just clipped, so Tab cannot walk into them;
+   the list itself stays focusable for the page to point at. */
+.fv-cx-list.fv-cx-shut{max-height:0;min-height:0;padding-block:0;border-width:0;overflow:hidden}
+.fv-cx-list.fv-cx-shut>*{visibility:hidden}
+.fv-cx-shut~.fv-cx-empty{display:none}
+/* what was chosen, shown above the box while the list is shut */
+.fv-cx-sel{display:flex;flex-wrap:wrap;gap:6px}
+.fv-cx-sel:not(:empty){margin-block-end:6px}
+.fv-cx-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;background:var(--bg);
+  border:1px solid var(--border-strong);border-radius:14px;padding-block:2px;padding-inline:10px 2px;font-size:.9em}
+.fv-cx-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fv-cx-x{border:0;background:none;color:var(--text-light);cursor:pointer;min-width:28px;min-height:28px;
+  font-size:1.1em;line-height:1;border-radius:50%}
+.fv-cx-x:hover,.fv-cx-x:focus-visible{color:var(--red);background:var(--surface)}
 /* The same sentence as .fv-people, for a reader who may not see the linked
    board: the server sends no items and the renderer says why. */
 .fv-connect-off{color:var(--text-light);font-size:.85em;border-style:dashed;text-align:center}
@@ -127,6 +146,7 @@ button{font-family:inherit;cursor:pointer;border:0;background:none}
 .err-top{background:#fff2f4;border:1px solid var(--red);color:var(--red);
   border-radius:8px;padding:11px 13px;margin-bottom:14px;font-size:.88em;font-weight:600}
 @media(max-width:480px){
+  .fv-cx-x{min-width:44px;min-height:44px}   /* a touch target, like every control here */
   body{padding:12px 10px calc(16px + env(safe-area-inset-bottom))}
   .fv-paper{padding:16px;border-radius:10px}
   .card{padding:30px 18px}

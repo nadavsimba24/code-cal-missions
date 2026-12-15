@@ -302,7 +302,21 @@ const FormPaper = {
      The search box is not the answer: collect() reads #fa-<id>, which is the
      list. It is kept out of implicit submission because Enter in the only
      text field on a form submits it, and on the public page that sends the
-     form half-filled from a box somebody was merely searching in. */
+     form half-filled from a box somebody was merely searching in.
+
+     The list is SHUT until it is asked for — "שתפתח רשימה לבחירת ערך רק אם
+     לוחצים על השדה או מתחילים להזין ערך". Open, a customer board of three
+     hundred names was three hundred rows standing in the middle of the form
+     before anybody had reached the question. It opens on a click or a tap in
+     the box, on typing, or on ↓; it shuts on Esc, on leaving the question,
+     and on a choice where only one item may be chosen. What was chosen is
+     shown above the box as a chip with its ×, so a shut list still says what
+     the answer is.
+
+     Shut is collapsed to nothing rather than display:none: the page focuses
+     #fa-<id> to point at a required question left blank, a display:none
+     element cannot take focus, and taking it opens the list and hands the
+     cursor to the search box (openConnect). */
   connectHTML(c, opts, live){
     const id = 'fa-' + c.id, items = c.options || [];
     const desc = c.description ? ` aria-describedby="${id}-d"` : '';
@@ -331,15 +345,27 @@ const FormPaper = {
     const none = (!multi && !c.required)
       ? `<label class="fv-opt fv-cx-none${live?'':' fv-opt-off'}"><input type="radio" name="${id}-r"
           value=""${off}> ללא</label>` : '';
-    return `<div class="fv-connect" id="${id}-wrap">
+    /* mousedown on a row is kept from taking the focus out of the search box:
+       the click still lands and still ticks the row, and the box keeping the
+       focus is what lets the question tell "left" from "picked" (Safari never
+       focuses a radio that is clicked, so without this a click blurred the
+       box with nowhere to go and shut the list under the pointer). */
+    return `<div class="fv-connect" id="${id}-wrap"${live?` onfocusout="FormPaper.leaveConnect(this,event)"`:''}>
+      <div class="fv-cx-sel" id="${id}-sel" aria-live="polite"></div>
       <input type="search" class="fv-in fv-cx-q" id="${id}-q" autocomplete="off"
-        placeholder="חיפוש פריט…" aria-label="חיפוש פריט: ${fpEsc(c.label||'')}"
-        aria-controls="${id}"${off}
-        oninput="FormPaper.filterConnect(this)"
-        onkeydown="if(event.key==='Enter')event.preventDefault()">
-      <div class="fv-in fv-multi fv-cx-list" id="${id}" data-q="${c.id}" data-type="connect"
+        placeholder="${multi?'בחירת פריטים — לחצו או הקלידו לחיפוש':'בחירת פריט — לחצו או הקלידו לחיפוש'}"
+        aria-label="חיפוש פריט: ${fpEsc(c.label||'')}"
+        role="combobox" aria-expanded="false" aria-autocomplete="list"
+        aria-controls="${id}"${off}${live?`
+        onfocus="FormPaper.openConnect(this)" onclick="FormPaper.openConnect(this)"
+        oninput="FormPaper.openConnect(this);FormPaper.filterConnect(this)"
+        onkeydown="FormPaper.keyConnect(this,event)"`:''}>
+      <div class="fv-in fv-multi fv-cx-list fv-cx-shut" id="${id}" data-q="${c.id}" data-type="connect"
         tabindex="-1" role="${multi?'group':'radiogroup'}" aria-labelledby="fvq-${c.id}-l"${
-        c.required?' aria-required="true"':''}${desc}>${none}${
+        c.required?' aria-required="true"':''}${desc}${live?` onfocus="FormPaper.openConnect(this)"
+        onmousedown="if(event.target!==this){event.preventDefault();this._ptr=true}"
+        onkeydown="FormPaper.keyList(this,event)"
+        onchange="FormPaper.pickedConnect(this,event)"`:''}>${none}${
         items.map(o=>`<label class="fv-opt${live?'':' fv-opt-off'}" data-l="${
           fpEsc(String(o.label==null?'':o.label).toLowerCase())}"><input type="${kind}"${
           multi?'':` name="${id}-r"`} value="${fpEsc(o.value)}"${off}> ${
@@ -350,6 +376,109 @@ const FormPaper = {
            promise that typing reaches the rest. The number is the server's. */
         c.truncated?`<div class="fv-cx-more">מוצגים ${fpEsc(c.limit||items.length)} הפריטים הראשונים בסדר אלפביתי — פריט שאינו ברשימה אינו זמין לבחירה בטופס</div>`:''}
     </div>`;
+  },
+
+  /* The pieces of one connect question, found from any of them. */
+  connectParts(el){
+    const wrap = el && el.closest ? el.closest('.fv-connect') : null;
+    if(!wrap) return null;
+    return {wrap, inp: wrap.querySelector('.fv-cx-q'), list: wrap.querySelector('.fv-cx-list'),
+            sel: wrap.querySelector('.fv-cx-sel')};
+  },
+  /* Open the list. Reached from the box (focus, click, typing, ↓) and from
+     the list itself when the page focuses it to point at a blank required
+     question — then the cursor is handed to the box, where typing searches. */
+  openConnect(el){
+    const p = this.connectParts(el);
+    if(!p || !p.inp || p.inp.disabled) return;
+    // the cursor handed back to the box after a chip's × — not a request to open
+    if(el === p.inp && p.inp._quiet){ p.inp._quiet = false; return; }
+    p.list.classList.remove('fv-cx-shut');
+    p.inp.setAttribute('aria-expanded', 'true');
+    if(el === p.list) p.inp.focus();
+  },
+  /* Shut, and forget the search: a word typed and then walked away from
+     must not leave the next opening narrowed to it. */
+  shutConnect(el){
+    const p = this.connectParts(el);
+    if(!p) return;
+    if(p.inp && p.inp.value){ p.inp.value = ''; this.filterConnect(p.inp); }
+    p.list.classList.add('fv-cx-shut');
+    if(p.inp) p.inp.setAttribute('aria-expanded', 'false');
+  },
+  /* Focus left the question altogether — not merely moved from the box to a
+     row of its own list (Tab), which is still inside it. */
+  leaveConnect(wrap, e){
+    const to = e && e.relatedTarget;
+    if(to && wrap.contains(to)) return;
+    this.shutConnect(wrap);
+  },
+  keyConnect(inp, e){
+    // Enter would submit the form from a box somebody was only searching in
+    if(e.key === 'Enter'){ e.preventDefault(); return; }
+    if(e.key === 'Escape'){ this.shutConnect(inp); return; }
+    if(e.key === 'ArrowDown'){
+      e.preventDefault();
+      this.openConnect(inp);
+      const p = this.connectParts(inp);
+      const first = p && [...p.list.querySelectorAll('.fv-opt input')]
+        .find(x=>x.closest('.fv-opt').style.display !== 'none');
+      if(first) first.focus();
+    }
+  },
+  /* A row was ticked or chosen: say what the answer now is above the box.
+     Where only one item may be chosen and it was chosen by pointer — a click
+     or a tap — that is the end of the question and the list shuts. Not on
+     the keyboard: arrows inside a radio group choose as they move, and
+     shutting on each one made the list impossible to walk through; there,
+     Enter or Esc is the end (keyList). */
+  pickedConnect(list, e){
+    this.drawConnectChosen(list);
+    const byPointer = !!list._ptr;
+    list._ptr = false;
+    if(byPointer && e && e.target && e.target.type === 'radio') this.closeToBox(list);
+  },
+  // shut the list and put the cursor back in the box, quietly
+  closeToBox(el){
+    const p = this.connectParts(el);
+    this.shutConnect(el);
+    if(p && p.inp){ p.inp._quiet = true; p.inp.focus(); }
+  },
+  /* Keys on a row of the list: Esc and Enter end the question (Enter never
+     submits the form from here), and any key marks the next choice as the
+     keyboard's, not the pointer's. */
+  keyList(list, e){
+    list._ptr = false;
+    if(e.key === 'Escape' || e.key === 'Enter'){ e.preventDefault(); this.closeToBox(list); }
+  },
+  /* The chips: one per chosen item, each with its own × — built from the
+     rows themselves, so a chip can only ever name something the list holds.
+     Text through textContent, never markup: a label is somebody's item name. */
+  drawConnectChosen(list){
+    const p = this.connectParts(list);
+    if(!p || !p.sel) return;
+    p.sel.textContent = '';
+    [...list.querySelectorAll('input:checked')].filter(x=>x.value !== '').forEach(x=>{
+      const chip = document.createElement('span');
+      chip.className = 'fv-cx-chip';
+      const t = document.createElement('span');
+      t.textContent = (x.closest('.fv-opt').textContent || '').trim();
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'fv-cx-x'; b.textContent = '×';
+      b.setAttribute('aria-label', 'הסרה: ' + t.textContent);
+      b.onclick = ()=>{
+        x.checked = false;
+        // a single choice with a "ללא" row goes back to it, as a fresh one starts
+        const blank = x.type === 'radio' && list.querySelector('input[value=""]');
+        if(blank) blank.checked = true;
+        this.drawConnectChosen(list);
+        /* the button just pressed is gone with the redraw; the cursor goes
+           back to the box rather than to nowhere */
+        if(p.inp){ p.inp._quiet = true; p.inp.focus(); }
+      };
+      chip.appendChild(t); chip.appendChild(b);
+      p.sel.appendChild(chip);
+    });
   },
 
   /* The search box under a connect question, narrowing its list as it is

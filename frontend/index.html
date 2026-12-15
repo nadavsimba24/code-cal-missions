@@ -35061,6 +35061,23 @@ const FormEditor={
     .fv-cx-list{max-height:min(320px,50vh);overflow-y:auto;overscroll-behavior:contain}
     .fv-cx-empty,.fv-cx-more{color:var(--text-light);font-size:.8em;margin-top:5px}
     .fv-cx-none{color:var(--text-light)}
+    /* shut until asked for, and the chosen items as chips — the twin of
+       public-form.html (FormPaper.openConnect) */
+    /* min-height too: .fv-in gives every field one, and a min-height beats a
+       max-height — the shut list stood one row tall with that row clickable.
+       The rows are hidden, not just clipped, so Tab cannot walk into them;
+       the list itself stays focusable for the page to point at. */
+    .fv-cx-list.fv-cx-shut{max-height:0;min-height:0;padding-block:0;border-width:0;overflow:hidden}
+    .fv-cx-list.fv-cx-shut>*{visibility:hidden}
+    .fv-cx-shut~.fv-cx-empty{display:none}
+    .fv-cx-sel{display:flex;flex-wrap:wrap;gap:6px}
+    .fv-cx-sel:not(:empty){margin-block-end:6px}
+    .fv-cx-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;background:var(--bg);
+      border:1px solid var(--border-strong);border-radius:14px;padding-block:2px;padding-inline:10px 2px;font-size:.9em}
+    .fv-cx-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .fv-cx-x{border:0;background:none;color:var(--text-light);cursor:pointer;min-width:28px;min-height:28px;
+      font-size:1.1em;line-height:1;border-radius:50%}
+    .fv-cx-x:hover,.fv-cx-x:focus-visible{color:var(--red);background:var(--surface)}
     .fv-connect-off{border-style:dashed;text-align:center;color:var(--text-light)}
     .fv-note-quiet{background:none;padding:6px 0 0;color:var(--text-light)}
     .fv-alt-why{display:block;margin-top:7px;font-size:12px;color:var(--text-muted)}
