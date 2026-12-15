@@ -14685,7 +14685,7 @@ const Automations = {
     if(key==='person_col'){ this.pickPeopleSource(anchor,'a',{actIdx:i,key:'person_col'}); return; }
     const f=(spec.fields||[]).find(x=>x.key===key); if(!f)return;
     /* which status, before which value — asked once, where there is a choice */
-    if(f.type==='status'&&spec.text_col&&this._statusCols().length
+    if(f.type==='status'&&spec.text_col&&this._asksStatusSource()
        &&(a.values||{})[key+'_col']===undefined){
       this.pickStatusSource(anchor,key,{actIdx:i,key}); return;
     }
@@ -14984,7 +14984,16 @@ const Automations = {
   pickCond(e){
     e.preventDefault(); e.stopPropagation();
     const taken=(this._condHome().conds||[]).map(c=>c.kind);
-    const offer=(this.conds||[]).filter(x=>!x.type?!taken.includes(x.kind):true);
+    /* "הסטטוס הוא…" and "העדיפות היא…" are about the built-ins, and a board
+       that removed one would be offered its default vocabulary — the same
+       defaults _statusSources stopped offering. 166 of prod's 202 boards had
+       removed the built-in status (2026-12-15); there the condition is
+       "עמודה" and then their own status column. A saved condition on a
+       removed built-in still reads; it is only not offered anew. */
+    const gone=t=>(t==='status'||t==='priority')
+      &&typeof advColGone==='function'&&advColGone(t);
+    const offer=(this.conds||[]).filter(x=>!gone(x.type)
+      &&(!x.type?!taken.includes(x.kind):true));
     this._condOffer=offer;
     const body=offer.length
       ? offer.map((x,i)=>`<button class="rm-item" onclick="Automations.addCond(${i})">${esc(x.label)}</button>`).join('')
@@ -15313,7 +15322,7 @@ const Automations = {
        with the way back to this question at the top of them. A board with no
        status column never sees the step at all. */
     if(f.type==='status'&&((r||{}).status_fields||[]).includes(key)
-       &&this._statusCols().length&&this.building.values[key+'_col']===undefined){
+       &&this._asksStatusSource()&&this.building.values[key+'_col']===undefined){
       this.pickStatusSource(anchor,key,null); return;
     }
     /* ---- נמען ---- five answers, four of them read off the event ---- */
@@ -15461,10 +15470,28 @@ const Automations = {
      there blocked, reporting a deleted column that had never existed. It is a
      source of its own now, under the built-in's own name. */
   PRIORITY_AS_STATUS:'priority',
+  /* A built-in the board has taken off itself (col_hidden — the header's
+     "מחק עמודה") is not offered. Its vocabulary is still the defaults nobody
+     on that board ever sees: on Stories (prod board 270, 2026-12-15) the
+     built-in status was removed in favour of its own "Status" column of 27
+     values, and "הסטטוס של הלוח", first in this list, handed whoever wrote a
+     rule בוצע/בטיפול/תקוע — "it shows the default statuses, not ours". A rule
+     already saved against a removed built-in still reads and still runs; it
+     is only no longer offered as a new answer. */
   _statusSources(){
+    const gone=k=>typeof advColGone==='function'&&advColGone(k);
     return [{v:'',label:'הסטטוס של הלוח',color:''},
             {v:this.PRIORITY_AS_STATUS,label:'עדיפות',color:''}]
+      .filter(s=>!gone(s.v===''?'status':'priority'))
       .concat(this._statusCols().map(c=>({v:c.id,label:c.title||c.id,color:''})));
+  },
+  /* Is "which status?" a question on this board — asked before a status blank
+     offers values? Where it has status columns of its own, and also where the
+     built-in status was removed: answering that board's blank silently with
+     the built-in is the defaults all over again. */
+  _asksStatusSource(){
+    return this._statusCols().length>0
+      ||(typeof advColGone==='function'&&advColGone('status'));
   },
   /* Which column a status blank names, wherever that blank lives — the
      sentence's own values, or one extra action's. */

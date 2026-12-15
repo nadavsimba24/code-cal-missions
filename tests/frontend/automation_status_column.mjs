@@ -328,5 +328,64 @@ const SRC=(A,label)=>{
   }
 }
 
+// ── a board that removed its built-in status (Stories, prod 270) ──────────
+/* "במהלך אוטומציה בעת שינוי סטטוס זה מציג את הסטטוסים הדיפולטיביים" — the
+   board took its built-in status off itself (col_hidden) and keeps its work
+   in a "Status" column of its own. "הסטטוס של הלוח" headed the source list
+   and answered with the defaults nobody on that board ever sees. A removed
+   built-in is not offered; the board's own columns are. */
+{
+  globalThis.advColGone = k => k === 'status';
+  try {
+    const A=build([PLAN, DO]);
+    const labels=A._statusSources().map(s=>s.label);
+    ck('a removed built-in status is not offered as a source',
+       !labels.includes('הסטטוס של הלוח'), labels.join(' | '));
+    ck('...while the board\'s own status columns, and its priority, still are',
+       labels.includes('שלב תכנון') && labels.includes('שלב ביצוע')
+       && labels.includes('עדיפות'), labels.join(' | '));
+    A.pickField(EV,'t_status');
+    ck('...and the status blank asks which column before offering any value',
+       last().includes('על איזה סטטוס') && !last().includes('הושלם'), last());
+
+    /* "זה קורה ביצירת אוטומציה מאפס" — the same rule reached through
+       "אוטומציה מאפס": a trigger, then an action, then the blanks. */
+    const S=build([PLAN, DO]);
+    S.setMode('scratch'); S.setTrigger('status_changes_to'); S.pick('status_set_status');
+    for (const k of ['t_status','a_status']) {
+      S.pickField(EV,k);
+      ck(`from scratch, «${k}» asks which column and offers no default status`,
+         last().includes('על איזה סטטוס') && !last().includes('הסטטוס של הלוח')
+         && !last().includes('הושלם'), last());
+    }
+
+    /* step 2 of "אוטומציה מאפס", "ורק אם…": the conditions on the built-in
+       status are not offered either — "עמודה" is, and leads to the board's
+       own status columns */
+    const D=build([PLAN, DO]);
+    D.conds=[{kind:'status_is',type:'status',label:'הסטטוס הוא…'},
+             {kind:'priority_is',type:'priority',label:'העדיפות היא…'},
+             {kind:'column',type:'column',label:'עמודה…'}];
+    D.setMode('scratch'); D.pickCond(EV);
+    ck('"ורק אם…" offers no condition on a removed built-in status',
+       !last().includes('הסטטוס הוא') && last().includes('העדיפות היא')
+       && last().includes('עמודה'), last());
+
+    globalThis.advColGone = k => k === 'priority';
+    const B=build([PLAN]);
+    const bl=B._statusSources().map(s=>s.label);
+    ck('a removed priority is not offered either, and the status stays',
+       !bl.includes('עדיפות') && bl.includes('הסטטוס של הלוח'), bl.join(' | '));
+
+    /* removed, with no status column of its own to take its place — still
+       asked, rather than answered silently with the defaults */
+    globalThis.advColGone = k => k === 'status';
+    const C=build([TXT]);
+    C.pickField(EV,'t_status');
+    ck('a board without its status and without a status column is still asked',
+       last().includes('על איזה סטטוס') && !last().includes('הושלם'), last());
+  } finally { delete globalThis.advColGone; }
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);
