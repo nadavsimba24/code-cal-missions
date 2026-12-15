@@ -9420,6 +9420,15 @@ function importReportWindow(){
    user where they were; switching board or view is a new place and starts at
    the top. */
 let _viewScrollKey=null;
+/* Bumped by whoever means to move the board somewhere ON PURPOSE right after a
+   render — focusNewItemTitle bringing a just-created row into view. The
+   restore in renderView keeps putting the old offset back for up to twelve
+   frames, and it used to do that over the top of the new row: "פריט חדש"
+   pressed halfway down a long board put the row at the top of the first group,
+   scrolled to it, and was carried back down to where she had been a frame
+   later, the title open for typing somewhere off the screen. A restore that
+   sees the number change gives the vertical offset up. */
+let _viewScrollClaim=0;
 function renderView(){
   const el=document.getElementById('view');
   /* A form is opened over the board, so it is drawn instead of it — before
@@ -9575,8 +9584,18 @@ function renderView(){
     if(need && wide-el.clientWidth>=need) hold(true);
     want();
     let tries=0;
+    // through typeof for the same harness as below, which runs this alone
+    const claim=(typeof _viewScrollClaim!=='undefined')?_viewScrollClaim:0;
     const settle=()=>{
       if(held && roomOfItsOwn()>=need-1) hold(false);   // the columns carry it now
+      /* Somebody has since scrolled the board to a row on purpose (see
+         _viewScrollClaim): the vertical offset is theirs now. The horizontal
+         one is still this restore's to finish, and the holder is let go. */
+      if(typeof _viewScrollClaim!=='undefined' && _viewScrollClaim!==claim){
+        if(held) hold(false);
+        el.scrollLeft=left;
+        return;
+      }
       /* The groups above the anchor are drawn at their estimates until the
          browser gets to them, and the anchor's own group only once it is on
          screen — so where the row stands is asked again each frame, until it
@@ -32329,7 +32348,7 @@ async function openNewItem(group,atTop){
    stealing the caret off them would be worse than the name. */
 function focusNewItemTitle(id,tries){
   const span=document.querySelector('tr[data-tid="'+id+'"] .item-title, tr[data-sid="'+id+'"] .item-title');
-  if(span){ span.scrollIntoView({block:'center'}); titleEdit({currentTarget:span,stopPropagation(){}},id); return; }
+  if(span){ _viewScrollClaim++; span.scrollIntoView({block:'center'}); titleEdit({currentTarget:span,stopPropagation(){}},id); return; }
   const ae=document.activeElement;
   if(ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) || ae.isContentEditable))return;
   const n=(tries||0)+1;
