@@ -48,12 +48,13 @@ function world(){
                {id:'col_b', type:'people', title:'בודק'},
                {id:'col_c', type:'text',   title:'הערות'},
                {id:'col_d', type:'connect',title:'מקושר'}],
-      members:[{id:3},{id:4}],
-      tasks:[{id:1,status:'done',assignees:[{id:3}],custom_fields:{col_a:{label:'הושלם'}}},
-             {id:2,status:'stuck',assignees:[{id:4}],custom_fields:{col_a:{label:'תקוע'}}},
+      // יעל (8) is a member and on no item: the filter does not offer her
+      members:[{id:3},{id:4},{id:8}],
+      tasks:[{id:1,status:'done',assignees:[{id:3}],custom_fields:{col_a:{label:'הושלם'},col_b:[3]}},
+             {id:2,status:'stuck',assignees:[{id:4}],custom_fields:{col_a:{label:'תקוע'},col_b:[4]}},
              {id:3,status:'done',assignees:[{id:3}],custom_fields:{col_a:{label:'הושלם'}}},
              {id:4,status:'done',assignees:[],custom_fields:{}}]},
-    users:[{id:3,name:'דנה'},{id:4,name:'רינה'}],
+    users:[{id:3,name:'דנה'},{id:4,name:'רינה'},{id:8,name:'יעל'}],
     me:{id:3},
     filters:{q:'',people:[],status:'',priority:'',sort:'',links:{col:'',mode:'',item:0},adv:null,advIds:null},
   };
@@ -119,8 +120,10 @@ function world(){
 {
   const [f] = world();
   const chips = f.colFilterChips(f.advFields().find(x=>x.id==='col_b'));
-  ck('a people column offers "אני" first, then the board\'s members',
+  ck('a people column offers "אני" first, then the people on its items',
      chips.map(c=>c.label).join()==='אני,רינה', chips.map(c=>c.label));
+  ck('a board member on none of its items is not offered',
+     !chips.some(c=>c.label==='יעל'), chips.map(c=>c.label));
   ck('...and "אני" travels as the token, not as a user id', chips[0].v==='me');
   ck('the person looking is listed once, as "אני" and not also by name',
      !chips.some(c=>c.label==='דנה'), chips.map(c=>c.label));
@@ -163,7 +166,7 @@ function world(){
      those rows reachable by no chip at all. */
   const [f, st] = world();
   st.users.push({id:5, name:'אורית', is_active:false});
-  st.board.tasks[1].custom_fields.col_b=[5];
+  st.board.tasks[1].custom_fields.col_b=[4,5];
   const chips = f.colFilterChips(f.advFields().find(x=>x.id==='col_b'));
   ck('a deactivated person who is on an item of this board is still offered',
      chips.some(c=>String(c.v)==='5'), chips.map(c=>c.label));
@@ -221,7 +224,7 @@ function world(){
 {
   const [f, st] = world();
   st.users.push({id:5, name:'אורית', is_active:false});
-  st.board.tasks[1].custom_fields.col_b=[5];
+  st.board.tasks[1].custom_fields.col_b=[4,5];
   const col = f.advFields().find(x=>x.id==='col_b');
   const html = f.colChipsHTML(col, f.advPickedAll('col_b'), null);
   ck('a person is drawn with their avatar', html.includes('data-face="4"'), html.slice(0,200));

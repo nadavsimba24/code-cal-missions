@@ -11088,6 +11088,60 @@ def _col_sort_values(db, b, key, rows, user_id, role, today):
     return {t.id: gval(t) for t in rows}
 
 
+@app.get("/api/boards/{board_id}/people-in-use")
+def board_people_in_use(board_id: int, user_id: int = Depends(current_user_id)):
+    """Who each people column actually holds, across every item of the board
+    this reader may see — what the filter offers as its choices.
+
+    The filter used to list every member of the board under every people
+    column, so a column filled in for three people offered forty names, most
+    of which return nothing. Below the client threshold the browser answers
+    this from the rows it holds. Above it, it holds one page, and a person
+    whose items all sit on page six would simply not be offered — so a paged
+    board asks here, where the whole board is.
+
+    It answers under the same rules as items/query, because a list of who is
+    on a board's items is itself an answer about those items: the board gate,
+    a column this reader may not see is left out (not listed empty), and an
+    item they may not see contributes nobody. Top-level items only, as the
+    filter answers about them — a sub-item is shown under the parent that
+    matched, so a name only on sub-items would be a choice returning nothing.
+    """
+    with Session(engine) as db:
+        b = db.query(Board).filter(Board.id == board_id).first()
+        if not b or b.deleted_at:
+            raise HTTPException(404, "board not found")
+        my_role = _board_role(db, board_id, user_id)
+        if user_id is not None and my_role is None:
+            raise HTTPException(403, "אין לך גישה ללוח זה")
+        # the built-in אחראים column, unless the board removed it — the same
+        # base items/query starts from
+        _off = {str(k) for k in ((b.settings or {}).get("col_hidden") or [])}
+        base = {} if "assignees" in _off else {"assignees": "people"}
+        _known, fields = _filter_columns(b, user_id, my_role, dict(base), dict(base))
+        cols = [f for f, k in fields.items() if k == "people"]
+        if not cols:
+            return {"columns": {}}
+        rows = (db.query(Task)
+                  .options(selectinload(Task.assignees))
+                  .filter(Task.board_id == board_id, Task.parent_id.is_(None),
+                          Task.is_archived == False, Task.deleted_at.is_(None))  # noqa: E712
+                  .all())
+        _pc = _assign_scope(db, b, user_id) if my_role in ASSIGNED_ROLES else None
+        if user_id is not None:
+            rows = [t for t in rows if _item_perm(t, user_id, my_role, _pc) != "none"]
+        found = {f: set() for f in cols}
+        for t in rows:
+            # read through filter_ast._cell, so a value the filter would match
+            # is exactly a value listed here — {id: …} objects, bare ids and
+            # the derived נוצר על ידי alike
+            item = {"assignees": [{"id": u.id} for u in t.assignees],
+                    "custom_fields": {**(t.custom_fields or {}), **_derived_cells(b, t)}}
+            for f in cols:
+                found[f].update(filter_ast._cell(item, f, "people", 0) or [])
+        return {"columns": {f: sorted(v) for f, v in found.items()}}
+
+
 # ── the advanced filter, evaluated here ────────────────────────────────
 # The client sends the condition tree as JSON — an AST, groups holding groups —
 # and gets back the ids that answer it. It filters locally too, for the

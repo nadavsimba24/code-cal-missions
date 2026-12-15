@@ -107,7 +107,10 @@ const ROWS=[
 
 const STUBS=['st','customColumns','Paged','ADV_DATES','meId','statusKeyOf','priorityKeyOf',
              'advDay','advSpan','loadedRows','boardStatusList','boardPriorityList',
-             'boardPeople','statusColOpts','advPickedAll','esc'];
+             'boardPeople','statusColOpts','advPickedAll','esc',
+             // the server's list of who a people column holds, for a paged
+             // board; absent here, so the rows in hand answer (colAssigned)
+             'PeopleInUse'];
 
 function world({rows=ROWS, cols=[LINK,MIR], perms={}, picked=[]}={}){
   const st={board:{id:1,name:'עבודות',tasks:rows.slice(),columns:cols,item_count:rows.length,
@@ -121,7 +124,7 @@ function world({rows=ROWS, cols=[LINK,MIR], perms={}, picked=[]}={}){
     st, ()=>cols, {on:false}, [], ()=>1,
     t=>t.status||null, t=>t.priority||null, v=>v||null, ()=>null,
     ()=>rows, ()=>[], ()=>[], ()=>[], ()=>[],
-    id=>picked.filter(p=>p.field===id), s=>String(s));
+    id=>picked.filter(p=>p.field===id), s=>String(s), undefined);
 }
 
 let pass=0,fail=0;

@@ -58,7 +58,8 @@ function world(){
     board:{id:1, col_perms:{}, members:[{id:3}],
       columns:[{id:'col_a', type:'status', title:'שלב',
                 options:[{label:'בעבודה',color:'#fdab3d'},{label:'תקוע',color:'#e2445c'}]}],
-      tasks:[]},
+      // דנה is on an item — a people column offers only who it holds
+      tasks:[{id:51, assignees:[{id:3}], custom_fields:{}}]},
     users:[{id:3,name:'דנה'}], me:{id:3}, colSort:null,
     filters:{q:'',people:[],status:'',priority:'',sort:'',links:{col:'',mode:'',item:0},adv:null,advIds:null},
   };
@@ -70,7 +71,9 @@ function world(){
     remove(c){ if(c==='open')log.ctl._open=false; }}};
   const names = ['advFields','advColHidden','advColGone','customColumns','advCount','advPicked','advPickedAll',
                  'advSetPicked','advToggle','advFilterRoot','advLegacyPicks','advDropLegacy',
-                 'advChoices','advPersonLabel','boardPeople','statusColOpts','advToAst'];
+                 'advChoices','advPersonLabel','boardPeople','statusColOpts','advToAst',
+                 // who a people column offers is who it holds (colAssigned → advCell)
+                 'colAssigned','advCell'];
   const body = names.map(grab).join('\n') + '\n'
     + konst('advOwnGroup') + '\n' + konst('advField') + '\n' + konst('ADV_OPS') + '\n'
     + konst('ADV_KINDS') + '\n' + konst('advOps') + '\n' + konst('advOpArity') + '\n'
@@ -79,7 +82,7 @@ function world(){
     'st','esc','showModal','closeModals','document','refreshToolbar','renderView',
     'advAskServer','toast','boardStatusList','boardPriorityList','filterMode','STATUS_OPTS',
     'advMatch','advIcon','avatarInner','Paged','togglePop','Views',
-    'openCellPop','closeCellPops',
+    'openCellPop','closeCellPops','meId',
     body + '\n' + advObject() + '\nreturn Adv;')(
     st,
     x => String(x==null?'':x),
@@ -116,7 +119,8 @@ function world(){
       log.pop={anchor,html,cls,btns};
       return {querySelectorAll:()=>btns, querySelector:()=>null};
     },
-    ()=>{ log.popClosed=(log.popClosed||0)+1; });
+    ()=>{ log.popClosed=(log.popClosed||0)+1; },
+    () => 3);
   /* The panel's own half of the same tree. advChanged is the redraw-and-ask
      step, which is not what these checks are about — they are about the two
      doors opening on one filter. */

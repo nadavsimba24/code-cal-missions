@@ -49,7 +49,9 @@ const api = new Function('st','meId','customColumns','boardStatusList','boardPri
   engine + `
   return {ADV_OPS, ADV_DATES, advOps, advOpArity, advSpan, advIso, advFields, advField,
           advChoices, advCell, advRuleMatch, advMatch, advCount};`)(
-  {board:{columns:COLUMNS}},
+  /* one item, on which רינה (ME) is the אחראי — a person is offered only
+     where the column holds them (see PeopleInUse), and דנה holds nothing */
+  {board:{columns:COLUMNS, tasks:[{id:91, assignees:[{id:ME}], custom_fields:{}}]}},
   ()=>ME,
   ()=>COLUMNS,
   ()=>STATUSES.map(s=>({key:s.key,he:s.he})),
@@ -162,6 +164,11 @@ const m = (t,field,op,v,v2) => advRuleMatch(t,{field,op,v,v2});
   ck('nobody assigned is ריק', m(item({people:[]}),'assignees','empty'));
   ck('[אני] is offered first, above the names',
      advChoices(advField('assignees'))[0].v==='me');
+  ck('only the people the column holds are offered — a member with no items is not',
+     advChoices(advField('assignees')).map(c=>c.v).join(',')==='me,7',
+     advChoices(advField('assignees')).map(c=>c.v).join(','));
+  ck('a person a rule already names is still offered, marked as gone',
+     advChoices(advField('assignees'),'8').some(c=>c.v==='8'&&c.gone));
 }
 
 // ── dates, fixed and dynamic ──────────────────────────────────────────────

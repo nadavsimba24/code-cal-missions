@@ -10567,8 +10567,11 @@ function advChoices(f,cur){
     // "(דינמי)" because it is not a person: it resolves to whoever is looking,
     // which is the whole reason to pick it over one's own name — and a filter
     // that travels inside a saved view means the person who OPENS it
-    const out=[{v:'me',label:'אני (דינמי)'}]
-      .concat(boardPeople().map(u=>({v:String(u.id),label:u.name||''})));
+    // only the people this column holds (PeopleInUse) — see colFilterChips
+    const used=new Set(((typeof PeopleInUse!=='undefined')?PeopleInUse.ids(f):colAssigned(f))), me=meId();
+    const out=((me&&used.has(me))||cur==='me'?[{v:'me',label:'אני (דינמי)'}]:[])
+      .concat(boardPeople([...used]).filter(u=>used.has(u.id))
+        .map(u=>({v:String(u.id),label:(u.name||'')+(u.is_active===false?' · משתמש לא פעיל':'')})));
     if(cur!=null && cur!=='' && !out.some(o=>o.v===String(cur)))
       out.push({v:String(cur), label:advPersonLabel(cur), gone:true});
     return out;
@@ -11014,7 +11017,10 @@ function colFilterChips(f){
   if(f.id==='priority') return boardPriorityList().map(v=>({op:'eq',v:v.key,label:v.he,color:v.c}));
   if(K==='people'){
     const me=meId();
-    const mine=me?[{op:'has',v:'me',label:'אני',color:'var(--primary)',av:{id:me}}]:[];
+    // "אני" only where the person looking is on this column's items — or a
+    // rule already picks it, and then it stays to be switched off
+    const meUsed=me&&(((typeof PeopleInUse!=='undefined')?PeopleInUse.ids(f):colAssigned(f)).includes(me)||advPickedAll(f.id).some(p=>p.v==='me'));
+    const mine=meUsed?[{op:'has',v:'me',label:'אני',color:'var(--primary)',av:{id:me}}]:[];
     // whoever a rule already names comes with the list, even if they have since
     // left the board — see the note on advPeopleOptions
     const named=advPickedAll(f.id).map(p=>p.v).filter(v=>v!=='me').map(Number).filter(n=>!isNaN(n));
@@ -11036,7 +11042,14 @@ function colFilterChips(f){
        that comes back. They are marked rather than hidden — a chip that
        silently names a deactivated account would read as a colleague who
        simply has no items. */
-    const people=boardPeople(named.concat(colAssigned(f)))
+    /* …and nobody else. Only the people this column holds on the board's
+       items are offered (PeopleInUse), plus whoever a rule already names —
+       a lit chip must stay on screen to be switched off, even once the last
+       item carrying that person has changed. boardPeople keeps the board's
+       own order and marks a deactivated account. */
+    const used=((typeof PeopleInUse!=='undefined')?PeopleInUse.ids(f):colAssigned(f)), offer=new Set(named.concat(used));
+    const people=boardPeople([...offer])
+      .filter(u=>offer.has(u.id))
       .filter(u=>!me||u.id!==me||named.includes(u.id));
     return mine.concat(people.map(u=>({op:'has',v:u.id,label:u.name||'',color:'',
                                        av:u, off:u.is_active===false})));
@@ -11090,8 +11103,8 @@ function advMirrorValues(f){
    Top-level items only, because that is what the filter answers about: a
    sub-item is shown under the parent that matched, so a person who appears
    only on sub-items would be a chip that returns nothing. On a board the
-   server is paging, this sees the page — the same limit every count in this
-   panel has. */
+   server is paging, this sees the page — which is why the filters ask
+   PeopleInUse, below, and not this directly. */
 function colAssigned(f){
   const out=new Set();
   /* The rows in hand, which past the threshold is the page Paged holds — the
@@ -11104,6 +11117,59 @@ function colAssigned(f){
     (advCell(t,f)||[]).forEach(id=>{const n=Number(id); if(!isNaN(n))out.add(n);}));
   return [...out];
 }
+/* ===== The people a column actually holds — what its filter offers =====
+   "בסינון עמודת אנשים שיופיעו כאפשרות רק הערכים שנעשה בהם שימוש בפועל".
+   Both filters used to offer every member of the board under every people
+   column: a column filled in for three people listed forty names, and
+   thirty-seven of them were chips that emptied the board.
+
+   On a board the browser holds whole, the rows answer it (colAssigned). On a
+   paged board they cannot — the browser holds one page, and a person whose
+   items are all on page six would not be offered — so the server is asked
+   (/people-in-use), over every item this person may see. Until that answer
+   arrives the page in hand stands in, and the open panel or builder is drawn
+   again when it does. Asked again after 30s, so a person just assigned shows
+   up without reloading the board, and not on every chip click.
+
+   Its callers reach it through a typeof with colAssigned as the fallback:
+   the filter harnesses lift colFilterChips and advChoices on their own, and
+   a board held whole answers the same either way. */
+const PeopleInUse={
+  board:null, cols:null, at:0, pending:null,
+  ids(f){
+    if(typeof filterMode!=='function'||filterMode()!=='server') return colAssigned(f);
+    const bid=st.board&&st.board.id;
+    const have=this.board===bid&&this.cols;
+    if(!have||Date.now()-this.at>30000) this.fetch(bid);
+    if(!have) return colAssigned(f);
+    /* …together with the page in hand: someone assigned a moment ago on a
+       row on screen is offered now, not when the answer is next asked for */
+    const out=new Set((this.cols[f.id]||[]).map(Number).filter(n=>!isNaN(n)));
+    colAssigned(f).forEach(n=>out.add(n));
+    return [...out];
+  },
+  fetch(bid){
+    if(bid==null||this.pending===bid)return;
+    this.pending=bid;
+    api('/api/boards/'+bid+'/people-in-use').then(r=>{
+      if(!st.board||st.board.id!==bid)return;      // the board changed meanwhile
+      this.board=bid; this.cols=(r&&r.columns)||{}; this.at=Date.now();
+      this.redrawOpen();
+    }).catch(()=>{}).finally(()=>{ if(this.pending===bid)this.pending=null; });
+  },
+  /* Not while somebody is typing in it: the panel's "מכיל…" box and the
+     builder's values keep what was typed only on change, and a redraw under
+     the cursor would throw the half-typed words and the focus away. The
+     answer is cached either way; the next redraw shows it. */
+  redrawOpen(){
+    const ae=document.activeElement;
+    const typing=el=>!!(el&&ae&&ae!==document.body&&el.contains(ae));
+    const ctl=document.getElementById('ctl-arrange');
+    if(ctl&&ctl.classList.contains('open')&&!typing(ctl))renderPop('arrange');
+    const adv=document.getElementById('adv-body');
+    if(typeof Adv!=='undefined'&&Adv.draft&&adv&&!typing(adv))Adv.redraw();
+  },
+};
 // ריק / אינו ריק — asked of every column, and the only thing a number column
 // can be asked from a list of values
 const COL_EMPTY_CHIPS=[{op:'filled',label:'אינו ריק',color:''},{op:'empty',label:'ריק',color:''}];
