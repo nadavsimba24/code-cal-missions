@@ -29058,6 +29058,8 @@ async function saveColumns(cols, confirm){
     const mirSig=cs=>JSON.stringify((cs||[]).filter(c=>c.type==='mirror')
       .map(c=>[c.id,(c.mirror_of||{}).connect,(c.mirror_of||{}).field]));
     const mirBefore=mirSig(st.board.columns);
+    const idCols=cs=>new Set((cs||[]).filter(c=>c.type==='item_id').map(c=>String(c.id)));
+    const idBefore=idCols(st.board.columns);
     const r=await api('/api/boards/'+st.board.id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:withMe(body)});
     st.board.columns=r.columns;
     /* The server keeps an allow-list of column types and drops anything it does
@@ -29069,10 +29071,16 @@ async function saveColumns(cols, confirm){
     const lost=[...new Set(cols.map(c=>c.type).filter(t=>{
       const i=got.indexOf(t); if(i<0)return true; got.splice(i,1); return false;}))];
     if(lost.length) toast('השרת לא מכיר את סוג העמודה: '+lost.join(', ')+' — ייתכן שהוא לא עודכן');
-    // adding a "מזהה פריט" column issues an identifier to every item already on
-    // the board, so the loaded items have to be refreshed to show them
-    if((r.columns||[]).some(c=>c.type==='item_id')
-       || mirSig(r.columns)!==mirBefore) await refreshBoardItems();
+    /* Adding a "מזהה פריט" column issues an identifier to every item already
+       on the board, so the loaded items have to be refreshed to show them —
+       but only when one was ADDED. This used to ask whether the board had an
+       item-id column at all, so on such a board every column added or deleted
+       reloaded every row; past the paging threshold that empties the board
+       before the first page comes back, and the scroll offset renderView puts
+       back has nothing to land on — the board jumped back to its start on
+       each column change. */
+    const idAdded=[...idCols(r.columns)].some(id=>!idBefore.has(id));
+    if(idAdded || mirSig(r.columns)!==mirBefore) await refreshBoardItems();
     renderView();
     return true;
   }catch(e){

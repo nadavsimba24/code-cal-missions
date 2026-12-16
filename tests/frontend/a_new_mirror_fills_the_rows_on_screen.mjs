@@ -51,4 +51,15 @@ await check('pointing a mirror at another field reloads the rows',
 await check('renaming a mirror does not', [conn, mir], [conn, {...mir, title:'אחר'}], false);
 await check('adding a text column does not', [conn, mir], [conn, mir, txt], false);
 
+/* The same rule for a "מזהה פריט" column: adding one issues an identifier to
+   every item, so the rows are fetched again — but a board that merely HAS
+   one used to reload every row on every column added or deleted, and past
+   the paging threshold that emptied the board and threw the reader back to
+   its start each time. */
+const iid = {id:'i1', type:'item_id', title:'מזהה פריט'};
+await check('adding an item-id column reloads the rows', [txt], [txt, iid], true);
+await check('adding a column beside an item-id column does not', [iid], [iid, txt], false);
+await check('deleting a column beside an item-id column does not', [iid, txt], [iid], false);
+await check('deleting the item-id column itself does not', [iid, txt], [txt], false);
+
 process.exit(fails ? 1 : 0);
