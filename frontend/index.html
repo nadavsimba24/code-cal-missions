@@ -10490,6 +10490,20 @@ function advFields(){
     if(advColHidden(c.id)) return;
     out.push({id:String(c.id), label:c.title||'עמודה', kind, col:c});
   });
+  /* In the order the board draws them. The list came out built-ins first and
+     then the custom columns in the order they were created, so a column the
+     admin had just added and dragged to second place was still offered last,
+     under every other — the filter and the board disagreed about the board.
+     The same rank as _orderedColumns: col_order where it names the column,
+     the list's own order where it does not, and "שם הפריט" (the board's
+     'item') always first — a new rule starts on advFields()[0]. */
+  const order=((st.board&&st.board.col_order)||[]).map(String);
+  if(order.length){
+    const rank=f=>{ const i=order.indexOf(f.id); return i<0?1e6:i; };
+    const rest=out.slice(1).map((f,i)=>[f,i])
+      .sort((a,b)=>(rank(a[0])-rank(b[0]))||(a[1]-b[1])).map(x=>x[0]);
+    return [out[0]].concat(rest);
+  }
   return out;
 }
 /* Has this column been taken off the board? col_hidden is what the header's

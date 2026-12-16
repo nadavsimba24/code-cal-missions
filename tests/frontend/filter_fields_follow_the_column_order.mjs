@@ -1,0 +1,58 @@
+/* The filter offers the board's columns in the order the board draws them.
+
+   advFields() is the one list both the toolbar's filter panel and the
+   advanced builder are built from, and it came out built-ins first and then
+   the custom columns in the order they were CREATED. A column added to the
+   board and dragged to second place was still offered last — the filter and
+   the board disagreed about what the board looks like.
+
+   Pinned: col_order decides; "שם הפריט" stays first whatever col_order says,
+   because a new rule starts on advFields()[0]; a column col_order does not
+   name keeps its place after the named ones; a board with no col_order keeps
+   the old order.
+
+   Driven by tests/test_advanced_filter.py. */
+import fs from 'fs';
+import path from 'path';
+import {fileURLToPath} from 'url';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const src = fs.readFileSync(path.join(ROOT,'frontend','index.html'),'utf8');
+
+const from = src.indexOf('const ADV_KINDS = {');
+const to   = src.indexOf('const IS_ITEM_ID=');
+if(from<0||to<0||to<from) throw new Error('the advanced-filter engine is no longer where this can read it');
+const engine = src.slice(from, to);
+
+const COLUMNS = [
+  {id:'c_old', title:'ישנה',  type:'text'},
+  {id:'c_num', title:'מספר',  type:'number'},
+  {id:'c_new', title:'חדשה',  type:'text'},     // created last
+];
+const st = {board:{columns:COLUMNS, tasks:[], col_order:[]}};
+const {advFields} = new Function('st','meId','customColumns','boardStatusList','boardPriorityList',
+  'boardPeople','statusColOpts','statusKeyOf','priorityKeyOf',
+  engine + `\n  return {advFields};`)(
+  st, ()=>1, ()=>COLUMNS, ()=>[], ()=>[], ()=>[], ()=>[], x=>x, x=>x);
+
+let fails = 0;
+function check(label, order, want){
+  st.board.col_order = order;
+  const got = advFields().map(f=>f.id).join(',');
+  const ok = got === want.join(',');
+  console.log(`${ok?'ok  ':'FAIL'} ${label}${ok?'':`\n     got  ${got}\n     want ${want.join(',')}`}`);
+  if(!ok) fails++;
+}
+
+check('a board with no column order keeps the old one', [],
+  ['title','status','priority','assignees','due','c_old','c_num','c_new']);
+check('a new column dragged to second place is offered second',
+  ['item','c_new','assignees','status','priority','due','c_old','c_num'],
+  ['title','c_new','assignees','status','priority','due','c_old','c_num']);
+check('the item name stays first even where the order puts it elsewhere',
+  ['c_num','item','due','c_old','c_new','status','priority','assignees'],
+  ['title','c_num','due','c_old','c_new','status','priority','assignees']);
+check('a column the order does not name comes after the named ones, in its own place',
+  ['item','c_num','status'],
+  ['title','c_num','status','priority','assignees','due','c_old','c_new']);
+
+process.exit(fails ? 1 : 0);

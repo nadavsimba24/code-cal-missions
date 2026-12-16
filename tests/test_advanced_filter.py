@@ -119,6 +119,19 @@ def test_the_engine_and_the_builder_behave():
     assert r.returncode == 0, "\n" + r.stdout + r.stderr
 
 
+def test_the_filter_offers_columns_in_the_order_the_board_draws_them():
+    """Driven harness: tests/frontend/filter_fields_follow_the_column_order.mjs.
+
+    A column added and dragged to second place was offered last in both the
+    filter panel and the advanced builder, in the order it was created."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    h = ROOT / "tests" / "frontend" / "filter_fields_follow_the_column_order.mjs"
+    r = subprocess.run([node, str(h)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, "\n" + r.stdout + r.stderr
+
+
 def test_the_specs_own_example_is_expressible():
     """"(Group A: Status=Done AND Date=This Week) OR (Group B: Priority=High)"
 
