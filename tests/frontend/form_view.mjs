@@ -899,6 +899,19 @@ apiFail=null; apiHold=null;
   FORMS[g.id].public_token=null; FORMS[g.id].public_url=null;
   await Views.load(); await FE.open(g.id, g.view_id); await sleep();
 
+  /* Nothing to fill in, nothing to publish: the server refuses it, and the
+     dialog says so instead of offering a button that would be refused. */
+  FE.share();
+  ck('a form with no question is not offered publishing',
+     !/FormEditor\.setStatus\('PUBLISHED'\)/.test(modalHTML));
+  ck('…and is told why', /שאלה אחת לפחות למילוי/.test(modalHTML));
+  await FE.addQuestion('c_a'); await sleep();
+  FE.form.components[FE.form.components.length-1].visible=false;
+  FE.share();
+  ck('…nor is one whose only question is hidden',
+     !/FormEditor\.setStatus\('PUBLISHED'\)/.test(modalHTML));
+  FE.form.components[FE.form.components.length-1].visible=true;
+
   FE.share();
   ck('a draft has no link to show', !/id="fv-link"/.test(modalHTML));
   ck('…and says where one comes from', /הקישור נוצר עם הפרסום הראשון/.test(modalHTML));

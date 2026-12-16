@@ -5375,14 +5375,30 @@ def update_form_view(form_id: int, data: dict, user_id: int = Depends(current_us
                 # withdrawing one takes it away from whoever is mid-answer.
                 _form_need(role, FORM_EXPOSE_ROLE)
                 if want == "PUBLISHED":
+                    questions = db.query(FormComponent).filter(
+                        FormComponent.form_id == f.id,
+                        FormComponent.kind == "question").all()
+                    # A form with nothing to fill in is not a form. Without a
+                    # question that is shown and still bound to a field of the
+                    # board, a published link opens on a title and a send
+                    # button, and every press of it makes an empty record —
+                    # named after the form, since nothing else names it. So at
+                    # least one is required at the publish: a heading or a
+                    # paragraph is not one, a hidden question is not asked,
+                    # and a question whose column was deleted is not asked
+                    # either (_form_public_json leaves it out).
+                    if not any(c.visible is not False
+                               and _form_col_type(b, c.field_key) is not None
+                               for c in questions):
+                        raise HTTPException(
+                            400, "אי אפשר לפרסם טופס בלי שאלה אחת לפחות למילוי — "
+                                 "הוסיפו שאלה המקושרת לשדה בלוח, או הציגו שאלה מוסתרת")
                     # A required question nobody can answer is a form nobody
                     # can send. Refused at the publish, which is the last
                     # moment it is still cheap: the alternative is a live
                     # form that fails every submission with "שדה חובה" for a
                     # question the respondent was never shown.
-                    dead = [c for c in db.query(FormComponent).filter(
-                                FormComponent.form_id == f.id,
-                                FormComponent.kind == "question").all()
+                    dead = [c for c in questions
                             if c.required and c.visible is not False
                             and _form_col_type(b, c.field_key) is None]
                     if dead:

@@ -64,6 +64,9 @@ def test_two_forms_on_one_board_keep_separate_questions_and_order(client):
     # then it is that form's alone
     assert short["public_token"] is None and long_["public_token"] is None
     for f in (short, long_):
+        # a form is published with something to fill in, or not at all
+        assert _save(client, f["id"], components=[
+            {"kind": "question", "field_key": "title", "label": "נושא"}]).status_code == 200
         assert _save(client, f["id"], status="PUBLISHED").status_code == 200
     tok = {f["id"]: client.get(f"/api/forms/{f['id']}", headers=AS(ADMIN)).json()
            for f in (short, long_)}
@@ -393,6 +396,9 @@ def test_publishing_stamps_who_and_when_and_picks_a_landing_group(client):
     bid = _board(client, "פרסום")
     f = _form(client, bid)
     assert f["status"] == "DRAFT" and f["published_at"] is None
+    # a form is published with something to fill in, or not at all
+    assert _save(client, f["id"], components=[
+        {"kind": "question", "field_key": "title", "label": "נושא"}]).status_code == 200
     r = _save(client, f["id"], status="PUBLISHED")
     assert r.status_code == 200, r.text
     got = r.json()

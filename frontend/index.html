@@ -34313,6 +34313,11 @@ const FormEditor={
     const live=f.status==='PUBLISHED';
     const url=f.public_url?(location.origin+f.public_url):'';
     const admin=st.board&&st.board.my_role==='admin';
+    /* Nothing to fill in, nothing to publish — the server refuses it
+       (update_form_view), and the dialog says so before the button is
+       pressed rather than after. Only the PUBLISH is held back: a live form
+       can still be switched off whatever it holds. */
+    const empty=!live && !this.hasAnswerable();
     showModal(`<h2><i class="fa-solid fa-share-nodes" style="color:var(--primary)"></i> פרסום ושיתוף</h2>
       <div class="mbody">
         <div class="fv-share-state">מצב הטופס:
@@ -34343,12 +34348,23 @@ const FormEditor={
                הקישור נוצר עם הפרסום הראשון, ונשאר אותו קישור גם אם הטופס יושבת ויופעל שוב.</div>`}
       </div>
       <div class="mfoot">
-        ${admin
+        ${admin&&empty
+          ? `<span class="fv-note fv-pub-empty" role="status"><i class="fa-solid fa-triangle-exclamation"></i>
+               אי אפשר לפרסם טופס בלי שאלה אחת לפחות למילוי. הוסיפו שאלה, או הציגו שאלה מוסתרת.</span>`
+          : admin
           ? `<button class="btn btn-primary" onclick="FormEditor.setStatus('${live?'DISABLED':'PUBLISHED'}')">
                <i class="fa-solid ${live?'fa-circle-pause':'fa-paper-plane'}"></i> ${live?'השבתת הטופס':'פרסום הטופס'}</button>`
           : `<span class="fv-note">רק מנהל הלוח יכול לפרסם או להשבית.</span>`}
         <button class="btn btn-ghost" onclick="closeModals()">סגירה</button>
       </div>`);
+  },
+
+  /* Is there one question a respondent would actually be asked? Shown, and
+     still bound to a field of the board — the server's rule at the publish,
+     read off the same local model the canvas draws. */
+  hasAnswerable(){
+    return ((this.form&&this.form.components)||[]).some(c=>
+      c.kind==='question' && c.visible!==false && !!this.fieldOf(c.field_key));
   },
 
   async setAccess(access){

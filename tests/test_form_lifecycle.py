@@ -84,6 +84,7 @@ def test_the_address_is_minted_at_the_first_publish_and_then_kept(client, admin_
     f = _form(client, bid, admin_id)
     assert f["public_token"] is None and f["public_url"] is None
 
+    _ask(client, f["id"], admin_id)          # nothing to fill in, nothing to publish
     tok = _publish(client, f["id"], admin_id)
     assert tok and len(tok) == 32
     assert _get(client, f["id"], admin_id)["public_url"] == "/forms/" + tok
@@ -329,6 +330,7 @@ def test_disabling_keeps_the_form_and_everything_it_collected(client, admin_id):
 def test_publishing_stamps_who_and_when(client, admin_id):
     bid = _board(client, admin_id, "חותמת")
     f = _form(client, bid, admin_id)
+    _ask(client, f["id"], admin_id)          # nothing to fill in, nothing to publish
     _publish(client, f["id"], admin_id)
     got = _get(client, f["id"], admin_id)
     assert got["published_at"] and got["published_by"] == admin_id
@@ -388,3 +390,74 @@ def test_the_rate_limit_is_the_last_thing_between_a_public_form_and_a_flood(
     assert codes == [200, 200, 200, 429, 429], codes
     assert len([t for t in _titles(client, bid) if t.startswith("פנייה ")]) == 3
     cityos_main._form_hits.clear()
+
+
+# ── אין פרסום בלי שאלה ───────────────────────────────────────────────
+
+def _drop_column(client, bid, admin_id, col_id):
+    cols = [dict(c) for c in client.get(f"/api/boards/{bid}").json()["columns"]
+            if c["id"] != col_id]
+    return client.patch(f"/api/boards/{bid}",
+                        json={"actor_id": admin_id, "columns": cols,
+                              "confirm_columns": [col_id]})
+
+
+def test_a_form_with_nothing_to_fill_in_cannot_be_published(client, admin_id):
+    """At least one question a respondent is actually asked — shown, and
+    bound to a field the board still has. Without one, a published link is a
+    title and a send button, and every press of it is an empty record."""
+    bid = _board(client, admin_id, "בלי שאלות")
+    f = _form(client, bid, admin_id)
+
+    r = _set(client, f["id"], admin_id, status="PUBLISHED")
+    assert r.status_code == 400 and "שאלה אחת לפחות" in r.json()["detail"]
+
+    # a heading and a paragraph are words, not questions
+    for kind in ("heading", "text"):
+        assert client.post(f"/api/forms/{f['id']}/components",
+                           json={"kind": kind, "content": "ברוכים הבאים"},
+                           headers=AS(admin_id)).status_code == 200
+    assert _set(client, f["id"], admin_id, status="PUBLISHED").status_code == 400
+
+    # a hidden question is not asked
+    q = _ask(client, f["id"], admin_id, visible=False)
+    assert _set(client, f["id"], admin_id, status="PUBLISHED").status_code == 400
+
+    # shown, it is — and the form publishes
+    assert client.patch(f"/api/forms/{f['id']}/components/{q['id']}",
+                        json={"visible": True}, headers=AS(admin_id)).status_code == 200
+    r = _set(client, f["id"], admin_id, status="PUBLISHED")
+    assert r.status_code == 200, r.text
+    assert _get(client, f["id"], admin_id)["status"] == "PUBLISHED"
+
+
+def test_a_question_whose_column_was_deleted_does_not_count(client, admin_id):
+    bid = _board(client, admin_id, "שדה שנמחק")
+    cols = [dict(c) for c in client.get(f"/api/boards/{bid}").json()["columns"]]
+    cols.append({"type": "text", "title": "הערה"})
+    client.patch(f"/api/boards/{bid}", json={"actor_id": admin_id, "columns": cols})
+    cid = [c["id"] for c in client.get(f"/api/boards/{bid}").json()["columns"]
+           if c["title"] == "הערה"][0]
+    f = _form(client, bid, admin_id)
+    _ask(client, f["id"], admin_id, field=cid, label="הערה")
+    assert _drop_column(client, bid, admin_id, cid).status_code == 200
+    r = _set(client, f["id"], admin_id, status="PUBLISHED")
+    assert r.status_code == 400 and "שאלה אחת לפחות" in r.json()["detail"]
+    # still a draft, and never given an address
+    got = _get(client, f["id"], admin_id)
+    assert got["status"] == "DRAFT" and got["public_token"] is None
+
+
+def test_the_rule_holds_the_publish_and_not_the_switch_off(client, admin_id):
+    """A live form can always be switched off, whatever it holds by then —
+    taking a form down is never the thing to stop."""
+    bid = _board(client, admin_id, "השבתה")
+    f = _form(client, bid, admin_id)
+    q = _ask(client, f["id"], admin_id)
+    _publish(client, f["id"], admin_id)
+    # its only question hidden while it is live
+    client.patch(f"/api/forms/{f['id']}/components/{q['id']}",
+                 json={"visible": False}, headers=AS(admin_id))
+    assert _set(client, f["id"], admin_id, status="DISABLED").status_code == 200
+    # …and it does not come back until it has something to ask again
+    assert _set(client, f["id"], admin_id, status="PUBLISHED").status_code == 400

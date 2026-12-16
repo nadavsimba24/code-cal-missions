@@ -306,6 +306,11 @@ def test_publishing_and_access_are_the_admins(client, admin_id, member_id):
     _member(client, bid, admin_id, member_id, "editor")
     f = _form(client, bid, member_id)
     fid = f["id"]
+    # something to fill in, so the publish below is refused for WHO asks it
+    # and not for what the form holds
+    assert client.post(f"/api/forms/{fid}/components",
+                       json={"kind": "question", "field_key": "title", "label": "נושא"},
+                       headers=AS(member_id)).status_code == 200
     r = client.patch(f"/api/forms/{fid}", json={"status": "PUBLISHED"},
                      headers=AS(member_id))
     assert r.status_code == 403 and "מנהל הלוח" in r.json()["detail"]
