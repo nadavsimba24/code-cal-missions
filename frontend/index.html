@@ -34207,12 +34207,26 @@ const FormEditor={
   async togglePreview(){
     this.preview=!this.preview;
     this.pubDone=null;
-    if(!this.preview){ renderView(); return; }
+    /* The focus goes into the window when it opens and back to the button
+       that opened it when it closes — a dialog that leaves the focus behind
+       it, on an editor that is now inert, leaves a keyboard nowhere. */
+    if(!this.preview){
+      renderView();
+      const b=document.getElementById('fv-pv-btn'); if(b) b.focus();
+      return;
+    }
     await this.flushNow();           // preview what is saved, not what was typed
     this.pub=null; renderView();
+    const x=document.getElementById('fv-pv-x'); if(x) x.focus();
     try{ this.pub=await api('/api/forms/'+this.id+'/preview'); }
-    catch(e){ this.pub=null; toast(this.errText(e,'התצוגה המקדימה נכשלה')); }
+    catch(e){
+      this.pub=null; toast(this.errText(e,'התצוגה המקדימה נכשלה'));
+      // nothing to show — back to the editor rather than a window of spinner
+      this.preview=false;
+    }
+    if(!this.isOpen()) return;       // closed while the preview was on its way
     renderView();
+    const x2=document.getElementById('fv-pv-x'); if(x2) x2.focus();
   },
 
   /* Sending the preview. The same validation the public route runs, through
@@ -34389,12 +34403,53 @@ const FormEditor={
           <button class="btn btn-ghost" onclick="FormEditor.close()"><i class="fa-solid fa-arrow-right"></i> חזרה ללוח</button>
         </div></div></div>`;
     if(!this.form) return '';
-    return `<div class="fv-wrap">${this.barHTML()}
+    /* In preview the editor stays where it is, underneath, and is made inert
+       — not clickable, not reachable with Tab, not read out — while the
+       respondent's page is drawn as a window over it. It used to be drawn IN
+       the editor: only the middle pane changed, the question list and the
+       settings stood on either side and went on taking edits, and "תצוגה
+       מקדימה" looked exactly like the screen it was supposed to be a look
+       away from. */
+    return `<div class="fv-wrap"${this.preview?' inert':''}>${this.barHTML()}
       <div class="fv-panes">
         ${this.outlineHTML()}
         ${this.canvasHTML()}
         ${this.inspectHTML()}
-      </div></div>`;
+      </div></div>${this.preview?this.previewHTML():''}`;
+  },
+  /* The preview window: the page a respondent opens, on its own, with
+     nothing of the editor around it. Fillable and sendable, because the
+     point of a preview is to find out what the form does — including what it
+     refuses; sending runs the real validation through a door that writes
+     nothing (tryPreview). Left with "חזרה לעריכה" or Esc. */
+  previewHTML(){
+    const body=this.pub
+      ? (this.pubDone
+          ? this.thanksHTML()
+          : `<form id="fv-pform" novalidate onsubmit="event.preventDefault();FormEditor.tryPreview()">${
+              FormPaper.html(this.previewDoc(),{fill:true})}</form>`)
+      : `<div class="spin" role="status" aria-label="טוען תצוגה מקדימה"></div>`;
+    return `<div class="fv-pv" role="dialog" aria-modal="true" aria-labelledby="fv-pv-t"
+        onkeydown="FormEditor.previewKey(event)">
+      <div class="fv-pv-bar">
+        <i class="fa-solid fa-eye" aria-hidden="true"></i>
+        <span class="fv-pv-t" id="fv-pv-t">תצוגה מקדימה</span>
+        <span class="fv-pv-sub">כך רואה את הטופס מי שממלא אותו. אפשר למלא ולשלוח לבדיקה — לא נוצרת רשומה בלוח.</span>
+        <button class="btn btn-ghost fv-pv-x" id="fv-pv-x" onclick="FormEditor.togglePreview()">
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i> חזרה לעריכה</button>
+      </div>
+      <div class="fv-pv-body">${body}</div>
+    </div>`;
+  },
+  /* Esc closes the window — except where Esc already means something
+     closer to hand: inside a linked-item question it shuts that list, and
+     shutting the whole preview on the same key would throw away what was
+     filled in. */
+  previewKey(e){
+    if(e.key!=='Escape'||e.defaultPrevented) return;
+    if(e.target&&e.target.closest&&e.target.closest('.fv-connect')) return;
+    e.preventDefault();
+    this.togglePreview();
   },
 
   barHTML(){
@@ -34409,7 +34464,7 @@ const FormEditor={
       <span class="fv-badge fv-badge-${esc(f.status)}">${esc(FORM_STATUS_HE[f.status]||f.status)}</span>
       <span class="fv-save fv-save-${this.save.state}" id="fv-save" role="status" aria-live="polite"></span>
       <div class="fv-bar-sp"></div>
-      <button class="btn btn-ghost ${this.preview?'on':''}" onclick="FormEditor.togglePreview()"
+      <button class="btn btn-ghost ${this.preview?'on':''}" id="fv-pv-btn" onclick="FormEditor.togglePreview()"
               aria-pressed="${this.preview?'true':'false'}">
         <i class="fa-solid fa-eye"></i> תצוגה מקדימה</button>
       <button class="btn btn-primary" onclick="FormEditor.share()">
@@ -34476,41 +34531,25 @@ const FormEditor={
   },
 
   canvasHTML(){
-    let body;
-    if(this.preview){
-      /* Fillable, because the point of a preview is to find out what the
-         form does — including what it refuses. Submitting it runs the real
-         validation through a door that writes nothing. */
-      body=this.pub
-        ? (this.pubDone
-            ? this.thanksHTML()
-            : `<form id="fv-pform" novalidate onsubmit="event.preventDefault();FormEditor.tryPreview()">${
-                FormPaper.html(this.previewDoc(),{fill:true})}</form>`)
-        : `<div class="spin" role="status" aria-label="טוען תצוגה מקדימה"></div>`;
-    }else{
-      /* live: the controls on the canvas work. Nothing typed into them is
-         saved or sent — the canvas draws the local model, and a value put
-         into a field is not a value of anything. It is there so that
-         somebody can try their own form where they are building it, which
-         is the first thing anybody does and was the one thing they could
-         not do. The note under the canvas says exactly that. */
-      body=FormPaper.html(this.doc(),{editable:true, live:true, sel:this.sel,
-                                      fallbackTitle:this.form.name});
-    }
+    /* Always the editor's canvas: the preview is its own window over the
+       editor (previewHTML), not a different picture in this pane.
+
+       live: the controls on the canvas work. Nothing typed into them is
+       saved or sent — the canvas draws the local model, and a value put
+       into a field is not a value of anything. It is there so that
+       somebody can try their own form where they are building it, which
+       is the first thing anybody does and was the one thing they could
+       not do. The note under the canvas says exactly that. */
+    const body=FormPaper.html(this.doc(),{editable:true, live:true, sel:this.sel,
+                                          fallbackTitle:this.form.name});
     /* The click on the canvas that is not a click on a question clears the
        selection — the way back to the form's own settings, since the pane
-       shows one or the other and nothing else does. Editing only: in preview
-       there is no selection on the paper to clear, and a stray handler on a
-       page meant to be exactly what a respondent sees is the one thing a
-       preview must not have. */
-    return `<section class="fv-canvas" aria-label="תצוגת הטופס"${
-      this.preview?'':' onclick="FormEditor.bgClick(event)"'}>
+       shows one or the other and nothing else does. The preview is a window
+       of its own (previewHTML) and carries no such handler: a page meant to
+       be exactly what a respondent sees must not have one. */
+    return `<section class="fv-canvas" aria-label="תצוגת הטופס" onclick="FormEditor.bgClick(event)">
       ${body}
-      ${this.preview
-        ? `<div class="fv-note fv-preview-note"><i class="fa-solid fa-eye"></i>
-             כך רואה את הטופס מי שממלא אותו. אפשר למלא ולשלוח כאן כדי לבדוק את
-             הבדיקות — לא נוצרת רשומה בלוח. שאלות מוסתרות אינן נשלחות למשיב כלל.</div>`
-        /* The canvas is the form, and its fields WORK — see opts.live, and
+      ${/* The canvas is the form, and its fields WORK — see opts.live, and
            select() for the two faults that made "nothing here works" true
            for so long. So the note no longer claims the opposite: it invites
            trying the fields, says that nothing typed into them is kept, and
@@ -34519,7 +34558,7 @@ const FormEditor={
            The last sentence is shown only while something is selected
            (.has-sel, painted by paintSel). An instruction for a state
            somebody is not in is noise, and this note is already long. */
-        : `<div class="fv-note fv-edit-note"><i class="fa-solid fa-pen-ruler"></i>
+        `<div class="fv-note fv-edit-note"><i class="fa-solid fa-pen-ruler"></i>
              <span>זוהי תצוגת העריכה. אפשר לנסות את השדות כאן כדי לראות איך הם
              מתנהגים — מה שתמלאו אינו נשמר ואינו נשלח לשום מקום, ולחיצה על שדה
              בוחרת גם את השאלה לעריכה. לבדיקה אמיתית, כולל הבדיקות והשליחה —
@@ -35143,6 +35182,21 @@ const FormEditor={
     .fv-submit{display:inline-block;background:var(--fv-accent);color:#fff;font-weight:700;
       border-radius:7px;padding:9px 20px;font-size:.9em}
     .fv-preview-note,.fv-edit-note{margin-top:12px}
+    /* The preview window. Over the whole screen, the app's sidebar and top
+       bar included, so nothing of the editor shows around the form; under
+       the modals (150+), so "פרסום ושיתוף" or a confirmation can still open
+       above it, and under the toasts that report what sending it found. */
+    .fv-pv{position:fixed;inset:0;z-index:140;display:flex;flex-direction:column;
+      background:var(--bg)}
+    .fv-pv-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+      padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border);
+      box-shadow:0 1px 4px rgba(0,0,0,.05)}
+    .fv-pv-bar>.fa-eye{color:var(--primary)}
+    .fv-pv-t{font-weight:700;font-size:15px}
+    .fv-pv-sub{font-size:12px;color:var(--text-muted);flex:1;min-width:180px}
+    .fv-pv-x{flex:none}
+    .fv-pv-body{flex:1;overflow:auto;padding:28px 16px 40px}
+    .fv-pv-body>.spin{margin:60px auto}
     /* Said only while a question is selected — paintSel puts has-sel on the
        canvas. An instruction for a state nobody is in is noise, and this
        note is already long enough to stop being read. */

@@ -775,7 +775,10 @@ apiFail=null; apiHold=null;
                                        {id:2,kind:'question',type:'text',label:'ש'}],
                            design:FE.form.design, success:FE.form.success, token:'t'};
   ctx.renderView();
-  ck('the preview has nothing to drag', !/fv-bgrip/.test(body()));
+  /* The preview is a window of its own over the editor, which stays under it
+     inert — so "nothing to drag" is asked of the window, not of the page. */
+  const pvWin=()=>{const h=body(); const i=h.indexOf('class="fv-pv"'); return i<0?'':h.slice(i);};
+  ck('the preview has nothing to drag', !!pvWin() && !/fv-bgrip/.test(pvWin()));
   ck('…and draws the content blocks as words', /<h3[^>]*>כ<\/h3>/.test(viewHTML));
   FE.preview=false; FE.pub=null;
 }
@@ -952,9 +955,10 @@ apiFail=null; apiHold=null;
 {
   const g=await api('/api/boards/7/forms',{method:'POST',headers:{},body:'{}'});
   await Views.load(); await FE.open(g.id, g.view_id); await sleep();
-  // the canvas alone: the settings pane that follows it shows the logo too
-  const paper=()=>{const h=FE.html();
-    return h.slice(h.indexOf('fv-canvas'), h.indexOf('fv-inspect'));};
+  /* the preview window alone: the editor under it (inert) and its settings
+     pane show the logo too */
+  const paper=()=>{const h=FE.html(); const i=h.indexOf('class="fv-pv"');
+    return i<0?'':h.slice(i);};
   FE.preview=true;
   /* what the server answered WHEN the preview opened — a copy, not a
      reference to the model that is about to be edited */
@@ -1017,10 +1021,34 @@ apiFail=null; apiHold=null;
   FE.preview=true;
   FE.pub={token:'t', components:[{id:2,kind:'question',type:'text',label:'שאלה'}],
           design:FE.form.design, success:FE.form.success};
-  ck('the preview carries its own note instead', /fv-preview-note/.test(canvas())
-     && !/fv-edit-note/.test(canvas()));
+  const pvWin=()=>{const h=FE.html(); const i=h.indexOf('class="fv-pv"'); return i<0?'':h.slice(i);};
+  ck('the preview carries its own note instead', /fv-pv-sub/.test(pvWin())
+     && !/fv-edit-note/.test(pvWin()));
   ck('…and there the fields are answerable',
-     !/<input[^>]*disabled/.test(canvas()));
+     !!pvWin() && !/<input[^>]*disabled/.test(pvWin()));
+  /* "תצוגה מקדימה נראית בדיוק כמו מסך עריכה וניתנת לעריכה": the preview
+     used to replace only the middle pane, with the question list and the
+     settings still standing on either side and still taking edits. It is a
+     window now, over an editor made inert. */
+  {
+    const h=FE.html();
+    ck('the preview opens as a window of its own',
+       /class="fv-pv" role="dialog" aria-modal="true"/.test(h));
+    ck('…over an editor that cannot be used while it is open',
+       /<div class="fv-wrap" inert>/.test(h));
+    ck('…with nothing of the editor inside the window',
+       !/fv-inspect|fv-outline|fv-edit-note/.test(pvWin()));
+    ck('…and a way back named in words', /חזרה לעריכה/.test(pvWin()));
+    let closed=0; const was=FE.togglePreview; FE.togglePreview=()=>{closed++;};
+    const ev=(key,target)=>({key, target, defaultPrevented:false, preventDefault(){this.defaultPrevented=true;}});
+    FE.previewKey(ev('Escape',{closest:()=>null}));
+    ck('Esc closes it', closed===1);
+    FE.previewKey(ev('Escape',{closest:sel=>sel==='.fv-connect'?{}:null}));
+    ck('…but not from inside a linked-item list, where Esc shuts the list', closed===1);
+    FE.previewKey(ev('Enter',{closest:()=>null}));
+    ck('…and no other key does', closed===1);
+    FE.togglePreview=was;
+  }
   FE.preview=false; FE.pub=null; await settle();
 }
 

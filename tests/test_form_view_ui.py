@@ -322,8 +322,13 @@ def _paper():
 def test_one_renderer_draws_the_editor_the_preview_and_the_published_form():
     paper, editor = _paper(), _editor()
     canvas = editor[editor.index("canvasHTML(){"):editor.index("optionsFor(key, type){")]
-    assert canvas.count("FormPaper.html(") == 2, \
+    # the preview is its own window over the editor (previewHTML), drawn by
+    # the same renderer from the published shape
+    window = editor[editor.index("previewHTML(){"):editor.index("previewKey(e){")]
+    assert canvas.count("FormPaper.html(") == 1 and window.count("FormPaper.html(") == 1, \
         "the editor and the preview are not drawn by the same function"
+    assert "this.previewDoc()" in window, \
+        "the preview draws something other than the published projection"
     assert "this.doc()" in canvas, \
         "the editor draws from its own shape instead of the published one"
     # the editor's working copy is normalised INTO the published shape
