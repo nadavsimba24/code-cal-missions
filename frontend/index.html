@@ -26187,6 +26187,15 @@ async function setCell(taskId,colId,value){
   const moved=applyWriteEcho(findAnyTask(taskId),res,colId);
   if(moved && !(typeof Live!=='undefined' && Live.busy()))
     refreshRow(taskId,!!(st.colSort&&moved.includes(st.colSort.key)),colId);
+  /* A rule ran on this write — "כאשר «סטטוס הבהרות» משתנה ל…, העבר את
+     הפריט לקבוצה". The answer carries the row's cells and group, but this
+     path never read the group, and nothing a rule did beyond them; the rest
+     was left to the live stream's automation.ran, which on a paged board
+     refetches the board and not the rows on screen, so the item sat in its
+     old group until F5. The server counts the rules that ran, and the row is
+     read again through the path a live change takes: swapped in place, or
+     the view redrawn when it moved. */
+  if(res && res.automations_ran>0 && typeof Live!=='undefined') Live.touch(taskId);
 }
 
 /* An address that is not an address is refused rather than stored.
@@ -26433,6 +26442,8 @@ async function setField(id,field,value){
     const moved=applyWriteEcho(t,res,extra?Object.keys(extra):[]);
     if(moved && st.colSort && moved.includes(st.colSort.key)) _wholeView=true;
     refreshRow(id, _wholeView || !!(t && t.group_id!==_group0), field);
+    // a rule ran — read the row again, see setCell
+    if(res && res.automations_ran>0 && typeof Live!=='undefined') Live.touch(id);
     /* The conversation panel shows the same item's name in its own header, and
        refreshRow only knows about the board behind it. Rename from the row with
        the panel open and the header kept the old name until the panel was

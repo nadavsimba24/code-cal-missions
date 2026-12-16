@@ -29114,6 +29114,12 @@ def _fire_rule(db, a, task, event, actor_id, depth=0, retry_of=None, override=""
     _emit(db, "automation.ran", board_id=a.board_id, task_id=task.id,
           automation_id=a.id, chain=(event or {}).get("chain") or "",
           event_id=(event or {}).get("id") or "")
+    # counted on the session so the write that set this off can say so in its
+    # own answer — see update_task. The live stream's automation.ran is not
+    # enough for the person who made the edit: on a paged board it refetches
+    # the board and not the rows on screen, so an item a rule had filed into
+    # another group stayed where it was until F5.
+    db.info["_automations_ran"] = db.info.get("_automations_ran", 0) + 1
     row = _log_automation_run(db, board, a, task, event, "ran", note, depth, actor_id,
                               retry_of, result=_made, started=started,
                               conditions=verdicts, attempt=tries,
@@ -35531,6 +35537,7 @@ def update_task(task_id: int, data: dict, request: Request = None,
                 _audit(db, task_id, "update", _f, _old, _new, actor)
         # ── automations ── fire on what actually changed, before the commit so a
         # rule's own writes land in the same transaction as the edit
+        _ran0 = db.info.get("_automations_ran", 0)
         for _cid, _was in _before_fields.items():
             _now = (task.custom_fields or {}).get(_cid)
             if _now != _was:
@@ -35655,6 +35662,11 @@ def update_task(task_id: int, data: dict, request: Request = None,
                # what this call raised — one edit can be several events (a
                # status AND a column AND a link), so this is a list
                "event_ids": _events}
+        # how many rules this edit set running. Anything they wrote beyond
+        # this row's group and cells (a person, a built-in status, a sub-item)
+        # is not in this answer, so a non-zero count is the client's cue to
+        # read the row again instead of waiting on the live stream
+        out["automations_ran"] = db.info.get("_automations_ran", 0) - _ran0
         # the stored cells carry a board-defined status/priority's label
         # beside the rest, and a built-in kept from this person stays out of
         # the answer to their own write as it does out of the board read
