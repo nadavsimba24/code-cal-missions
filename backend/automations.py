@@ -191,6 +191,28 @@ OPS_HE = {
 OPS_NO_VALUE = ("empty", "filled", "yes", "no", "linked", "not_linked")
 OPS_TWO_VALUES = ("between",)
 
+# ── "is one of several values" ───────────────────────────────────────────────
+# "רק אם «האם השימוע התקיים במועד?» הוא «כן» או «כן, שיחת בירור» או «התקיימה
+# שיחה עם…»" — and also "פרוטוקול ריק". The rule's one AND/OR switch cannot say
+# that: it is over the whole group, so the three answers joined by OR would
+# drag the protocol condition into the OR with them. The alternatives belong
+# INSIDE the one condition, which is where a reader puts them too.
+#
+# So the value of an "is" / "is not" on a status-kind column (status, priority,
+# dropdown — words out of a vocabulary) may be a LIST of those words instead of
+# one. "eq" holds when the cell holds any of them — for a dropdown, which itself
+# holds several, when the two share one; "ne" when it holds none of them. Only
+# those two operators and only that kind: a list for "contains", or for a
+# number, has no reading anybody agreed on, and it is refused where it is
+# written rather than guessed at every time the rule runs. A single string
+# stays exactly what it was, which is why no stored rule has to move.
+OPS_MANY_VALUES = ("eq", "ne")
+MANY_VALUES_KINDS = ("status",)
+# Each one is a word the screen offered out of the column's vocabulary; fifty is
+# more than any column here has, and a cap is what keeps a pasted list from
+# turning one condition into a thousand comparisons on every firing.
+MAX_CONDITION_VALUES = 50
+
 # The one group a rule's conditions form: all of them, or any of them. One
 # group is the whole of "אין לשלב AND ו-OR באותה קבוצה" — there is nowhere to
 # mix them.
@@ -233,6 +255,12 @@ def capabilities():
         "operator_labels": dict(OPS_HE),
         "operators_without_value": list(OPS_NO_VALUE),
         "operators_with_two_values": list(OPS_TWO_VALUES),
+        # the operators whose value may be a LIST of words ("הוא אחד מ…"), the
+        # kinds of column that offers it on, and how many words one may hold —
+        # served so the multi-select is offered exactly where save accepts it
+        "operators_with_many_values": list(OPS_MANY_VALUES),
+        "many_values_kinds": list(MANY_VALUES_KINDS),
+        "max_condition_values": MAX_CONDITION_VALUES,
         # the kinds of column whose value may be a second COLUMN rather than a
         # fixed value. Served rather than assumed by the screen, for the same
         # reason the rest of this is: a comparison the engine would refuse must
@@ -752,6 +780,9 @@ CONDITIONS = {
     "column_is_not":   {"text": "העמודה {column} אינה {value}", "type": "column",
                         "label": "ערך"},
 }
+# A column condition whose value is a list and which holds when the cell holds
+# none of it (see OPS_MANY_VALUES and condition_text)
+COLUMN_NONE_OF_TEXT = "הערך בעמודה {column} אינו אחד מ: {value}"
 
 # Pairs that cannot both hold, and kinds that take one value at a time — two of
 # those with different values is the same impossibility. Refused when the rule
@@ -786,6 +817,20 @@ def condition_text(kind, shown=None):
     if spec["type"] == "column":
         parts = shown if isinstance(shown, dict) else {}
         text = spec["text"]
+        many = parts.get("values")
+        if isinstance(many, list) and many:
+            # A list reads as the alternatives it is. Whether it is "any of
+            # them" or "none of them" is the operator and the condition's own
+            # negation together — "אינה" over "אינו שווה" is "is one of" again —
+            # and each gets the sentence a person would say: "היא «א» או «ב»",
+            # or "אינו אחד מ: «א» או «ב»" (said of the value in the column, so
+            # the Hebrew agrees with what is being denied). Joined by "או" in
+            # both, never by a comma: a label may hold a comma of its own —
+            # «כן, שיחת בירור» — and "«כן», «כן, שיחת בירור»" read unquoted is
+            # three answers where there are two.
+            none = (str(parts.get("op") or "eq") == "ne") != (kind == "column_is_not")
+            text = COLUMN_NONE_OF_TEXT if none else CONDITIONS["column_is"]["text"]
+            parts = {**parts, "value": " או ".join(str(x) for x in many)}
         for slot in ("column", "value"):
             text = text.replace("{" + slot + "}", parts.get(slot) or "…")
         return text
@@ -844,6 +889,11 @@ def column_condition_value(raw):
     op = str(raw.get("op") or raw.get("operator") or default).strip()
     if op not in allowed:
         return None, f"האופרטור אינו נתמך לעמודה מסוג '{col_type}'"
+    # a LIST of values — "הוא אחד מ…" — on the one kind and the two operators it
+    # has a reading for (see OPS_MANY_VALUES). Asked before anything else looks
+    # at the value, because every path below reads it as one.
+    if isinstance(raw.get("value"), list):
+        return _cond_many_values(kind, col, col_type, op, raw.get("value"))
     out = {"col": col, "type": col_type, "op": op}
     # a mirror of several linked items: all of them, or any one of them
     if col_type == "mirror":
@@ -873,6 +923,38 @@ def column_condition_value(raw):
     if err:
         return None, err
     out["value"] = v
+    return out, None
+
+
+def _cond_many_values(kind, col, col_type, op, vals):
+    """(clean, error) for a column condition whose value is a list of words.
+
+    Refused rather than narrowed: a list on a kind or an operator that has no
+    reading for one, an empty list, and anything in it that is not a word. An
+    empty list is the incomplete condition a missing value is — "היא אחד מ…"
+    with nothing after it would quietly widen the rule, not narrow it. Each word
+    goes through the very check a single value does, so a list of one says
+    exactly what that one value would have; the same word twice is said once,
+    in the order it was chosen.
+    """
+    if kind not in MANY_VALUES_KINDS:
+        return None, "רשימת ערכים אפשרית רק בעמודת סטטוס, עדיפות או בחירה"
+    if op not in OPS_MANY_VALUES:
+        return None, "רשימת ערכים אפשרית רק עם 'שווה' או 'אינו שווה'"
+    if not vals:
+        return None, "חסר ערך בתנאי על העמודה"
+    if len(vals) > MAX_CONDITION_VALUES:
+        return None, f"אפשר לבחור עד {MAX_CONDITION_VALUES} ערכים בתנאי אחד"
+    clean = []
+    for x in vals:
+        if not isinstance(x, str):
+            return None, "ערך ברשימת הערכים אינו תקין"
+        v, err = _cond_one_value(kind, x)
+        if err:
+            return None, err
+        if v not in clean:
+            clean.append(v)
+    out = {"col": col, "type": col_type, "op": op, "value": clean}
     return out, None
 
 
@@ -1036,9 +1118,12 @@ def _impossible(conds):
     # they are both true of an item whose approved budget is 1000. What the
     # second one holds is not known until the rule runs, so nothing here can
     # call the pair impossible.
+    # A list of values is left out as well: "היא «א» או «ב»" beside "היא «א»"
+    # is one item that answers both, not two values fighting over a column.
     def _plain(c, kind):
         return (c["kind"] == kind and c["value"].get("op", "eq") == "eq"
                 and "value" in c["value"] and c["value"].get("value2") is None
+                and not isinstance(c["value"].get("value"), list)
                 and column_ref(c["value"].get("value")) is None)
 
     for col in {c["value"]["col"] for c in conds if c["kind"] in COLUMN_CONDITIONS}:

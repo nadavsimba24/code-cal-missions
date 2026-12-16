@@ -741,6 +741,17 @@ body.dash-on-board #tb-clear,body.dash-on-board #toolbar .tb-sep{display:none}
 .au-blank.filled{border-style:solid;background:var(--primary);color:#fff;border-color:var(--primary)}
 .au-blank:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .au-dot{width:11px;height:11px;border-radius:50%;flex-shrink:0;display:inline-block}
+/* A condition holding several values ("«כן» או «כן, שיחת בירור»"): one chip,
+   each value with its own colour as a dot — the chip itself cannot wear two
+   colours — ringed so a dark label colour still shows on the chip's blue. On a
+   phone the chip may take the row's width and then cuts with an ellipsis; the
+   full list is in its title (see condListBtn). */
+.au-blank.au-multi{max-width:min(100%,360px)}
+.au-multi-v{display:inline-flex;align-items:center;gap:4px}
+.au-multi-v .au-dot{width:9px;height:9px;box-shadow:0 0 0 1.5px var(--surface)}
+.au-multi-or{font-weight:400;opacity:.85}
+.au-multi-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 6px 2px;border-top:1px solid var(--border);margin-top:4px}
+.au-multi-foot small{color:var(--text-muted)}
 .au-hint{font-size:11.5px;color:var(--text-light);margin-top:9px}
 /* the once-only line under a fixed moment: wraps inside the popup rather than
    widening it past a phone's screen */
@@ -14528,7 +14539,11 @@ const Automations = {
       out.colLabel=(col&&col.title)||val.col;
       if(val.op) out.op=val.op;
       if(val.match) out.match=val.match;
-      if(val.value!==undefined){ out.v=val.value; out.label=this._condValueLabel(out,val.value); }
+      /* a status-kind column asked eq/ne may hold a list (see condTakesMany);
+         it is loaded through the same setter the picker uses, so a list of
+         one comes back as the plain string it would have been saved as */
+      if(Array.isArray(val.value)) this._setCondVals(out,val.value.map(String));
+      else if(val.value!==undefined){ out.v=val.value; out.label=this._condValueLabel(out,val.value); }
       if(val.value2!==undefined){ out.v2=val.value2; out.label2=this._condValueLabel(out,val.value2); }
       return out;
     }
@@ -14550,6 +14565,8 @@ const Automations = {
       const col=(customColumns()||[]).find(x=>String(x.id)===String(ref.col));
       return (col&&col.title)||String(ref.col);
     }
+    // several values (see condTakesMany) read as the chip reads them
+    if(Array.isArray(v)) return v.map(x=>this._condValueLabel(c,x)).join(' או ');
     const kind=(c.colType==='mirror')?'text':(ADV_KINDS[c.colType]||'text');   // see the note on ADV_KINDS.mirror
     if(kind==='people'){ const m=this.members.find(x=>x.user_id===+v); return m?m.name:String(v); }
     if(kind==='check')  return (v===true||v==='true')?'מסומן':'לא מסומן';
@@ -14667,8 +14684,10 @@ const Automations = {
          (condNeedsValue). Demanding a value here kept "צור והפעל" greyed out
          on every rule with such a condition, with nothing left on screen to
          fill in (פמ"א, "פרוטוקול ריק", 2026-12-10). */
+      /* …and a list of values with nothing ticked in it is as blank as an
+         empty string — the server calls it incomplete, so the button must */
       if(spec.type==='column') return !!c.col&&(!this.condNeedsValue(c)
-        ||(c.v!==null&&c.v!==undefined&&c.v!==''));
+        ||(c.v!==null&&c.v!==undefined&&c.v!==''&&!(Array.isArray(c.v)&&!c.v.length)));
       return !spec.type||(c.v!==null&&c.v!==undefined&&c.v!=='');
     });
     // an extra action with an empty blank is as unfinished as the sentence's own
@@ -14972,7 +14991,7 @@ const Automations = {
     const rows=list.map((c,i)=>{
       const spec=(this.conds||[]).find(x=>x.kind===c.kind)||{};
       const txt=esc(spec.label||'');
-      const valBtn=`<button class="au-blank${c.label?' filled':''}"${
+      const valBtn=Array.isArray(c.v)?this.condListBtn(c,i):`<button class="au-blank${c.label?' filled':''}" data-cv="1"${
             c.color?` style="background:${c.color};border-color:${c.color};color:#fff"`:''
           } onclick="Automations.pickCondValue(event,${i})">${
             this.condRefIcon(c.v)}${esc(c.label||spec.value_label||'ערך')}</button>`;
@@ -15034,8 +15053,64 @@ const Automations = {
     if(!c.colType) return '';
     const ops=this.capOps(c.colType);
     if(ops.length<2) return '';
+    /* "אינו שווה «כן» או «לא»" can be read as "not (yes) or no" — over a list
+       the negation is said once, over all of it, the way the engine applies it */
+    const lbl=(Array.isArray(c.v)&&(c.op||ops[0])==='ne')?'אינו אחד מ':this.opLabel(c.op||ops[0]);
     return ` <button class="au-blank filled au-op" title="מה נשאל על העמודה"
-      onclick="Automations.pickCondOp(event,${i})">${esc(this.opLabel(c.op||ops[0]))}</button>`;
+      onclick="Automations.pickCondOp(event,${i})">${esc(lbl)}</button>`;
+  },
+  /* ---- "is one of several values" ----
+     "האם השימוע התקיים במועד?" is answered yes by three labels — כן, כן, שיחת
+     בירור, התקיימה שיחה עם… — and a rule that could name only one of them had
+     to be written three times, once per label, each with its own copy of the
+     other conditions. A status-kind column (status, dropdown) asked "שווה" or
+     "אינו שווה" may therefore be given a LIST: eq holds when the cell is any of
+     them, ne when it is none. Only these operators, and only the first value —
+     a range has no list form, and a column reference is one column.
+
+     One label stays a plain string, so a rule that never ticks a second value
+     is stored exactly as before and an older server reads it unchanged; two or
+     more become a list. Which operators may carry a list is the capabilities
+     service's to say, with eq/ne standing in until it has answered — the same
+     fallback condNeedsValue makes for the operators that take no value. */
+  condManyOps(){ return ((this.caps||{}).operators_with_many_values||['eq','ne']); },
+  condTakesMany(c){
+    if(!c||!c.col||this._condSecond) return false;
+    if(c.colType==='mirror'||ADV_KINDS[c.colType]!=='status') return false;
+    const first=this.capOps(c.colType)[0]||'eq';
+    return this.condManyOps().includes(c.op||first);
+  },
+  /* The values currently chosen, as a list whatever their stored shape — a
+     column reference is not a value to tick, so it counts as none. */
+  _condVals(c){
+    if(Array.isArray(c.v)) return c.v.slice();
+    if(c.v===null||c.v===undefined||c.v===''||this.condRef(c.v)) return [];
+    return [c.v];
+  },
+  /* each chosen value with its colour, read off the column now rather than
+     kept on the condition — a rule loaded from the server carries labels only */
+  _condValItems(c){
+    const col=(customColumns()||[]).find(x=>String(x.id)===String(c.col));
+    const opts=this._condColOptions(col);
+    return this._condVals(c).map(v=>{
+      const o=opts.find(x=>String(x.v)===String(v));
+      return {v,label:o?o.label:String(v),color:(o&&o.color)||''};
+    });
+  },
+  /* The chip for a list: every value in quotes with its own colour dot, joined
+     by "או". A long list shows its first three and counts the rest — on a phone
+     the row is a third of the width a desktop gives it — and the whole list is
+     in the title and the accessible name, so nothing is hidden for good. */
+  condListBtn(c,i){
+    const items=this._condValItems(c);
+    const MAX=3, shown=items.slice(0,MAX), more=items.length-shown.length;
+    const full=items.map(x=>'«'+x.label+'»').join(' או ');
+    const inner=shown.map(x=>`<span class="au-multi-v">${
+        x.color?`<span class="au-dot" style="background:${esc(x.color)}"></span>`:''
+      }«${esc(x.label)}»</span>`).join('<span class="au-multi-or"> או </span>')
+      +(more>0?`<span class="au-multi-or"> ועוד ${more}</span>`:'');
+    return `<button class="au-blank filled au-multi" data-cv="1" title="${esc(full)}" aria-label="${esc(full)}"
+      onclick="Automations.pickCondValue(event,${i})">${inner}</button>`;
   },
   condSecondHTML(c,i){
     const two=((this.caps||{}).operators_with_two_values||['between']);
@@ -15129,6 +15204,10 @@ const Automations = {
     const c=(this._condHome().conds||[])[i]; if(!c)return;
     c.op=op;
     if(!this.condNeedsValue(c)){ c.v=null; c.label=''; c.color=''; }
+    /* a list is an answer only eq and ne know how to read — moving to another
+       operator keeps the first value, rather than sending a list the server
+       would refuse or dropping everything that was chosen */
+    else if(Array.isArray(c.v)&&!this.condTakesMany(c)) this._setCondVals(c,this._condVals(c).slice(0,1));
     c.v2=null; c.label2='';
     closeCellPops(); this.render();
   },
@@ -15417,6 +15496,7 @@ const Automations = {
         body}${this.condCmpLine(c,i)}</div>`,'row-menu-pop');
       return;
     }
+    if(kind==='status'&&this.condTakesMany(c)){ this.openCondMulti(anchor,i); return; }
     let items=[];
     if(kind==='status')      items=this._condColOptions(col);
     else if(kind==='check')  items=[{v:true,label:'מסומן'},{v:false,label:'לא מסומן'}];
@@ -15436,6 +15516,74 @@ const Automations = {
                onchange="Automations.setColCondText(${i})">`;
     body+=this.condCmpLine(c,i);
     openCellPop(anchor,`<div class="row-menu" onclick="event.stopPropagation()">${body}</div>`,'row-menu-pop');
+  },
+  /* The several-values picker (see condTakesMany). Each option is a toggle and
+     the menu stays open while they are ticked; "סיום", Escape or a click outside
+     closes it. Every tick is applied at once — the row behind the menu redraws
+     to show it, and the menu is reopened on the redrawn chip with the focus
+     back on the option just pressed, so a keyboard can go on ticking. `focusJ`
+     is that option's index, absent on the first opening. */
+  openCondMulti(anchor,i,focusJ){
+    const c=(this._condHome().conds||[])[i]; if(!c||!anchor)return;
+    const col=this._condCols().find(x=>x.id===c.col);
+    const items=this._condColOptions(col);
+    this._popItems=items;
+    const on=new Set(this._condVals(c).map(String));
+    const n=on.size;
+    let body=items.length
+      ? `<div class="rm-note">אפשר לסמן כמה ערכים — ${
+            c.op==='ne'?'הכלל יפעל אם התא אינו אף אחד מהם':'הכלל יפעל אם התא הוא אחד מהם'}</div>`
+        +items.map((it,j)=>{
+          const sel=on.has(String(it.v));
+          return `<button class="rm-item${sel?' on':''}" role="menuitemcheckbox" aria-checked="${sel}"
+              onclick="Automations.toggleCondValue(${i},${j})">
+            <span class="au-dot" style="background:${esc(it.color||'var(--border)')}"></span>
+            <span class="rm-grow">${esc(it.label)}</span>
+            ${sel?'<i class="fa-solid fa-check rm-check" aria-hidden="true"></i>':''}</button>`;}).join('')
+      : '<div class="rm-note">אין אפשרויות זמינות בעמודה הזאת</div>';
+    body+=this.condCmpLine(c,i);
+    if(items.length)
+      body+=`<div class="au-multi-foot">
+        <small>${n?(n===1?'נבחר ערך אחד':'נבחרו '+n+' ערכים'):'לא נבחר ערך'}</small>
+        <button class="btn btn-primary au-txt-ok" onclick="Automations.doneCondMulti(${i})">סיום</button>
+      </div>`;
+    const pop=openCellPop(anchor,`<div class="row-menu" onclick="event.stopPropagation()">${body}</div>`,'row-menu-pop');
+    const btns=pop?pop.querySelectorAll('.rm-item[role="menuitemcheckbox"]'):[];
+    const f=btns[focusJ===undefined?0:focusJ];
+    if(f) setTimeout(()=>f.focus(),0);
+  },
+  /* stores the chosen values in the shape the server reads: none is a blank,
+     one is the plain string it always was, two or more are a list */
+  _setCondVals(c,vals){
+    const col=(customColumns()||[]).find(x=>String(x.id)===String(c.col));
+    const opts=this._condColOptions(col);
+    const lab=v=>{ const o=opts.find(x=>String(x.v)===String(v)); return o?o.label:String(v); };
+    if(!vals.length){ c.v=null; c.label=''; c.color=''; return; }
+    if(vals.length===1){
+      const o=opts.find(x=>String(x.v)===String(vals[0]));
+      c.v=vals[0]; c.label=lab(vals[0]); c.color=(o&&o.color)||''; return;
+    }
+    c.v=vals; c.label=vals.map(lab).join(' או '); c.color='';
+  },
+  toggleCondValue(i,j){
+    const it=(this._popItems||[])[j], c=(this._condHome().conds||[])[i]; if(!it||!c)return;
+    const cur=this._condVals(c), k=cur.findIndex(v=>String(v)===String(it.v));
+    if(k>=0) cur.splice(k,1); else cur.push(it.v);
+    // kept in the column's own order, so the chip reads the same however the
+    // values were ticked; a label the column no longer has stays at the end
+    const pos=v=>{ const p=(this._popItems||[]).findIndex(x=>String(x.v)===String(v)); return p<0?1e9:p; };
+    cur.sort((a,b)=>pos(a)-pos(b));
+    this._setCondVals(c,cur);
+    this.render();
+    const row=document.querySelectorAll('.au-cond')[i];
+    const anchor=row&&row.querySelector('.au-blank[data-cv]');
+    if(anchor) this.openCondMulti(anchor,i,j); else closeCellPops();
+  },
+  doneCondMulti(i){
+    closeCellPops();
+    const row=document.querySelectorAll('.au-cond')[i];
+    const b=row&&row.querySelector('.au-blank[data-cv]');
+    if(b) b.focus();
   },
   setColCondText(i){
     const el=document.getElementById('au-cv');
@@ -17190,8 +17338,10 @@ const Automations = {
           // a side naming a second COLUMN is sent as it is: it is a reference
           // the server resolves when the rule runs, not a value to coerce
           const side=v=>this.condRef(v)||num(v);
-          if(c.v===null||c.v===undefined||c.v===''){ toast('יש להשלים את הערך בתנאי'); return; }
-          val.value=side(c.v);
+          if(c.v===null||c.v===undefined||c.v===''||(Array.isArray(c.v)&&!c.v.length)){
+            toast('יש להשלים את הערך בתנאי'); return; }
+          // several values go as the list they are — labels, never coerced
+          val.value=Array.isArray(c.v)?c.v.slice():side(c.v);
           const two=((this.caps||{}).operators_with_two_values||['between']);
           if(two.includes(c.op||'')){
             if(c.v2===null||c.v2===undefined||c.v2===''){ toast('יש להשלים את שני הערכים בתנאי'); return; }

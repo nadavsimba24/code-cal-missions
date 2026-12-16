@@ -23940,6 +23940,22 @@ def _column_cond_holds(db, task, spec):
     op = str(spec.get("op") or "eq")
     if op not in allowed:
         return None                    # the matrix no longer offers this question
+    if isinstance(spec.get("value"), list):
+        # "הוא אחד מ…": each word asked as the single "is" / "is not" it would
+        # have been, so a multi-select cell keeps its own "among them" reading
+        # and an empty cell its null semantics. "eq" holds on any of them — for
+        # a dropdown, on the cell and the list sharing one; "ne" on none, which
+        # is every "is not" holding at once. A list the save would refuse (a
+        # rule stored before a column changed kind, or edited by hand) cannot
+        # be answered, and the rule holds its fire as it does over a gone column.
+        words = [x for x in spec["value"] if isinstance(x, str) and x.strip()]
+        if (kind not in recipes.MANY_VALUES_KINDS or op not in recipes.OPS_MANY_VALUES
+                or not words):
+            return None
+        answers = [_column_cond_holds(db, task, {**spec, "value": x}) for x in words]
+        if any(a is None for a in answers):
+            return None
+        return any(answers) if op == "eq" else all(answers)
     if kind == "link":
         return _link_cond_holds(db, task, col, op, spec.get("value"))
     board = db.query(Board).filter(Board.id == task.board_id).first()
@@ -24054,6 +24070,15 @@ def _column_cond_shown(db, board, spec, quote=True):
         other = _find_col(db, board.id, ref[0]) if board else None
         return {"column": wrap(title),
                 "value": "הערך שבעמודה " + wrap((other or {}).get("title") or ref[0])}
+    if isinstance(v, list):
+        # "הוא אחד מ…": every word shown on its own, and the alternatives handed
+        # over as a list so recipes.condition_text can say "או" or "אינו אחד מ:"
+        # by the operator and the condition together. `value` is the same list
+        # read out flat, for the places that show the value half alone.
+        words = [wrap(str(x)) for x in v]
+        op = str(spec.get("op") or "eq")
+        return {"column": wrap(title), "values": words, "op": op,
+                "value": " או ".join(words)}
     if kind == "check":
         shown = "מסומן" if v else "לא מסומן"
     elif kind == "people":
@@ -31493,6 +31518,33 @@ def _check_automation_people_col(db, board_id, recipe_id, cfg):
                 raise HTTPException(400, "עמודת התאריך שנבחרה אינה קיימת בלוח")
 
 
+def _check_automation_condition_words(db, board_id, cfg):
+    """Every word in a "הוא אחד מ…" list is one the column offers.
+
+    A word the column does not have can never be in a cell, so the condition
+    would say it accepts three answers and in fact accept two — the rule
+    narrower than its own sentence, and nobody told. The same test _coerce_cell
+    holds a written status to: the column's option labels, and a column with no
+    options of its own (a priority on the board's default scale) has nothing to
+    hold the words to. A column that is gone is left to _automation_blockers,
+    which says so on the rule rather than refusing to store it.
+    """
+    for c in (cfg or {}).get(recipes.CONDITION_KEY) or []:
+        spec = c.get("value") if isinstance(c, dict) else None
+        if (not isinstance(spec, dict) or c.get("kind") not in recipes.COLUMN_CONDITIONS
+                or not isinstance(spec.get("value"), list)):
+            continue
+        col = _find_col(db, board_id, str(spec.get("col") or ""))
+        if not col:
+            continue
+        labels = [str(o.get("label") if isinstance(o, dict) else o)
+                  for o in (col.get("options") or [])]
+        bad = [w for w in spec["value"] if labels and str(w) not in labels]
+        if bad:
+            raise HTTPException(400, f"'{bad[0]}' אינו ערך מוכר בעמודה "
+                                     f"«{col.get('title') or col.get('id')}»")
+
+
 def _check_automation_person(db, board_id, cfg):
     """A rule may only name someone invited to the board.
 
@@ -31502,6 +31554,11 @@ def _check_automation_person(db, board_id, cfg):
     Run time re-checks anyway (see _run_automations) — membership can change
     after the rule is stored.
     """
+    # The words of a "הוא אחד מ…" condition are held to the column's vocabulary
+    # here, because this is the one board-side check every path that stores or
+    # validates a rule already runs — create, save, publish, and the validate
+    # call a screen makes while somebody is still choosing.
+    _check_automation_condition_words(db, board_id, cfg)
     # a condition may name somebody too ("רק אם X משויך"), and a rule whose
     # condition names a stranger to the board is a rule that can never hold
     for c in (cfg or {}).get(recipes.CONDITION_KEY) or []:
