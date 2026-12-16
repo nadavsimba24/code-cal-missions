@@ -199,12 +199,32 @@ ck('a column can be converted to a link', X.RETYPE_TYPES.includes('link'));
    writing an href onto the board; the server's FORM_FIELD_TYPES has no link,
    so the builder must not offer one either — neither an existing link column
    as a question nor "link" as a new field's type. */
+
+/* The board's own column model, taken from the source as it is: the field
+   picker is built from orderedColumns(), so a stub of it would test a
+   different picker — names from col_labels, order from col_order, hidden
+   built-ins and sub-item-only columns left out. */
+function grabFn(name){
+  const m=new RegExp(`^function ${name}\\(`,'m').exec(src);
+  if(!m) throw new Error('not found: function '+name);
+  let i=src.indexOf('{',src.indexOf(')',m.index)), d=0;
+  for(let j=i;j<src.length;j++){ if(src[j]==='{')d++; else if(src[j]==='}'){d--; if(!d) return src.slice(m.index,j+1);} }
+  throw new Error('unbalanced: function '+name);
+}
+const BOARD_MODEL=[
+  /^const BUILTIN_COLS=\[[\s\S]*?\];/m.exec(src)[0],
+  /^const FORM_BUILTIN_KEY_OF_COL=[\s\S]*?\)\);/m.exec(src)[0],
+  grabFn('builtinLabel'), grabFn('advColHidden'), grabFn('_orderedColumns'),
+  'function orderedColumns(){ return _orderedColumns(); }',
+].join('\n');
+
 {
   const fe = new Function('customColumns','st',
     [grabConst('FORM_BUILTIN_FIELDS','[',']'), grabConst('FORM_BUILTIN_COL_KEY','{','}'),
      grabLine(/^const DERIVED_COLS=.*$/m), grabConst('FORM_NEW_FIELD_TYPES','[',']'),
      // the list available() reads, when there is one; absent, it is an empty list
      (/^const FORM_UNBOUND_TYPES=/m.test(src)?grabLine(/^const FORM_UNBOUND_TYPES=.*$/m):'const FORM_UNBOUND_TYPES=[];'),
+     BOARD_MODEL,
      'const FE={form:{components:[]},', grabMethod('FormEditor','available'), '};',
      'return {FE, FORM_NEW_FIELD_TYPES};'].join('\n'))(
     ()=>[{id:'lk',type:'link',title:'אתר'},{id:'tx',type:'text',title:'הערה'}], {board:{col_hidden:[]}});

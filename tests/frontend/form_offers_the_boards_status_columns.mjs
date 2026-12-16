@@ -48,6 +48,25 @@ function grabMethod(name){
   throw new Error('unbalanced: method '+name);
 }
 
+
+/* The board's own column model, taken from the source as it is: the field
+   picker is built from orderedColumns(), so a stub of it would test a
+   different picker — names from col_labels, order from col_order, hidden
+   built-ins and sub-item-only columns left out. */
+function grabFn(name){
+  const m=new RegExp(`^function ${name}\\(`,'m').exec(src);
+  if(!m) throw new Error('not found: function '+name);
+  let i=src.indexOf('{',src.indexOf(')',m.index)), d=0;
+  for(let j=i;j<src.length;j++){ if(src[j]==='{')d++; else if(src[j]==='}'){d--; if(!d) return src.slice(m.index,j+1);} }
+  throw new Error('unbalanced: function '+name);
+}
+const BOARD_MODEL=[
+  /^const BUILTIN_COLS=\[[\s\S]*?\];/m.exec(src)[0],
+  /^const FORM_BUILTIN_KEY_OF_COL=[\s\S]*?\)\);/m.exec(src)[0],
+  grabFn('builtinLabel'), grabFn('advColHidden'), grabFn('_orderedColumns'),
+  'function orderedColumns(){ return _orderedColumns(); }',
+].join('\n');
+
 const COLS=[
   {id:'col_a',type:'status', title:'עדיפות',      options:[{id:'o1',label:'גבוהה'}]},
   {id:'col_b',type:'status', title:'סטטוס טיפול'},
@@ -57,8 +76,9 @@ const COLS=[
 
 /* `available` is a method on FormEditor and reads `this.form`, so it is
    called with a stand-in carrying the components already in the form. */
-function offered({hidden=[], cols=COLS, components=[]}={}){
-  const st={board:{id:1, columns:cols, col_hidden:hidden, col_perms:{}}};
+function offered({hidden=[], cols=COLS, components=[], labels={}, order=[], subOnly=[]}={}){
+  const st={board:{id:1, columns:cols, col_hidden:hidden, col_perms:{},
+                   col_labels:labels, col_order:order, sub_only:subOnly}};
   /* The name-map is grabbed leniently so that a source without it fails on
      what it DOES — offering a column the board has taken off — rather than
      on a missing symbol. A failure that reads "not found: const" says
@@ -67,7 +87,7 @@ function offered({hidden=[], cols=COLS, components=[]}={}){
   try{ nameMap=grabConst('FORM_BUILTIN_COL_KEY'); }
   catch(e){ nameMap='const FORM_BUILTIN_COL_KEY={};'; }
   const code=[grabConst('FORM_BUILTIN_FIELDS'), nameMap,
-              grabConst('DERIVED_COLS'), grabMethod('available'),
+              grabConst('DERIVED_COLS'), BOARD_MODEL, grabMethod('available'),
               ';return available;'].join('\n');
   const fn=new Function('st','customColumns',code)(st,()=>cols);
   return fn.call({form:{components}});
@@ -136,6 +156,32 @@ const ck=(n,c,x='')=>{ c?(pass++,console.log('  OK   '+n)):(fail++,console.log('
   const got=offered({hidden:undefined});
   ck('a board with no col_hidden at all is not narrowed by this',
      keys(got).length===8, JSON.stringify(keys(got)));
+}
+
+// ── the picker reads the board the way the board draws it ─────────────
+/* "לא מוצגים כל שדות הלוח… ומופיעות עמודות ברירת מחדל שאינן קיימות בלוח":
+   a built-in the board had renamed was offered under its generic name, so
+   the list held an "אחראים" the board does not show while the column people
+   know as "רכזת" seemed to be missing; the order was creation order, not the
+   board's; and a sub-item-only column was offered for a form that makes
+   items. */
+{
+  const got=offered({labels:{item:'שם הלקוח', assignees:'רכזת'}});
+  ck('a renamed built-in is offered under the board\u2019s name for it',
+     labels(got).includes('רכזת') && !labels(got).includes('אחראים'), JSON.stringify(labels(got)));
+  ck('…the item column too', labels(got)[0]==='שם הלקוח', JSON.stringify(labels(got)));
+  ck('…while it is still bound to the same field',
+     (got.find(f=>f.label==='רכזת')||{}).key==='assignees');
+}
+{
+  const got=offered({order:['item','col_c','due','col_a','assignees']});
+  ck('the fields come in the order the board shows its columns',
+     keys(got).slice(0,5).join(',')==='title,col_c,due_date,col_a,assignees', JSON.stringify(keys(got)));
+}
+{
+  const got=offered({subOnly:['col_c']});
+  ck('a sub-item-only column is not offered for a form that makes items',
+     !keys(got).includes('col_c') && keys(got).includes('col_a'), JSON.stringify(keys(got)));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

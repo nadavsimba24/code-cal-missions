@@ -33495,6 +33495,9 @@ const FORM_BUILTIN_FIELDS=[
    misses just stops hiding the one column it was asked about. */
 const FORM_BUILTIN_COL_KEY={title:'item', assignees:'assignees', status:'status',
                             priority:'priority', due_date:'due'};
+// …and back: the form field a board column is, for walking the board's columns
+const FORM_BUILTIN_KEY_OF_COL=Object.fromEntries(
+  Object.entries(FORM_BUILTIN_COL_KEY).map(([field,col])=>[col,field]));
 
 /* Where every form-level setting lives on the loaded form, and what the
    server calls it. One map, read by both directions: an edit writes through
@@ -33881,21 +33884,44 @@ const FormEditor={
        hidden afterwards keeps working: hiding is reversible, `used` takes it
        out of this list anyway, and fieldOf still resolves it for the
        inspector. */
-    const gone=new Set(((st.board&&st.board.col_hidden)||[]).map(String));
-    const onBoard=f=>f.key==='title'
-      || !gone.has(FORM_BUILTIN_COL_KEY[f.key]||f.key);
-    const out=FORM_BUILTIN_FIELDS.filter(f=>!used.has(f.key)&&onBoard(f))
-                                 .map(f=>({...f}));
-    (customColumns()||[]).forEach(c=>{
+    /* …and the rest of it is the board's own column list, read the way the
+       board draws it: orderedColumns() is the one model the table, the
+       filter and the export are all built from. Built separately here, the
+       picker drifted from the board three ways at once —
+       - a built-in the board RENAMED was offered under its generic name: a
+         board whose אחראים reads "רכזת" and whose סטטוס reads "סטטוס נוהל"
+         listed an "אחראים" and a "סטטוס" nobody could find on it, while the
+         columns people know by their board names seemed to be missing;
+       - the list came in creation order, built-ins first, and not in the
+         order the board shows its columns;
+       - a sub-item-only column was offered, though a form makes an ITEM and
+         that column is not on an item's row.
+       What a question can be bound to is still the server's to say: the
+       derived types and a קישור are left out because it refuses them. */
+    const out=[];
+    orderedColumns().forEach(d=>{
+      if(d.kind==='builtin'){
+        const key=FORM_BUILTIN_KEY_OF_COL[d.key];
+        const b=FORM_BUILTIN_FIELDS.find(f=>f.key===key);
+        if(!b||used.has(key)) return;
+        // under the board's name for it, as fieldOf gives it too
+        out.push({...b, label:builtinLabel(d.key, b.label)});
+        return;
+      }
+      const c=d.col;
       // a קישור column is not offered: the server refuses to bind a question to one
-      if(DERIVED_COLS.includes(c.type)||c.type==='link'||used.has(c.id))return;
+      if(!c||DERIVED_COLS.includes(c.type)||c.type==='link'||used.has(c.id)) return;
       out.push({key:c.id, label:c.title, type:c.type});
     });
     return out;
   },
   fieldOf(key){
     const b=FORM_BUILTIN_FIELDS.find(f=>f.key===key);
-    if(b) return b;
+    /* under the name the BOARD gives it — "שם הלקוח" rather than "שם
+       הפריט" on a board that renamed its item column — so the picker, the
+       inspector's "שדה בלוח" and a new question's wording all say what the
+       board says */
+    if(b) return {...b, label:builtinLabel(FORM_BUILTIN_COL_KEY[b.key]||b.key, b.label)};
     const c=(customColumns()||[]).find(x=>x.id===key);
     return c?{key:c.id,label:c.title,type:c.type}:null;
   },

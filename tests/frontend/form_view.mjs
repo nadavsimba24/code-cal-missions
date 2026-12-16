@@ -242,6 +242,16 @@ const ctx=new Function(
   ${grabDecl('FORM_FIELD_TYPE_HE')}
   ${grabDecl('FORM_BUILTIN_FIELDS')}
   ${grabDecl('FORM_BUILTIN_COL_KEY')}
+  ${/^const FORM_BUILTIN_KEY_OF_COL=[\s\S]*?\)\);/m.exec(src)[0]}
+  /* The board's own column model, as the board has it: the field picker is
+     built from orderedColumns(), so it is the real one here and not a stub
+     of it — names from col_labels, order from col_order, hidden built-ins
+     and sub-item-only columns left out. */
+  ${grabDecl('BUILTIN_COLS')}
+  ${grab('builtinLabel')}
+  ${grab('advColHidden')}
+  ${grab('_orderedColumns')}
+  function orderedColumns(){ return _orderedColumns(); }
   ${grabDecl('FORM_SETTING_PATH')}
   ${grabDecl('FORM_SAVE_HE')}
   ${grabDecl('FORM_NEW_FIELD_TYPES')}
