@@ -5175,6 +5175,31 @@ def _form_component_settings(kind, raw):
         for k in ("min", "max"):
             if raw.get(k) not in (None, ""):
                 out[k] = str(raw[k])[:40]
+        # "ערך ברירת מחדל" — what the question already holds when the page
+        # opens; the respondent may change it or clear it. Its SHAPE is
+        # checked here and not its meaning: whether "בטיפול" is still an
+        # option of the column is the board's to say at submission, where
+        # every answer is checked, typed or not — and a default the column
+        # has since dropped simply opens unselected. A tick is a bool, a
+        # multi-select a list of words, everything else a line of text.
+        if "default" in raw:
+            d = raw.get("default")
+            if isinstance(d, bool):
+                out["default"] = d
+            elif isinstance(d, list):
+                vals = [str(x)[:200] for x in d if x not in (None, "")]
+                if len(vals) > 100:
+                    raise HTTPException(400, "יותר מדי ערכי ברירת מחדל (עד 100)")
+                if vals:
+                    out["default"] = vals
+            elif isinstance(d, (str, int, float)):
+                s = str(d)
+                if len(s) > 2000:
+                    raise HTTPException(400, "ערך ברירת המחדל ארוך מדי (עד 2000 תווים)")
+                if s.strip():
+                    out["default"] = s
+            elif d is not None:
+                raise HTTPException(400, "ערך ברירת מחדל לא תקין")
         return out
     style = str(raw.get("style") or "normal")
     if style not in FORM_TEXT_STYLES:

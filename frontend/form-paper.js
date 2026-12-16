@@ -195,12 +195,22 @@ const FormPaper = {
       + (live?'':' disabled');
     if(fill && this.FILLABLE.indexOf(type) < 0)
       return `<div class="fv-in fv-unsupported">שדה מסוג זה אינו נתמך במילוי טופס.</div>`;
+    /* "ערך ברירת מחדל": the answer the question opens with. It is put INTO
+       the control — a value, a tick, a selected option — and not kept aside,
+       so the respondent sees it, may change it or clear it, and what is sent
+       is whatever stands in the control when they press send. Nothing
+       server-side fills a blank in afterwards: a default somebody deleted is
+       an answer of "nothing", which is theirs to give. */
+    const dv = (c.settings || {}).default;
+    const dlist = Array.isArray(dv) ? dv.map(String) : (dv == null || dv === '' ? [] : [String(dv)]);
+    const dval = Array.isArray(dv) || typeof dv === 'boolean' || dv == null ? '' : String(dv);
+    const vattr = dval ? ` value="${fpEsc(dval)}"` : '';
     if(type === 'checkbox')
-      return `<input type="checkbox" ${A.replace('class="fv-in"','class="fv-in fv-in-cb"')}>`;
+      return `<input type="checkbox" ${A.replace('class="fv-in"','class="fv-in fv-in-cb"')}${dv === true ? ' checked' : ''}>`;
     if(type === 'long_text')
-      return `<textarea ${A} rows="3" placeholder="${ph}"></textarea>`;
+      return `<textarea ${A} rows="3" placeholder="${ph}">${fpEsc(dval)}</textarea>`;
     if(type === 'phone')
-      return `<input ${A} type="tel" dir="ltr" placeholder="${ph}">`;
+      return `<input ${A} type="tel" dir="ltr" placeholder="${ph}"${vattr}>`;
     /* A file question is a picker only where something is actually wired to
        take the file. Uploading belongs to the HOST page — it owns the
        address the bytes go to and the policy they are checked against — so
@@ -281,14 +291,21 @@ const FormPaper = {
         c.required?' aria-required="true"':''}${
         c.description?` aria-describedby="${id}-d"`:''}>${
         opt.map((o,i)=>`<label class="fv-opt${live?'':' fv-opt-off'}"><input type="checkbox" ${live?'':'disabled'}
-          value="${fpEsc(o.value)}"> ${fpEsc(o.label)}</label>`).join('')}</div>`;
+          value="${fpEsc(o.value)}"${dlist.includes(String(o.value)) ? ' checked' : ''}> ${fpEsc(o.label)}</label>`).join('')}</div>`;
     if(opt.length)
       return `<select ${A}><option value="">—</option>${
-        opt.map(o=>`<option value="${fpEsc(o.value)}">${fpEsc(o.label)}</option>`).join('')}</select>`;
+        opt.map(o=>`<option value="${fpEsc(o.value)}"${String(o.value) === dval ? ' selected' : ''}>${fpEsc(o.label)}</option>`).join('')}</select>`;
     if(type==='status'||type==='priority'||type==='dropdown')
       return `<select ${A}><option value="">—</option></select>`;
     const t = {date:'date', number:'number', email:'email'}[type] || 'text';
-    return `<input ${A} type="${t}" placeholder="${ph}">`;
+    /* A date question may default to "today" — the day the page is OPENED,
+       in the respondent's own calendar, not the day the form was designed.
+       Stored as the word so it never goes stale. */
+    if(type === 'date' && dval === 'today'){
+      const n = new Date(), p2 = x => String(x).padStart(2, '0');
+      return `<input ${A} type="date" placeholder="${ph}" value="${n.getFullYear()}-${p2(n.getMonth()+1)}-${p2(n.getDate())}">`;
+    }
+    return `<input ${A} type="${t}" placeholder="${ph}"${vattr}>`;
   },
 
   /* A link to items on another board (a `connect` column).

@@ -34651,6 +34651,7 @@ const FormEditor={
              <input id="fv-c-ph" maxlength="200" value="${esc(c.placeholder||'')}"
                oninput="FormEditor.editComp(${c.id},'placeholder',this.value)"></div>`
         : '')
+      +this.defaultHTML(c, fl)
       +`<label class="fv-chk"><input type="checkbox" ${c.required?'checked':''}
           ${c.visible===false?'disabled':''}
           onchange="FormEditor.editComp(${c.id},'required',this.checked)"> שדה חובה</label>`
@@ -34669,6 +34670,75 @@ const FormEditor={
           <i class="fa-solid fa-trash"></i> הסרה מהטופס</button>`
       +(fl?`<div class="fv-note fv-note-quiet">ההסרה מוחקת את נוסח השאלה בלבד.
             העמודה ״${esc(fl.label)}״ נשארת בלוח עם כל הנתונים שבה.</div>`:'');
+  },
+  /* "ערך ברירת מחדל" — the answer a question opens with, in the control the
+     question itself uses: a line for a text, a date for a date, a tick for a
+     tick, the column's own options for a choice. Not offered where a default
+     would be a promise the page cannot keep: אחראים and a linked item are
+     lists the SERVER decides per reader (a stranger on a public link is
+     shown none), and a file cannot be chosen in advance. */
+  defaultHTML(c, fl){
+    const type=fl&&fl.type;
+    if(!type) return '';
+    const dv=(c.settings||{}).default;
+    const id='fv-c-def', cid=c.id;
+    const lab=`<label for="${id}">ערך ברירת מחדל</label>`;
+    const note=`<div class="fv-note fv-note-quiet">הטופס ייפתח עם הערך הזה כבר ממולא — מי שממלא יכול לשנות או למחוק אותו.</div>`;
+    const str=(dv==null||typeof dv==='boolean'||Array.isArray(dv))?'':String(dv);
+    if(['text','long_text','number','phone','email'].includes(type)){
+      const t={number:'number',email:'email',phone:'tel'}[type]||'text';
+      const ctl=type==='long_text'
+        ? `<textarea id="${id}" rows="2" maxlength="2000" oninput="FormEditor.setDefault(${cid},this.value)">${esc(str)}</textarea>`
+        : `<input id="${id}" type="${t}" maxlength="2000" value="${esc(str)}"${type==='phone'?' dir="ltr"':''}
+             oninput="FormEditor.setDefault(${cid},this.value)">`;
+      return `<div class="field">${lab}${ctl}${note}</div>`;
+    }
+    if(type==='date'){
+      const today=str==='today';
+      return `<div class="field">${lab}
+        <input id="${id}" type="date" value="${today?'':esc(str)}" ${today?'disabled':''}
+          onchange="FormEditor.setDefault(${cid},this.value)">
+        <label class="fv-chk"><input type="checkbox" ${today?'checked':''}
+          onchange="FormEditor.setDefault(${cid},this.checked?'today':'');FormEditor.repaintInspector()">
+          תאריך היום (היום שבו הטופס נפתח)</label>${note}</div>`;
+    }
+    if(type==='checkbox')
+      return `<div class="field"><label class="fv-chk"><input type="checkbox" id="${id}" ${dv===true?'checked':''}
+          onchange="FormEditor.setDefault(${cid},this.checked||null)"> מסומן כברירת מחדל</label></div>`;
+    const opts=this.optionsFor(c.field_key, type);
+    if(type==='dropdown'&&opts.length){
+      const on=new Set((Array.isArray(dv)?dv:(str?[str]:[])).map(String));
+      return `<div class="field"><span class="fv-lbl" id="${id}-l">ערך ברירת מחדל</span>
+        <div class="fv-def-multi" role="group" aria-labelledby="${id}-l">${opts.map(o=>
+          `<label class="fv-chk"><input type="checkbox" value="${esc(o.value)}" ${on.has(String(o.value))?'checked':''}
+             onchange="FormEditor.setDefault(${cid},[...this.closest('.fv-def-multi').querySelectorAll('input:checked')].map(x=>x.value))">
+             ${esc(o.label)}</label>`).join('')}</div>${note}</div>`;
+    }
+    if(['status','priority'].includes(type)&&opts.length)
+      return `<div class="field">${lab}<select id="${id}" onchange="FormEditor.setDefault(${cid},this.value)">
+          <option value="">— ללא —</option>${opts.map(o=>
+          `<option value="${esc(o.value)}" ${String(o.value)===str?'selected':''}>${esc(o.label)}</option>`).join('')}
+        </select>${note}</div>`;
+    return '';
+  },
+  /* The default onto the question's settings, and onto the canvas. Only the
+     question's control is redrawn there — the pane is where somebody is
+     typing, and a repaint would take the caret out of it. An empty default
+     is no default: the key goes, rather than being stored as "". */
+  setDefault(cid, value){
+    const c=(this.form&&this.form.components||[]).find(x=>x.id===cid);
+    if(!c) return;
+    const st2=Object.assign({}, c.settings||{});
+    const empty=value==null||value===''||value===false||(Array.isArray(value)&&!value.length);
+    if(empty) delete st2.default; else st2.default=value;
+    this.editComp(cid,'settings', st2);
+    const q=(this.doc().components||[]).find(x=>x.id===cid);
+    const el=document.getElementById('fa-'+cid);
+    if(q&&el) el.outerHTML=FormPaper.inputHTML(q,{editable:true, live:true});
+  },
+  repaintInspector(){
+    const box=document.querySelector('.fv-inspect');
+    if(box) box.outerHTML=this.inspectHTML(); else renderView();
   },
   /* Hiding wins over requiring — the server refuses the pair outright, so the
      screen must not offer it. Clearing one clears the other in the same edit. */
@@ -35152,6 +35222,11 @@ const FormEditor={
       padding:7px 9px;margin-bottom:12px;display:flex;gap:7px;align-items:center;flex-wrap:wrap}
     .fv-chk{display:flex;align-items:center;gap:6px;font-size:13px;margin-bottom:9px}
     .fv-chk input{width:auto;margin:0}
+    /* the default's own ticks sit inside a .field, whose "label" rule would
+       make each one a bold block — they are choices, not headings */
+    .field .fv-chk{display:flex;font-weight:400;margin:7px 0 0}
+    .fv-lbl{display:block;font-size:13px;font-weight:600;margin-bottom:5px}
+    .fv-def-multi{display:flex;flex-direction:column;gap:2px;max-height:180px;overflow-y:auto}
     .fv-row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
     .fv-color{height:36px;padding:3px}
     .fv-menu{max-height:320px;overflow:auto}
