@@ -87,8 +87,15 @@ const FormPaper = {
        reading it. */
     const src = d.logo_token
       ? (opts.logoSrc || ('/api/files/' + encodeURIComponent(d.logo_token))) : '';
+    /* The logo's own place, apart from the text's. Said as a physical side on
+       purpose: "ימין" in the editor means the right-hand edge of the page,
+       and a form aligned left is drawn ltr, where a logical "start" would
+       land the logo on the opposite side from the one chosen. A form that
+       never chose has no style here at all and inherits the paper's
+       alignment, which is where the logo always stood. */
+    const logoAlign = {right:'right',center:'center',left:'left'}[d.logo_align] || '';
     return `<div class="fv-paper" style="${this.styleAttr(d)}">
-      ${src?`<div class="fv-logo-wrap"><img class="fv-logo" src="${fpEsc(src)}" alt=""></div>`:''}
+      ${src?`<div class="fv-logo-wrap"${logoAlign?` style="text-align:${logoAlign}"`:''}><img class="fv-logo" src="${fpEsc(src)}" alt=""></div>`:''}
       <div class="fv-paper-h">
         <div class="fv-paper-t">${fpEsc(d.display_title||opts.fallbackTitle||'')}</div>
         ${d.display_description?`<div class="fv-paper-d">${fpEsc(d.display_description)}</div>`:''}

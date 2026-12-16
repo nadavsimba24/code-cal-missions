@@ -209,7 +209,7 @@ def test_the_published_shape_carries_everything_the_editor_shows(client, admin_i
     pub = client.get(f"/api/forms/{f['id']}/preview", headers=AS(admin_id)).json()
     for k in ("display_title", "display_description", "theme_color",
               "background_color", "text_color", "font_size", "text_align",
-              "submit_label", "show_branding", "logo_token"):
+              "submit_label", "show_branding", "logo_token", "logo_align"):
         assert k in pub["design"], f"the published form is not told {k}"
         assert pub["design"][k] == mgr[k], k
     # a block's own emphasis travels too, or the published page is a near-miss
@@ -227,3 +227,52 @@ def test_a_hidden_logo_is_not_sent_at_all(client, admin_id):
     assert pub["design"]["logo_token"] is None
     # the manager keeps it, so turning it back on does not lose the upload
     assert _design(client, f["id"], admin_id)["logo_token"] == "abc123"
+
+
+# ── מיקום הלוגו ──────────────────────────────────────────────────────
+
+def test_the_logo_can_stand_right_centre_or_left(client, admin_id):
+    """The logo's place is its own setting, apart from the text's: a form
+    written right to left may still want its logo in the middle."""
+    bid = _board(client, admin_id, "מיקום לוגו")
+    f = _form(client, bid, admin_id)
+    for where in ("center", "left", "right"):
+        assert _set(client, f["id"], admin_id, logo_align=where).status_code == 200
+        assert _design(client, f["id"], admin_id)["logo_align"] == where
+        pub = client.get(f"/api/forms/{f['id']}/preview", headers=AS(admin_id)).json()
+        assert pub["design"]["logo_align"] == where, "the published page is not told"
+    # the text's alignment is left exactly where it was
+    assert _design(client, f["id"], admin_id)["text_align"] == "right"
+
+
+def test_the_logo_takes_one_of_the_three_places_and_nothing_else(client, admin_id):
+    bid = _board(client, admin_id, "מיקום סגור")
+    f = _form(client, bid, admin_id)
+    for bad in ("top", "justify", "", "50%"):
+        assert _set(client, f["id"], admin_id, logo_align=bad).status_code == 400, bad
+
+
+def test_a_form_that_never_chose_keeps_its_logo_with_the_text(client, admin_id):
+    """Every form saved before the setting existed has no answer for it, and
+    its logo has always stood where its text is aligned. The answer is empty,
+    not the text's alignment dressed up as a choice: an editor that stored it
+    would stop following the text while the published page went on doing so."""
+    bid = _board(client, admin_id, "לוגו ותיק")
+    f = _form(client, bid, admin_id)
+    assert _design(client, f["id"], admin_id)["logo_align"] == ""
+    _set(client, f["id"], admin_id, text_align="center")
+    assert _design(client, f["id"], admin_id)["logo_align"] == ""
+
+
+def test_the_renderer_puts_the_logo_where_it_was_placed():
+    """Driven harness: tests/frontend/form_logo_alignment.mjs."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    h = Path(__file__).resolve().parent / "frontend" / "form_logo_alignment.mjs"
+    r = subprocess.run([node, str(h)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, "\n" + r.stdout + r.stderr

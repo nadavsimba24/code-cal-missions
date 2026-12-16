@@ -477,6 +477,11 @@ class FormView(Base):
     logo_token = Column(String(40), nullable=True)
     cover_token = Column(String(40), nullable=True)
     show_logo = Column(Boolean, default=True)
+    # Where the logo stands on the page: right | center | left. NULL on every
+    # form that predates the setting, and read as "wherever the text is
+    # aligned" — which is where the logo always stood, so no existing form's
+    # logo moves until somebody chooses a place for it.
+    logo_align = Column(String(10), nullable=True)
 
     # ── מסך הצלחה ──
     # What the person who sent the form sees. Deliberately separate from the

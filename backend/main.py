@@ -568,7 +568,9 @@ def _migrate():
         fvcols = {r[1] for r in conn.execute(text("PRAGMA table_info(form_views)"))}
         if fvcols:
             for name, ddl in [("submit_label", "VARCHAR(40) DEFAULT ''"),
-                              ("show_branding", "BOOLEAN DEFAULT 1")]:
+                              ("show_branding", "BOOLEAN DEFAULT 1"),
+                              # no default: NULL is "follow the text" — see the model
+                              ("logo_align", "VARCHAR(10)")]:
                 if name not in fvcols:
                     conn.execute(text(f"ALTER TABLE form_views ADD COLUMN {name} {ddl}"))
             # The public address is minted at the first publish, so the column
@@ -602,6 +604,7 @@ def _migrate():
                     logo_token VARCHAR(40),
                     cover_token VARCHAR(40),
                     show_logo BOOLEAN,
+                    logo_align VARCHAR(10),
                     success_title VARCHAR(200),
                     success_message TEXT,
                     success_allow_another BOOLEAN,
@@ -835,6 +838,7 @@ else:
         "ALTER TABLE dashboard_widgets ADD COLUMN IF NOT EXISTS display JSON",
         "ALTER TABLE form_views ADD COLUMN IF NOT EXISTS submit_label VARCHAR(40) DEFAULT ''",
         "ALTER TABLE form_views ADD COLUMN IF NOT EXISTS show_branding BOOLEAN DEFAULT TRUE",
+        "ALTER TABLE form_views ADD COLUMN IF NOT EXISTS logo_align VARCHAR(10)",
         # minted at the first publish — see the SQLite side for the long version
         "ALTER TABLE form_views ALTER COLUMN public_token DROP NOT NULL",
         "ALTER TABLE uploaded_files ADD COLUMN IF NOT EXISTS form_view_id INTEGER",
@@ -5018,6 +5022,10 @@ def _form_json(db, f, v, *, user_id=None, components=True):
             "text_color": f.text_color or "",
             "logo_token": f.logo_token, "cover_token": f.cover_token,
             "show_logo": f.show_logo is not False,
+            # "" until somebody chooses: the page then follows the text, and
+            # answering with the text's alignment here would have the editor
+            # store it as a choice the published page never made — see the model
+            "logo_align": f.logo_align or "",
             "submit_label": f.submit_label or "",
             "show_branding": f.show_branding is not False,
         },
@@ -5406,6 +5414,7 @@ def update_form_view(form_id: int, data: dict, user_id: int = Depends(current_us
                           ("logo_token", "token"),
                           ("cover_token", "token"),
                           ("show_logo", "bool"),
+                          ("logo_align", FORM_TEXT_ALIGNS),
                           ("success_title", "text200"),
                           ("success_message", "text"),
                           ("success_allow_another", "bool"),
@@ -5996,6 +6005,7 @@ def _form_public_json(db, f, b, viewer_id=None):
             "text_color": f.text_color or "",
             "logo_token": f.logo_token if f.show_logo is not False else None,
             "cover_token": f.cover_token,
+            "logo_align": f.logo_align or "",
             "submit_label": f.submit_label or "",
             "show_branding": f.show_branding is not False,
         },

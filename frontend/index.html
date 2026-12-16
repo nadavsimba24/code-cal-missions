@@ -33510,6 +33510,7 @@ const FORM_SETTING_PATH={
      too, so the answer could not teach it either. */
   logo_token:['design','logo_token'],
   show_logo:['design','show_logo'],
+  logo_align:['design','logo_align'],
   submit_label:['design','submit_label'],
   show_branding:['design','show_branding'],
   success_title:['success','title'], success_message:['success','message'],
@@ -34738,7 +34739,13 @@ const FormEditor={
         ${d.logo_token
           ? `<div class="fv-logo-row"><img class="fv-logo-sm" src="/api/files/${esc(d.logo_token)}" alt="">
                <button class="btn btn-ghost danger" onclick="FormEditor.removeLogo()">
-                 <i class="fa-solid fa-xmark"></i> הסרה</button></div>`
+                 <i class="fa-solid fa-xmark"></i> הסרה</button></div>
+             <div class="fv-logo-al" role="group" aria-label="מיקום הלוגו">
+               ${aligns.map(([v,he])=>{ const on=(d.logo_align||d.text_align||'right')===v;
+                 return `<button type="button" class="${on?'on':''}" aria-pressed="${on}" title="${he}"
+                   data-al="${v}" onclick="FormEditor.setLogoAlign('${v}')">
+                   <i class="fa-solid fa-align-${v}" aria-hidden="true"></i> ${he}</button>`; }).join('')}
+             </div>`
           : `<button class="btn btn-ghost" onclick="document.getElementById('fv-logo-in').click()">
                <i class="fa-solid fa-image"></i> העלאת לוגו</button>`}
         <input type="file" id="fv-logo-in" accept="image/*" hidden
@@ -34758,7 +34765,7 @@ const FormEditor={
             ${sizes.map(([v,he])=>`<option value="${v}" ${d.font_size===v?'selected':''}>${he}</option>`).join('')}
           </select></div>
         <div class="field"><label for="fv-al">יישור</label>
-          <select id="fv-al" onchange="FormEditor.edit('text_align',this.value);FormEditor.repaint()">
+          <select id="fv-al" onchange="FormEditor.edit('text_align',this.value);FormEditor.repaint();FormEditor.paintLogoAlign()">
             ${aligns.map(([v,he])=>`<option value="${v}" ${(d.text_align||'right')===v?'selected':''}>${he}</option>`).join('')}
           </select></div>
       </div>
@@ -34872,6 +34879,31 @@ const FormEditor={
       renderView();
     }
   },
+  /* The logo's place. Not a renderView(): the panel it is chosen from is
+     long, and rebuilding it would throw the reader back to its top for a
+     change that moves one picture — so the paper's logo and the three
+     buttons are put right where they stand, and the save goes out as every
+     other edit does. */
+  setLogoAlign(v){
+    if(!['right','center','left'].includes(v)) return;
+    this.edit('logo_align', v);
+    this.paintLogoAlign();
+  },
+  /* …and again when the TEXT is realigned on a form whose logo has no place
+     of its own: there the logo follows the text, and the button that says
+     where it stands has to follow with it. An unchosen logo carries no
+     style, so the paper's new alignment moves it by itself. */
+  paintLogoAlign(){
+    const d=(this.form&&this.form.design)||{};
+    const v=d.logo_align||d.text_align||'right';
+    if(d.logo_align)
+      document.querySelectorAll('.fv-canvas .fv-paper:not(.fv-thanks) .fv-logo-wrap')
+        .forEach(w=>{ w.style.textAlign=v; });
+    document.querySelectorAll('.fv-logo-al button[data-al]').forEach(b=>{
+      const on=b.dataset.al===v;
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on));
+    });
+  },
   async removeLogo(){
     this.edit('logo_token', null);
     await this.flushNow();
@@ -34969,6 +35001,16 @@ const FormEditor={
     .fv-logo-wrap{margin-bottom:14px}
     .fv-logo{max-height:64px;max-width:70%;object-fit:contain}
     .fv-logo-row{display:flex;align-items:center;gap:10px}
+    /* the logo's place, three buttons in one strip: a choice of three
+       neighbours reads faster as the three than as a <select> */
+    .fv-logo-al{display:flex;gap:0;margin-top:8px;border:1px solid var(--border);
+      border-radius:6px;overflow:hidden;width:max-content;max-width:100%}
+    .fv-logo-al button{border:0;background:transparent;padding:6px 10px;font:inherit;
+      font-size:12px;color:var(--text);cursor:pointer;display:flex;align-items:center;gap:5px}
+    .fv-logo-al button+button{border-inline-start:1px solid var(--border)}
+    .fv-logo-al button:hover{background:var(--hover,#f5f6f8)}
+    .fv-logo-al button.on{background:var(--primary);color:#fff}
+    .fv-logo-al button:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
     .fv-logo-sm{max-height:38px;max-width:120px;object-fit:contain;
       border:1px solid var(--border);border-radius:6px;padding:3px;background:#fff}
     .fv-brand{margin-top:18px;padding-top:12px;border-top:1px solid rgba(0,0,0,.08);
