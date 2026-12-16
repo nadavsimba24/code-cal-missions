@@ -55,4 +55,19 @@ check('a column the order does not name comes after the named ones, in its own p
   ['item','c_num','status'],
   ['title','c_num','status','priority','assignees','due','c_old','c_new']);
 
+/* …and under the names the board gives them. A board that renamed its
+   built-ins (col_labels) offered "אחראים" and "שם הפריט" in the filter — a
+   column the board does not show — while the one people know by its board
+   name seemed to be missing. */
+st.board.col_order = [];
+st.board.col_labels = {item: 'שם הלקוח', assignees: 'רכזת', due: 'מועד יעד'};
+{
+  const got = Object.fromEntries(advFields().map(f => [f.id, f.label]));
+  const ok = got.title === 'שם הלקוח' && got.assignees === 'רכזת' && got.due === 'מועד יעד'
+          && got.status === 'סטטוס' && got.c_old === 'ישנה';
+  console.log(`${ok ? 'ok  ' : 'FAIL'} the filter offers renamed columns under the board\u2019s names${ok ? '' : '  got ' + JSON.stringify(got)}`);
+  if(!ok) fails++;
+}
+st.board.col_labels = {};
+
 process.exit(fails ? 1 : 0);

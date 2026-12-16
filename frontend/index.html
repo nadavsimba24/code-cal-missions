@@ -10477,6 +10477,15 @@ function advFields(){
   // advKnownField still knows it, so a saved rule on it reads as "no
   // permission" rather than "deleted".
   ].filter(f=>f.id==='title'||(!gone(f.id)&&!advColHidden(f.id)));
+  /* …under the name the BOARD gives each one. A board may rename a built-in
+     (col_labels) — its אחראים reads "רכזת", its item column "שם הלקוח" — and
+     the filter went on offering "אחראים" and "שם הפריט": a column the
+     board does not show, while the one people know seemed to be missing.
+     Read off col_labels here rather than through builtinLabel, so the engine
+     keeps needing nothing beyond the board it is handed. The item column is
+     'item' on the board and 'title' here; the other four are the same word. */
+  const named=(st.board&&st.board.col_labels)||{};
+  out.forEach(f=>{ const n=named[f.id==='title'?'item':f.id]; if(n) f.label=n; });
   (customColumns()||[]).forEach(c=>{
     const kind=ADV_KINDS[c.type];
     if(!kind) return;                       // connect… nothing to ask yet
