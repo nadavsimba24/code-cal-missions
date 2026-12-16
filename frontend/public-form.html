@@ -268,7 +268,14 @@ async function load(){
 }
 
 function draw(){
+  /* A new form is a new attempt: a new id for the server to tell it apart
+     from the last one, and the "already sending" flag let go. That flag was
+     released only when a send FAILED — a send that succeeded left it set,
+     so after "שליחת תשובה נוספת" the fresh form sat on screen and every
+     press of send returned on the first line of send(), without a word and
+     without a request. The second response never left the page. */
   SUBMISSION = newSubmissionId();
+  sending = false;
   /* `upload` is this page saying it has somewhere to put a file — the
      address below, the policy that travelled with the form, and wireFiles at
      the bottom of draw(). The renderer draws a picker only where that is

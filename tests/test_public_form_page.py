@@ -596,3 +596,44 @@ def test_false_and_zero_are_answers_on_the_way_out_too():
     # the CODE, not the comment that explains why it is written this way
     code = re.sub(r"/\*.*?\*/", "", collect, flags=re.S)
     assert "if(!val)" not in code and "if (!val)" not in code
+
+
+# ── שליחת תשובה נוספת ────────────────────────────────────────────────
+
+def test_another_response_is_a_new_record_on_the_board(client, admin_id):
+    """"שליחת תשובה נוספת" is a second response, and the board gets a second
+    item for it. The page sends it under a new submission id; the SAME id
+    is a replay of the first send, answered with the same thank-you and no
+    new item — which is what makes a retry safe, and what would swallow the
+    second response if the page ever reused its id."""
+    bid, f, tok = _live(client, admin_id, "תשובה נוספת")
+    client.patch(f"/api/forms/{f['id']}", json={"success_allow_another": True},
+                 headers=AS(admin_id))
+    q = [c for c in client.get(f"/api/public/forms/{tok}", headers=ANON).json()["components"]
+         if c["kind"] == "question"][0]
+    send = lambda title, sid: client.post(
+        f"/api/public/forms/{tok}/submit", headers=ANON,
+        json={"answers": {str(q["id"]): title}, "submission_id": sid})
+    first = send("תשובה ראשונה", "sid-a")
+    assert first.status_code == 200 and first.json()["allow_another"] is True
+    assert send("תשובה שנייה", "sid-b").status_code == 200
+    replay = send("תשובה ראשונה", "sid-a")
+    assert replay.status_code == 200 and replay.json()["duplicate"] is True
+    titles = [t["title"] for t in client.get(f"/api/boards/{bid}").json()["tasks"]]
+    assert titles.count("תשובה ראשונה") == 1 and titles.count("תשובה שנייה") == 1
+
+
+def test_the_page_sends_another_response_after_a_successful_one():
+    """Driven harness: tests/frontend/public_form_sends_another.mjs — the
+    page's own script, sending twice. The `sending` flag was released only on
+    a failed send, so the form drawn by "שליחת תשובה נוספת" could not be
+    sent at all."""
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    h = ROOT / "tests" / "frontend" / "public_form_sends_another.mjs"
+    r = subprocess.run([node, str(h)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, "\n" + r.stdout + r.stderr
