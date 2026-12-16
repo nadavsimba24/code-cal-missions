@@ -324,6 +324,12 @@ const conds0=A=>(A.building||A.scratch).conds[0];
   html=A.condsHTML({bare:true});
   ck('"ריק" asks for no value at all', !html.includes('Automations.pickCondValue(event,0)'));
   ck('...and clears the one that was there', conds0(A).v===null);
+  /* …and a rule whose only unanswered thing is that absent value is finished.
+     "פרוטוקול ריק" kept "צור והפעל" greyed out with nothing left to fill in
+     (פמ"א, 2026-12-10): the readiness check demanded a value of every column
+     condition, whatever its operator. */
+  ck('a "ריק" condition does not keep "צור והפעל" disabled',
+     !/disabled title="יש להשלים/.test(A.buildHTML()), A.buildHTML().slice(-600));
 }
 {
   const A=build();

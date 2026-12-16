@@ -14653,7 +14653,13 @@ const Automations = {
     // a seeded condition still missing its value is as unfinished as a blank
     const condsReady=(this.building.conds||[]).every(c=>{
       const spec=(this.conds||[]).find(x=>x.kind===c.kind)||{};
-      if(spec.type==='column') return !!c.col&&c.v!==null&&c.v!==undefined&&c.v!=='';
+      /* "ריק" and "אינו ריק" ask nothing more than the column — the same
+         operators the condition row itself draws with no value blank
+         (condNeedsValue). Demanding a value here kept "צור והפעל" greyed out
+         on every rule with such a condition, with nothing left on screen to
+         fill in (פמ"א, "פרוטוקול ריק", 2026-12-10). */
+      if(spec.type==='column') return !!c.col&&(!this.condNeedsValue(c)
+        ||(c.v!==null&&c.v!==undefined&&c.v!==''));
       return !spec.type||(c.v!==null&&c.v!==undefined&&c.v!=='');
     });
     // an extra action with an empty blank is as unfinished as the sentence's own
