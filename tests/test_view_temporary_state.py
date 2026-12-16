@@ -149,12 +149,18 @@ def test_a_typed_filter_does_not_reach_a_column_somebody_may_not_see(client, adm
 
 # ── nothing personal survives a visit ──────────────────────────────────────
 def test_nothing_temporary_is_kept_per_person_between_visits(client, admin_id):
-    """"אין שמירת מצב זמני אישית בין ביקורים." What IS kept per person is two
-    things, both of them deliberate and neither of them temporary state: the
-    order of the unpinned views, and which view they were last on. This case
-    fails if a third ever joins them quietly."""
+    """"אין שמירת מצב זמני אישית בין ביקורים." What IS kept per person is
+    three things, each of them deliberate: the order of the unpinned views,
+    which view they were last on, and — since 2026-12-16 — which groups they
+    left folded in each saved TABLE view. The third was the user's own
+    decision that day: a fold in a saved view is remembered per view and per
+    person between visits, never in the view's shared config, and the main
+    table still keeps none (tests/test_group_collapse_is_remembered_per_saved_view.py).
+    Everything else temporary — the search box, scroll, opened sub-items —
+    is still not kept. This case fails if a fourth ever joins them quietly."""
     cols = {c.name for c in BoardViewPrefs.__table__.columns}
-    assert cols == {"id", "board_id", "user_id", "order", "last_view_id", "updated_at"}, cols
+    assert cols == {"id", "board_id", "user_id", "order", "last_view_id",
+                    "collapsed_groups", "updated_at"}, cols
 
 
 def test_an_explicit_reset_gets_the_current_shared_configuration(client, admin_id):

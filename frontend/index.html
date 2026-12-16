@@ -7951,8 +7951,20 @@ const Paged = {
    The server decides both; this draws what it is told. */
 const Views = {
   items:[], active:null,
+  /* The main table's folds, put aside while a saved view has the Set — null
+     whenever no view is holding it. Kept beside the board they were taken on,
+     so a view left by switching boards does not hand them to the next one. */
+  _mainFolds:null, _mainFoldsBoard:null,
   async load(boardId){
+    /* Dropping the open view is leaving it, and its folds go with it. A group
+       added, edited or deleted reopens the same board from inside a view,
+       which lands here and not in leave(): the main table was left holding
+       the view's folds, and its own came back stale the next time a view was
+       left. A reload that applies the view again puts them aside again. */
+    if(this.active!=null&&this.foldsLeave)this.foldsLeave();
     this.items=[]; this.active=null;
+    // another board: its main table starts with nothing folded (openBoard)
+    if(this._mainFoldsBoard!==boardId){ this._mainFolds=null; this._mainFoldsBoard=null; }
     if(!boardId)return;
     let got=[];
     try{ const d=await api('/api/boards/'+boardId+'/views'+(meId()?'?user_id='+meId():''));
@@ -7964,6 +7976,12 @@ const Views = {
        own, and an older answer arriving last used to put board 3's tabs on
        board 2. */
     if(st.board && st.board.id!==boardId) return;
+    /* A fold still waiting out its debounce is newer than what the server just
+       sent; the reloaded view takes it, or a reset or save of the open view —
+       both reload, then apply again — would put back folds she has undone. */
+    if(typeof _foldSave!=='undefined'&&_foldSave&&_foldSave.bid===boardId){
+      const pv=got.find(x=>x.id===_foldSave.vid); if(pv)pv.collapsed_groups=_foldSave.keys;
+    }
     this.items=got;
     renderTabs();
   },
@@ -8045,6 +8063,9 @@ const Views = {
     st.colSort=(cs&&cs.key)?{key:cs.key,dir:cs.dir==='asc'?'asc':'desc'}:null;
     const qi=document.getElementById('tb-q'); if(qi)qi.value=st.filters.q;
     if(c.view&&boardViews().includes(c.view)) st.view=c.view;
+    // before renderView below — no spring open, snap shut. Through a check,
+    // since harnesses lift single methods of this object and run them alone.
+    if(this.foldsEnter)this.foldsEnter(v);
     this.active=v.id;
     // the cut as it was opened, to tell "she changed it" from "she opened it"
     this.base=JSON.stringify(this.current());
@@ -8091,10 +8112,44 @@ const Views = {
   leave(){
     if(FormEditor.isOpen()){ FormEditor.close(); return; }
     if(this.active==null)return;
+    if(this.foldsLeave)this.foldsLeave();     // lifted alone by harnesses, too
     this.active=null; this.base=null; this.stale=false; this.failed=null;
     clearFilters();
     Router.set(st.board&&st.board.id, Chat.taskId, null);
     renderTabs();
+  },
+  /* Folded groups, per view. A view seeds the Set from its own stored
+     collapsed_groups; the main table's Set is put aside on the way in — only
+     the first time, so going from one view straight to another does not take
+     the first view's folds for the main table's — and given back on the way
+     out (foldsLeave). The Set is refilled rather than replaced: it is the one
+     object st.collapsedGroups has always been, and nothing has to re-read it. */
+  foldsEnter(v){
+    if(!(st.collapsedGroups instanceof Set))return;   // a harness's st
+    if(this._mainFolds==null){
+      this._mainFolds=new Set(st.collapsedGroups);
+      this._mainFoldsBoard=st.board&&st.board.id;
+    }
+    st.collapsedGroups.clear();
+    (Array.isArray(v&&v.collapsed_groups)?v.collapsed_groups:[])
+      .forEach(k=>st.collapsedGroups.add(k==null||k===''?'none':String(k)));
+  },
+  foldsLeave(){
+    if(this._mainFolds==null||!(st.collapsedGroups instanceof Set))return;
+    const keep=this._mainFolds, same=st.board&&st.board.id===this._mainFoldsBoard;
+    this._mainFolds=null; this._mainFoldsBoard=null;
+    st.collapsedGroups.clear();
+    if(same) keep.forEach(k=>st.collapsedGroups.add(k));
+  },
+  /* The view whose folds a caret or Ctrl+G is changing right now, or null —
+     the main table, a form, a dashboard, or a view whose base is not the
+     table. saveGroupFolds saves nothing without one. */
+  foldsView(){
+    if(this.active==null||st.view!=='table')return null;
+    const v=this.items.find(x=>x.id===this.active);
+    if(!v||v.kind==='form'||v.kind==='dash')return null;
+    const base=(v.filters&&v.filters.view)||'table';
+    return base==='table'?v:null;
   },
 
   /* Has the person changed what the open view shows?
@@ -8317,7 +8372,7 @@ const Views = {
       try{
         await api(isForm?('/api/forms/'+v.form_id):('/api/views/'+id),
                   {method:'DELETE',headers:{'Content-Type':'application/json'},body:withMe({})});
-        if(this.active===id)this.active=null;
+        if(this.active===id){ this.foldsLeave(); this.active=null; }
         if(isForm&&FormEditor.id===v.form_id) FormEditor.close();
         await this.load(st.board.id);
         toast(isForm?'הטופס נמחק':'התצוגה נמחקה');
@@ -20739,6 +20794,48 @@ function unfoldGroupsAfterDrag(){
 function setGroupCollapsed(gid,shut){
   if(shut)st.collapsedGroups.add(_gKey(gid)); else st.collapsedGroups.delete(_gKey(gid));
 }
+/* Which groups she left folded in a SAVED view is hers and is kept on the
+   server, per person and per view — the main table is not: it folds for the
+   session and starts open on the next visit, as it always has. A view is a way
+   of reading the board somebody comes back to, and "these three groups are
+   not my business here" is part of that reading; the main table is everyone's
+   starting point and is not.
+
+   Views.apply seeds the Set from the view's collapsed_groups before it draws
+   (see Views.foldsEnter), and leaving the view puts back the main table's own
+   folds from before it was entered.
+
+   Only a fold she asked for is saved — the caret and Ctrl/Cmd+G — and only
+   while a saved view with the table as its base is the open tab. The fold a
+   group drag does for its own length goes through foldGroup too, and saving
+   that would store "everything folded" mid-drag and "nothing" a moment later,
+   two writes for a thing she never chose. Ctrl+G folds every group in one
+   keystroke, so the write waits out a short quiet spell and goes once. Board,
+   view and keys are taken at the fold, not when the timer fires: she may be on
+   another view or another board by then, and the folds belong to the one she
+   made them on. A failed save says nothing — this is a convenience, and a
+   toast about it would cost more attention than the fold saves. */
+let _foldSave=null, _foldSaveTimer=null;
+function saveGroupFolds(){
+  if(typeof Views==='undefined'||!st.board)return;
+  const v=Views.foldsView&&Views.foldsView(); if(!v)return;
+  const keys=[...st.collapsedGroups];
+  // onto the view object now, so going back to its tab this session reopens it so
+  v.collapsed_groups=keys;
+  // a fold on another view while one is pending: send that one now, not drop it
+  if(_foldSave&&(_foldSave.bid!==st.board.id||_foldSave.vid!==v.id))_flushGroupFolds();
+  clearTimeout(_foldSaveTimer);
+  _foldSave={bid:st.board.id, vid:v.id, keys};
+  _foldSaveTimer=setTimeout(_flushGroupFolds,500);
+}
+function _flushGroupFolds(){
+  clearTimeout(_foldSaveTimer); _foldSaveTimer=null;
+  const p=_foldSave; _foldSave=null;
+  if(!p)return;
+  api('/api/boards/'+p.bid+'/views/'+p.vid+'/collapsed'+(meId()?'?user_id='+meId():''),
+      {method:'PUT',headers:{'Content-Type':'application/json'},body:withMe({collapsed:p.keys})})
+    .catch(()=>{});
+}
 /* ===== how many items a group holds =====
 
    The board says so itself — group_counts, one number per group, counted in
@@ -21450,6 +21547,7 @@ function wireTable(el){
   el.querySelectorAll('.group-head').forEach(h=>h.onclick=(e)=>{
     if(!e.target.closest('.caret'))return;   // collapse/expand only from the arrow
     foldGroup(h,!h.classList.contains('collapsed'));   // remembered across re-renders
+    saveGroupFolds();                                   // …and, in a saved view, across visits
   });
   if(window.Sortable){
     /* Moving a group or an item is a board-level change — its group, its
@@ -29840,6 +29938,8 @@ const BoardKeys={
     const heads=[...document.querySelectorAll('#view .group-head')];
     const shut=heads.some(h=>!h.classList.contains('collapsed'));
     heads.forEach(h=>foldGroup(h,shut));
+    // one debounced write for the whole sweep — through a typeof, since harnesses run this object alone
+    if(heads.length&&typeof saveGroupFolds==='function')saveGroupFolds();
   },
 };
 function _selectedTopItems(){ return [...st.selected].map(id=>findAnyTask(id)).filter(t=>t&&!t.parent_id); }
@@ -30537,6 +30637,10 @@ const Dash = {
     try{ this.d=await api('/api/dashboards/'+dashId); }
     catch(e){ this.d=null; this.err=e; }
     if(this.d) this.d.view_id=viewId||this.d.view_id;
+    /* The saved view this replaces gives the main table back its own folds —
+       a dashboard just created reaches here past Views.apply, with the views
+       reloaded and Views.active already unset (see Views.foldsEnter). */
+    if(typeof Views!=='undefined' && Views.foldsLeave) Views.foldsLeave();
     renderTabs(); renderView();
     if(this.d) this.computeAll();
   },
@@ -33798,6 +33902,10 @@ const FormEditor={
     this.sel=null; this.preview=false; this.pub=null;
     this.linkGroups={};   // a linked board's groups may have changed since
     this.resetSave();
+    /* The view it replaces gives the main table back its own folds. Not
+       guarded on Views.active: creating a form reloads the views first, which
+       has already unset it while the view's folds are still in the Set. */
+    if(Views.foldsLeave) Views.foldsLeave();
     Views.active=null; Views.base=null;
     Router.set(st.board.id, null, this.viewId);
     renderTabs(); renderView();

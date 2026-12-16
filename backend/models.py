@@ -360,6 +360,19 @@ class BoardViewPrefs(Base):
     # deleted since, or may hold a filter this person is no longer allowed to
     # run. Resolved on the way out, never trusted on the way in.
     last_view_id = Column(Integer, ForeignKey("saved_views.id"), nullable=True)
+    # Which groups this person left folded, per saved view:
+    # {"<saved_view_id>": ["<group id>", ..., "none"]}, "none" being the
+    # "ללא קבוצה" bucket. Only saved views — the main table is not remembered,
+    # by request. Here and not on the SavedView, on purpose: a collapsed group
+    # is in the list of things VIEW_CONFIG_KEYS (main.py) keeps OUT of a view,
+    # because folding a group to get it out of your own way is not a statement
+    # about the cut, and a tab that opened with its author's groups shut would
+    # hide items from everybody who opened it after them. It lives beside the
+    # order and the last view because it is the same kind of thing: "how I
+    # left this board", expected to be waiting on the next machine. NULL or a
+    # missing key means everything open. Filtered to the groups and views the
+    # board still has on the way out; a deleted one's id is inert.
+    collapsed_groups = Column(JSON, nullable=True)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 # ── תצוגת טופס (Form View) ───────────────────────────────────────────

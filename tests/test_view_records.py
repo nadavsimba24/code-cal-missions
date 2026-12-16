@@ -170,8 +170,17 @@ def test_and_gets_nothing_extra_once_it_is_locked(client, admin_id, guinea_id):
 # ── what is kept per person, and what is not kept at all ───────────────────
 def test_the_personal_preferences_are_two_and_live_apart(client, admin_id):
     """"אלה נשמרים בנפרד מהתצורה המשותפת" — a different table, not a corner
-    of the view's own row."""
+    of the view's own row.
+
+    The name says two; since 2026-12-16 they are three. The third is the
+    groups a person left folded in a saved TABLE view (never the main table),
+    kept per view and per person — the user asked for it that day, so it was
+    deliberate and not a column that slipped in. It lives here, beside the
+    other two, and never on the view's shared row
+    (tests/test_group_collapse_is_remembered_per_saved_view.py)."""
     cols = {c.name for c in BoardViewPrefs.__table__.columns}
-    assert cols == {"id", "board_id", "user_id", "order", "last_view_id", "updated_at"}
+    assert cols == {"id", "board_id", "user_id", "order", "last_view_id",
+                    "collapsed_groups", "updated_at"}
     shared = {c.name for c in SavedView.__table__.columns}
     assert "last_view_id" not in shared and "order" not in shared
+    assert "collapsed_groups" not in shared

@@ -659,6 +659,10 @@ def _migrate():
         pcols = {r[1] for r in conn.execute(text("PRAGMA table_info(board_view_prefs)"))}
         if pcols and "last_view_id" not in pcols:
             conn.execute(text("ALTER TABLE board_view_prefs ADD COLUMN last_view_id INTEGER"))
+        # which groups this person left folded — see BoardViewPrefs. Read by
+        # every board open, so a DB without it would 500 on the board itself.
+        if pcols and "collapsed_groups" not in pcols:
+            conn.execute(text("ALTER TABLE board_view_prefs ADD COLUMN collapsed_groups JSON"))
         # boards: recycle bin (soft delete) — NULL deleted_at means a live board
         if "deleted_at" not in bcols:
             conn.execute(text("ALTER TABLE boards ADD COLUMN deleted_at DATETIME"))
@@ -833,6 +837,7 @@ else:
         "ALTER TABLE saved_views ADD COLUMN IF NOT EXISTS schema_version INTEGER DEFAULT 1",
         "ALTER TABLE saved_views ALTER COLUMN owner_id DROP NOT NULL",
         "ALTER TABLE board_view_prefs ADD COLUMN IF NOT EXISTS last_view_id INTEGER",
+        "ALTER TABLE board_view_prefs ADD COLUMN IF NOT EXISTS collapsed_groups JSON",
         # the form view — see the SQLite side for what each one is for
         "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS form_view_id INTEGER",
         "ALTER TABLE dashboard_widgets ADD COLUMN IF NOT EXISTS display JSON",
@@ -4326,6 +4331,22 @@ def list_saved_views(board_id: int, user_id: int = Depends(current_user_id)):
         if last is not None and not any(
                 v.id == last and not _view_blocked_for(_b, v, user_id, role) for v in rows):
             last = None
+        # Which groups this reader left folded in each cut, off the same prefs
+        # row — see set_view_collapsed_groups. Filtered against the board's
+        # groups as they are now, so a group deleted since reads as never
+        # folded. The group ids are queried only when something is stored:
+        # most readers never fold anything, and their list costs nothing.
+        folded = (prefs.collapsed_groups
+                  if prefs and isinstance(prefs.collapsed_groups, dict) else {})
+        live_groups = _board_group_ids(db, board_id) if folded else set()
+
+        def collapsed_for(v):
+            # a form or a dashboard has no groups to fold, and a blocked cut
+            # is not opened, so nothing about how it was left is said either
+            if (not folded or _is_form_view(v) or _is_dash_view(v)
+                    or _view_blocked_for(_b, v, user_id, role)):
+                return []
+            return _clean_collapsed_groups(folded.get(str(v.id)), live_groups)
         return {"last_view_id": last,
                 "views": [dict(one(v),
                                # may write to it — the rights, and the lock,
@@ -4348,7 +4369,10 @@ def list_saved_views(board_id: int, user_id: int = Depends(current_user_id)):
                                               and not _is_dash_view(v)),
                                # drawn as "yours" or "somebody's" — the strip
                                # offers a different thing to save in each case
-                               is_owner=(v.owner_id == user_id))
+                               is_owner=(v.owner_id == user_id),
+                               # this reader's folded groups in this cut —
+                               # theirs alone, never part of the view itself
+                               collapsed_groups=collapsed_for(v))
                           for v in rows]}
 
 
@@ -4782,6 +4806,98 @@ def set_last_view(board_id: int, data: dict, user_id: int = Depends(current_user
         row.updated_at = datetime.now(timezone.utc)
         db.commit()
         return {"last_view_id": keep}
+
+
+# A board has a few dozen groups at most; a list far past that is not a person
+# folding groups, it is something sending junk, and it is not stored whole.
+COLLAPSED_GROUPS_MAX = 500
+
+
+def _clean_collapsed_groups(want, live_ids):
+    """The folded groups worth keeping, in the order they were named.
+
+    `live_ids` is the set of this board's group ids as strings. "none" is the
+    "ללא קבוצה" bucket, which has no row and is always a group one could fold.
+    Everything else — a group since deleted, another board's group, a string
+    that is not an id, a dict — is dropped without a word: the same rule as
+    the view order, because a client folding groups on a stale board must
+    settle, not fail. Used on the way in AND on the way out, so a group
+    deleted after it was folded stops being reported without a write.
+    """
+    seen, clean = set(), []
+    for g in want if isinstance(want, list) else ():
+        if isinstance(g, (dict, list, bool)) or g is None:
+            continue
+        g = str(g)
+        if (g == "none" or g in live_ids) and g not in seen:
+            seen.add(g)
+            clean.append(g)
+            if len(clean) >= COLLAPSED_GROUPS_MAX:
+                break
+    return clean
+
+
+def _board_group_ids(db, board_id):
+    return {str(gid) for (gid,) in db.query(Group.id)
+                                       .filter(Group.board_id == board_id).all()}
+
+
+@app.put("/api/boards/{board_id}/views/{view_id}/collapsed")
+def set_view_collapsed_groups(board_id: int, view_id: int, data: dict,
+                              user_id: int = Depends(current_user_id)):
+    """Remember which groups this person left folded in one saved view.
+
+    Per view AND per person, and on BoardViewPrefs rather than on the view.
+    A collapsed group is deliberately not view configuration — see
+    VIEW_CONFIG_KEYS — because folding a group to get it out of your own way
+    is not a statement about the cut, and a tab that opened with its author's
+    groups shut would hide items from everybody who opened it after them. So
+    it is remembered where each person's other habits on this board are kept,
+    keyed by the view it was folded in. The main table is not remembered at
+    all; that was asked for, and there is no key for it here to write.
+
+    Anyone who may open the view may record it — like the last view, it says
+    nothing about the board. A view they could not open (another board's,
+    binned, a form, a dashboard, or one holding a filter they may not run)
+    answers 404 rather than 403: whether it exists is not this person's
+    business, and a stale client should simply stop asking.
+    """
+    with Session(engine) as db:
+        _b, role = _board_role_or_403(db, board_id, user_id)
+        v = (db.query(SavedView)
+               .filter(SavedView.id == view_id, SavedView.board_id == board_id,
+                       SavedView.deleted_at.is_(None)).first())
+        if (v is None or _is_form_view(v) or _is_dash_view(v)
+                or not _view_visible_to(v, user_id, role)
+                or _view_blocked_for(_b, v, user_id, role)):
+            raise HTTPException(404, "view not found")
+        want = data.get("collapsed")
+        if not isinstance(want, list):
+            raise HTTPException(400, "collapsed must be a list of group ids")
+        clean = _clean_collapsed_groups(want, _board_group_ids(db, board_id))
+        row = (db.query(BoardViewPrefs)
+                 .filter(BoardViewPrefs.board_id == board_id,
+                         BoardViewPrefs.user_id == user_id).first())
+        if not row:
+            row = BoardViewPrefs(board_id=board_id, user_id=user_id)
+            db.add(row)
+        # Pruned while it is being written: a key for a view since deleted is
+        # never read again, and without this the map only ever grows. A NEW
+        # dict, not the stored one mutated — a plain JSON column does not
+        # notice an in-place change, and the write would silently not happen.
+        live_views = {str(i) for (i,) in db.query(SavedView.id)
+                                           .filter(SavedView.board_id == board_id,
+                                                   SavedView.deleted_at.is_(None)).all()}
+        old = row.collapsed_groups if isinstance(row.collapsed_groups, dict) else {}
+        new = {k: val for k, val in old.items() if k in live_views}
+        if clean:
+            new[str(v.id)] = clean
+        else:
+            new.pop(str(v.id), None)       # everything open is the default
+        row.collapsed_groups = new
+        row.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        return {"collapsed_groups": clean}
 
 
 @app.put("/api/boards/{board_id}/views/order")
