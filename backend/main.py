@@ -5065,7 +5065,7 @@ def _form_json(db, f, v, *, user_id=None, components=True):
     return out
 
 
-def _form_components_in(db, f, b, items):
+def _form_components_in(db, f, b, items, actor_id=None):
     """Validate a whole component list, then write it — never half of it.
 
     Whole, because a save refused in the middle leaves a form its author never
@@ -5083,11 +5083,13 @@ def _form_components_in(db, f, b, items):
     allowed = _form_field_keys(b)
     rows, seen = [], set()
     for i, raw in enumerate(items):
-        rows.append(_form_component_in(f, allowed, raw, seen, position=i))
+        rows.append(_form_component_in(f, allowed, raw, seen, position=i,
+                                       db=db, b=b, actor_id=actor_id))
     return rows
 
 
-def _form_component_in(f, allowed, raw, seen, *, position=0, onto=None):
+def _form_component_in(f, allowed, raw, seen, *, position=0, onto=None,
+                       db=None, b=None, actor_id=None):
     """One component, validated against the board and against the form.
 
     `seen` is the field keys already spoken for, so the duplicate rule works
@@ -5095,6 +5097,13 @@ def _form_component_in(f, allowed, raw, seen, *, position=0, onto=None):
     `onto` updates an existing row instead of building a new one — a PATCH
     that names three fields must leave the other four as they were, which a
     rebuilt row would not.
+
+    `db` and `b` are what a connect question's `groups` is checked against —
+    the column's target boards and their live groups. Every route that saves
+    a component passes them; one that did not would fail loudly on the first
+    question with groups rather than store a list nobody checked. `actor_id`
+    is who is saving, from the transport: choosing groups is reading the far
+    board's group ids, which only somebody who may see that board may do.
     """
     if not isinstance(raw, dict):
         raise HTTPException(400, "כל רכיב חייב להיות אובייקט")
@@ -5103,6 +5112,19 @@ def _form_component_in(f, allowed, raw, seen, *, position=0, onto=None):
             if (onto is None or "kind" in raw) else c.kind)
     c.kind = kind
     if kind == "question":
+        # What this question held before the save — the row being patched,
+        # or, for a whole-list save that rebuilds every row, the row on the
+        # same field it is about to replace. Groups it already held were
+        # checked when they were chosen; see _form_check_groups.
+        _prev = onto
+        if _prev is None and db is not None and f.id is not None:
+            _prev = (db.query(FormComponent)
+                       .filter(FormComponent.form_id == f.id,
+                               FormComponent.field_key == str(raw.get("field_key") or ""))
+                       .first())
+        _old_key = _prev.field_key if _prev is not None else None
+        _old_groups = list(((_prev.settings or {}) if _prev is not None else {})
+                           .get("groups") or [])
         key = str(raw.get("field_key") or (c.field_key if onto is not None else "") or "").strip()
         if not key:
             raise HTTPException(400, "שאלה חייבת להיות מקושרת לשדה")
@@ -5142,6 +5164,16 @@ def _form_component_in(f, allowed, raw, seen, *, position=0, onto=None):
             c.placeholder = str(raw.get("placeholder") or "")[:200]
         if "settings" in raw or onto is None:
             c.settings = _form_component_settings("question", raw.get("settings"))
+        # Asked when the settings arrive and also when only the field does: a
+        # PATCH that moves a question to another field keeps the groups it
+        # already held, and those were chosen on the OLD field's target board
+        # — so on a new field none of them counts as already held. Not asked
+        # of a PATCH that touches neither: nothing about the groups changed.
+        if (c.settings or {}).get("groups") and (
+                "settings" in raw or onto is None or key != _old_key):
+            c.settings = {**c.settings, "groups": _form_check_groups(
+                db, b, key, c.settings["groups"], actor_id,
+                held=(_old_groups if key == _old_key else []))}
         c.content = ""
     else:
         # A heading and a text are the form's own words, bound to nothing.
@@ -5200,6 +5232,22 @@ def _form_component_settings(kind, raw):
                     out["default"] = s
             elif d is not None:
                 raise HTTPException(400, "ערך ברירת מחדל לא תקין")
+        # "רק פריטים מהקבוצות…" — a connect question that offers the linked
+        # board's items from chosen groups only: a meeting report links to a
+        # contract in "חוזים פעילים", never to one in "חוזים לא פעילים". Only
+        # the SHAPE is checked here — a list of real ints. Whether each id is
+        # a live group on the column's target boards needs the board and the
+        # database, and is asked by _form_check_groups once the question's
+        # column is known. Empty means no restriction, and is stored absent
+        # so that "no groups" has one spelling and not two.
+        if "groups" in raw and raw.get("groups") not in (None, []):
+            gs = raw.get("groups")
+            # bool is an int to Python, and True is not group 1
+            if (not isinstance(gs, list) or len(gs) > 100
+                    or any(isinstance(g, bool) or not isinstance(g, int)
+                           or not 0 < g < 2 ** 63 for g in gs)):
+                raise HTTPException(400, "קבוצות לא תקינות")
+            out["groups"] = list(dict.fromkeys(gs))
         return out
     style = str(raw.get("style") or "normal")
     if style not in FORM_TEXT_STYLES:
@@ -5484,7 +5532,8 @@ def update_form_view(form_id: int, data: dict, user_id: int = Depends(current_us
 
         # ── הרכיבים ──
         if "components" in data:
-            rows = _form_components_in(db, f, b, data["components"])
+            rows = _form_components_in(db, f, b, data["components"],
+                                       actor_id=user_id)
             # Validated above, every one of them, before the first delete.
             (db.query(FormComponent)
                .filter(FormComponent.form_id == f.id)
@@ -5552,7 +5601,8 @@ def add_form_component(form_id: int, data: dict,
         if len(rows) >= 200:
             raise HTTPException(400, "יותר מדי רכיבים בטופס (עד 200)")
         c = _form_component_in(f, _form_field_keys(b), data,
-                               _form_seen_keys(db, f.id), position=len(rows))
+                               _form_seen_keys(db, f.id), position=len(rows),
+                               db=db, b=b, actor_id=user_id)
         at = data.get("position")
         if at is not None:
             try:
@@ -5661,7 +5711,8 @@ def add_form_field(form_id: int, data: dict, user_id: int = Depends(current_user
              "required": bool(data.get("required")),
              "visible": data.get("visible") is not False},
             _form_seen_keys(db, f.id),
-            position=len(_form_repack(db, f.id)))
+            position=len(_form_repack(db, f.id)), db=db, b=b,
+            actor_id=user_id)
         db.add(c)
         _form_touched(db, f, v)
         _log_view(db, v, "form_field", field="column", new=title, actor=user_id)
@@ -5690,7 +5741,8 @@ def update_form_component(form_id: int, component_id: int, data: dict,
         # Its own field is not a duplicate of itself — a PATCH that changes
         # only the label must not trip the rule on the key it already holds.
         _form_component_in(f, _form_field_keys(b), data,
-                           _form_seen_keys(db, f.id, exclude=c.id), onto=c)
+                           _form_seen_keys(db, f.id, exclude=c.id), onto=c,
+                           db=db, b=b, actor_id=user_id)
         c.updated_at = datetime.now(timezone.utc)
         _form_touched(db, f, v)
         try:
@@ -5843,7 +5895,68 @@ def _form_connect_boards(col):
     return out
 
 
-def _form_connect_options(db, col, viewer_id):
+def _form_check_groups(db, b, key, groups, actor_id, held=()):
+    """The `groups` to store for a connect question — or a refusal.
+
+    A group belongs to the question only through the column's target boards:
+    a group of some other board would restrict the list to nothing, and a
+    question on a column that links nothing has no list to restrict at all.
+    Both are one refusal, one message — the builder offers only the target
+    boards' groups, so a request that names anything else was made by hand.
+
+    A group deleted on the far board is not a reason to refuse the save:
+    somebody binning a shelf on the contracts board must not stop the
+    meeting-report form's author fixing a typo — and the builder may still
+    be holding the list it drew before the shelf went. So a group of a target
+    board that is in the bin is dropped without a word, and so is an id in
+    `held` (the question already had it) that has since been deleted for
+    good. Only an id NEW to this question that was never a group on a target
+    board is refused.
+
+    Choosing groups reads the far board's group ids, so when the list brings
+    a new id the saver must be able to see the board it is on: only the
+    target boards visible to them count, and if none is, 403. A group on a
+    target board they cannot see is refused like any id that is not a group
+    there, so the answer says nothing about that board. A save that only
+    repeats ids the question already held asks nothing of the saver.
+
+    If dropping would leave nothing, the list is stored as it was: an empty
+    list means "no restriction", and a question cut to one group must not
+    widen to the whole board because that group went to the bin — it offers
+    nothing, and the author sees why when they open it.
+    """
+    col = _form_col(b, key) if key not in _FORM_BUILTIN_TYPES else None
+    if not col or (col.get("type") or "text") != "connect":
+        raise HTTPException(400, "קבוצה שנבחרה אינה בלוח המקושר")
+    targets = _form_connect_boards(col)
+    held = set(held or ())
+    new = [g for g in groups if g not in held]
+    if new and actor_id is not None:
+        targets = [t for t in targets if _board_role(db, t, actor_id) is not None]
+        if not targets:
+            raise HTTPException(403, "אין לך גישה ללוח המקושר")
+    # The bin included, so a binned group can be told from one that never was.
+    rows = (db.query(Group.id, Group.deleted_at)
+              .execution_options(include_deleted=True)
+              .filter(Group.id.in_(groups), Group.board_id.in_(targets))
+              .all()) if targets else []
+    live = {gid for gid, gone in rows if gone is None}
+    binned = {gid for gid, gone in rows if gone is not None}
+    if any(g not in live and g not in binned for g in new):
+        raise HTTPException(400, "קבוצה שנבחרה אינה בלוח המקושר")
+    kept = [g for g in groups if g in live]
+    return kept or list(groups)
+
+
+def _form_live_groups(db, groups):
+    """The ids among `groups` that are live groups right now."""
+    if not groups:
+        return set()
+    return {gid for (gid,) in db.query(Group.id).filter(
+        Group.id.in_(list(groups)), Group.deleted_at == None).all()}  # noqa: E711
+
+
+def _form_connect_options(db, col, viewer_id, groups=None):
     """(options, truncated) — the items on the far board this reader may link.
 
     The line is the one _form_people_options draws, for the same reason: a
@@ -5861,6 +5974,11 @@ def _form_connect_options(db, col, viewer_id):
     link is actually made — so nothing is offered here that the submission
     would refuse. Archived items, sub-items and the bin are not offered, as
     the picker does not offer them either.
+
+    `groups` is the question's own narrowing (settings["groups"]): only items
+    standing in one of those groups are offered. It is applied INSIDE every
+    rule above and never instead of one — a group can only take items away
+    from what the reader may see, never add one back.
     """
     if viewer_id is None:
         return [], False
@@ -5874,6 +5992,12 @@ def _form_connect_options(db, col, viewer_id):
     query = db.query(Task.id, Task.title).filter(
         Task.is_archived == False, Task.parent_id == None,  # noqa: E712
         Task.deleted_at == None, Task.board_id.in_(ids))     # noqa: E711
+    if groups:
+        live_groups = _form_live_groups(db, groups)
+        # Restricting to a since-deleted group must not quietly widen to the whole board.
+        if not live_groups:
+            return [], False
+        query = query.filter(Task.group_id.in_(list(live_groups)))
     denied = [r[0] for r in db.query(Task.id).filter(
         Task.board_id.in_(ids),
         Task.permissions[str(viewer_id)].as_string() == "none").all()]
@@ -5994,7 +6118,12 @@ def _form_public_json(db, f, b, viewer_id=None):
         q = {"id": c.id, "kind": "question", "type": t,
              "label": c.label or "", "description": c.description or "",
              "placeholder": c.placeholder or "", "required": bool(c.required),
-             "settings": c.settings or {}}
+             # Less a connect question's `groups`: which groups of the far
+             # board the list is cut to is how the author set the form up,
+             # and the ids and their meaning are the far board's — the
+             # respondent needs the list, never where it was cut.
+             "settings": {k: v for k, v in (c.settings or {}).items()
+                          if k != "groups"}}
         if options:
             q["options"] = options
         if t == "connect":
@@ -6003,7 +6132,11 @@ def _form_public_json(db, f, b, viewer_id=None):
             # access to the other board, which is a different thing from a
             # question that has no list to draw at all.
             col = _form_col(b, c.field_key)
-            k = tuple(sorted(set(_form_connect_boards(col))))
+            # The groups belong in the key: two questions on the same boards,
+            # one cut to "חוזים פעילים" and one not, are two different lists.
+            gs = tuple(sorted(set((c.settings or {}).get("groups") or [])))
+            boards = tuple(sorted(set(_form_connect_boards(col))))
+            k = (boards, gs)
             if k not in connect_options:
                 # …and whether the reader may open any of the target boards
                 # at all, so an empty list on a board they can see (nothing
@@ -6012,8 +6145,9 @@ def _form_public_json(db, f, b, viewer_id=None):
                 # the READER only — a stranger is told nothing more than
                 # before.
                 may_see = (viewer_id is not None
-                           and bool(set(k) & set(_visible_board_ids(db, viewer_id))))
-                connect_options[k] = (*_form_connect_options(db, col, viewer_id), may_see)
+                           and bool(set(boards) & set(_visible_board_ids(db, viewer_id))))
+                connect_options[k] = (*_form_connect_options(db, col, viewer_id,
+                                                             groups=gs), may_see)
             opts, cut, may_see = connect_options[k]
             q["options"] = opts
             q["multiple"] = _is_multi(col)
@@ -6428,6 +6562,10 @@ def _form_value(db, b, c, ctype, val, label, submitter_id=None):
         if len(ids) > _max_links_per_cell():
             _form_bad(label, f"אפשר לבחור עד {_max_links_per_cell()} פריטים")
         targets = set(_form_connect_boards(col))
+        groups = set((c.settings or {}).get("groups") or [])
+        # Only the live ones count; a question cut to groups that are all in
+        # the bin takes no item rather than any item (see _form_check_groups).
+        live_groups = _form_live_groups(db, groups)
         visible = _visible_board_ids(db, submitter_id)
         state = _link_states(db, ids, submitter_id)
         found = {t.id: t for t in db.query(Task).filter(Task.id.in_(ids)).all()}
@@ -6439,7 +6577,11 @@ def _form_value(db, b, c, ctype, val, label, submitter_id=None):
             # board which ids are real items on it.
             if (t is None or t.board_id not in targets or t.board_id not in visible
                     or t.is_archived or t.parent_id is not None
-                    or state.get(tid) != "live"):
+                    or state.get(tid) != "live"
+                    # …or outside the groups the question was cut to, read off
+                    # the item as it stands now: a contract moved to "חוזים לא
+                    # פעילים" after the page opened is no longer one to link.
+                    or (groups and t.group_id not in live_groups)):
                 _form_bad(label, "אחד הפריטים שנבחרו אינו זמין")
             # A two-way link is a row that both boards read, and it needs a
             # column on the far board to show the other end. Without one
@@ -6543,7 +6685,12 @@ def _form_column_gone(db, board_id, col_ids, actor_id):
 # What a question's `settings` may still mean once its column is a different
 # type. A date range on a text field is a rule nothing will ever apply, and
 # leaving it is how a form grows settings that silently do nothing.
-_FORM_SETTING_FOR_TYPE = {"date": ("min", "max")}
+#
+# `groups` lives only on a connect question: the groups are a target board's,
+# and a column retyped away from connect has no target board to cut. A
+# connect column retyped to connect keeps them; `default` is still dropped on
+# every retype, as before — no type keeps it.
+_FORM_SETTING_FOR_TYPE = {"date": ("min", "max"), "connect": ("groups",)}
 
 
 def _form_settings_resweep(db, board_id, changed):
@@ -17356,6 +17503,30 @@ def _outside_board_env(db, board, user_id):
         return (f"אפשר להזמין ללוח רק מי שחבר בסביבה "
                 f"'{env.name if env else ''}'".strip())
     return ""
+
+
+@app.get("/api/boards/{board_id}/groups")
+def list_board_groups(board_id: int, user_id: int = Depends(current_user_id)):
+    """A board's live groups, in board order — and nothing else about it.
+
+    For the form builder, which cuts a connect question to some groups of the
+    LINKED board and has to name them. GET /api/boards/{id} carries the same
+    list, but opening a board there also sweeps its timed automations and,
+    under the paging threshold, sends every item on it — a picker of five
+    group names must not set off rules on somebody else's board or read a
+    thousand rows to throw them away.
+
+    Visible exactly as the board itself is: _board_role_or_403, so a board
+    nobody invited you to answers 403, and one that is gone or binned 404.
+    Groups in the bin are left out, as the board leaves them out.
+    """
+    with Session(engine) as db:
+        _board_role_or_403(db, board_id, user_id)
+        rows = (db.query(Group)
+                  .filter(Group.board_id == board_id,
+                          Group.deleted_at == None)            # noqa: E711
+                  .order_by(Group.position, Group.id).all())
+        return [{"id": g.id, "name": g.name, "color": g.color} for g in rows]
 
 
 @app.get("/api/boards/{board_id}/members")

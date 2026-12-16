@@ -33739,6 +33739,7 @@ const FormEditor={
   pubDone:null,      // the preview was sent and passed — show its thank-you
   pubBusy:false,
   busy:false,        // a structural change is in flight
+  linkGroups:{},     // board id -> {state, name, groups} for "קבוצות להצגה"
 
   /* ── Autosave ──
      One request at a time, and the local model is the truth.
@@ -33795,6 +33796,7 @@ const FormEditor={
     this.id=formId; this.viewId=viewId||null;
     this.form=null; this.error=null; this.loading=true;
     this.sel=null; this.preview=false; this.pub=null;
+    this.linkGroups={};   // a linked board's groups may have changed since
     this.resetSave();
     Views.active=null; Views.base=null;
     Router.set(st.board.id, null, this.viewId);
@@ -34909,6 +34911,7 @@ const FormEditor={
                oninput="FormEditor.editComp(${c.id},'placeholder',this.value)"></div>`
         : '')
       +this.defaultHTML(c, fl)
+      +this.groupsHTML(c, fl)
       +`<label class="fv-chk"><input type="checkbox" ${c.required?'checked':''}
           ${c.visible===false?'disabled':''}
           onchange="FormEditor.editComp(${c.id},'required',this.checked)"> שדה חובה</label>`
@@ -34992,6 +34995,124 @@ const FormEditor={
     const q=(this.doc().components||[]).find(x=>x.id===cid);
     const el=document.getElementById('fa-'+cid);
     if(q&&el) el.outerHTML=FormPaper.inputHTML(q,{editable:true, live:true});
+  },
+  /* "קבוצות להצגה" — which of the linked board's groups a connect question
+     offers items from. Nothing ticked is every group, which is what a connect
+     question did before the setting existed, so an empty choice is no key at
+     all rather than an empty list the server would have to read as "all".
+
+     The filtering itself is the server's: the published page's options come
+     from it, per reader. This only edits settings.groups, through the same
+     editComp queue as the default, so a refusal ("קבוצה שנבחרה אינה בלוח
+     המקושר") lands in the save bar like any other refused setting.
+
+     The linked board's groups are not in hand — st.board is THIS board — so
+     they are fetched the first time the setting is drawn for that board, and
+     kept per board for as long as the form is open. Fetched lazily because
+     most questions are not connect questions, and a form with three of them
+     to one board should ask once. */
+  groupsHTML(c, fl){
+    if(!fl||fl.type!=='connect') return '';
+    const col=(customColumns()||[]).find(x=>x.id===c.field_key);
+    const bids=((col&&col.connect&&col.connect.board_ids)||[]).map(Number).filter(Number.isFinite);
+    if(!bids.length) return '';
+    const cid=c.id, sel=new Set(((c.settings||{}).groups||[]).map(Number));
+    const many=bids.length>1, seen=new Set();
+    let allKnown=true;
+    const box=g=>{
+      const gid=Number(g.id); seen.add(gid);
+      return `<label class="fv-chk"><input type="checkbox" ${sel.has(gid)?'checked':''}
+          onchange="FormEditor.setGroup(${cid},${gid},this.checked)">
+          <span class="fv-grp-dot" style="background:${esc(this.safeColor(g.color))}" aria-hidden="true"></span>
+          ${esc(g.name||'')}</label>`;
+    };
+    const parts=bids.map(bid=>{
+      let e=this.linkGroups[bid];
+      if(!e){ this.loadLinkGroups(bid); e=this.linkGroups[bid]; }
+      const known=(st.boards||[]).find(b=>b.id===bid);
+      const name=(e&&e.name)||(known&&known.name)||('לוח '+bid);
+      const head=many?`<div class="fv-grp-b">${esc(name)}</div>`:'';
+      if(e.state==='loading'){ allKnown=false;
+        return head+`<div class="fv-grp-msg"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> טוען קבוצות…</div>`; }
+      if(e.state==='denied'){ allKnown=false;
+        return head+`<div class="fv-grp-msg">אין לך גישה ללוח המקושר — לא ניתן לבחור קבוצות</div>`; }
+      if(e.state==='error'){ allKnown=false;
+        return head+`<div class="fv-grp-msg">טעינת הקבוצות נכשלה
+          <button type="button" class="btn btn-ghost fv-grp-retry" onclick="FormEditor.retryLinkGroups(${bid})">ניסיון חוזר</button></div>`; }
+      return head+(e.groups.length?e.groups.map(box).join('')
+        :`<div class="fv-grp-msg">אין קבוצות בלוח הזה</div>`);
+    });
+    /* A ticked group that is on none of the linked boards was deleted (or
+       the column was pointed elsewhere). It is shown ticked, so the way to
+       drop it is the same untick as any other — but only once every board
+       has answered: a group on a board we could not read is not "deleted",
+       and saying so would invite someone to untick a live choice. */
+    const gone=allKnown?[...sel].filter(g=>!seen.has(g)):[];
+    const goneHTML=gone.map(gid=>`<label class="fv-chk"><input type="checkbox" checked
+          onchange="FormEditor.setGroup(${cid},${gid},this.checked)">
+          <span class="fv-grp-dot" style="background:var(--grey)" aria-hidden="true"></span>
+          קבוצה שנמחקה</label>`).join('');
+    return `<div class="field" id="fv-c-groups"><span class="fv-lbl" id="fv-c-groups-l">קבוצות להצגה</span>
+      <div class="fv-def-multi fv-grp-list" role="group" aria-labelledby="fv-c-groups-l" aria-live="polite">
+        ${parts.join('')}${goneHTML}</div>
+      <div class="fv-note fv-note-quiet">המשיבים יראו רק פריטים מהקבוצות המסומנות.
+        אם לא סומנה אף קבוצה — יוצגו פריטים מכל הקבוצות.</div></div>`;
+  },
+  /* A group's colour goes into a style attribute, and esc() does not stop a
+     ";" from starting a second declaration — so only a colour that is a
+     colour gets through, and anything else is drawn grey. */
+  safeColor(v){
+    const s=String(v||'').trim();
+    return /^#[0-9a-f]{3,8}$/i.test(s)||/^[a-z]{3,20}$/i.test(s)||/^var\(--[a-z0-9-]+\)$/i.test(s)
+      ? s : 'var(--grey)';
+  },
+  /* GET /api/boards/{id}/groups, and not the board itself: opening a board
+     sweeps its timed automations and sends its items, and a picker of five
+     group names must not set off rules on somebody else's board or read a
+     thousand rows to throw them away. The route answers the groups alone, in
+     board order, with no board name — groupsHTML takes the name from
+     st.boards, or "לוח {id}".
+
+     403 and 404 both mean the same thing to the person building the form —
+     they cannot see that board — and are said once, in words, instead of as
+     an error. When the answer arrives only the setting's own box is redrawn:
+     a full inspector repaint would take the caret out of the wording field. */
+  async loadLinkGroups(bid){
+    if(this.linkGroups[bid]&&this.linkGroups[bid].state!=='error') return;
+    this.linkGroups[bid]={state:'loading'};
+    const formId=this.id;
+    let e;
+    try{
+      const gs=await api('/api/boards/'+bid+'/groups');
+      e={state:'ok',
+         groups:(Array.isArray(gs)?gs:[]).map(g=>({id:g.id, name:g.name, color:g.color}))};
+    }catch(err){
+      e={state:(err&&(err.status===403||err.status===404))?'denied':'error'};
+    }
+    if(this.id!==formId) return;                // a different form was opened meanwhile
+    this.linkGroups[bid]=e;
+    this.paintGroups();
+  },
+  retryLinkGroups(bid){ delete this.linkGroups[bid]; this.paintGroups(); },
+  paintGroups(){
+    const el=document.getElementById('fv-c-groups');
+    const c=this.selected();
+    if(!el||!c||c.kind!=='question') return;
+    const html=this.groupsHTML(c, this.fieldOf(c.field_key));
+    if(html) el.outerHTML=html;
+  },
+  /* One group in or out of settings.groups. Read the list that is there and
+     change only that id, rather than rebuilding it from the ticks on screen:
+     a board that is still loading, or that this person cannot see, has no
+     ticks on screen, and its saved groups must survive an edit to another. */
+  setGroup(cid, gid, on){
+    const c=(this.form&&this.form.components||[]).find(x=>x.id===cid);
+    if(!c) return;
+    const st2=Object.assign({}, c.settings||{});
+    const list=(st2.groups||[]).map(Number).filter(x=>x!==gid);
+    if(on) list.push(gid);
+    if(list.length) st2.groups=list; else delete st2.groups;
+    this.editComp(cid,'settings', st2);
   },
   repaintInspector(){
     const box=document.querySelector('.fv-inspect');
@@ -35499,6 +35620,13 @@ const FormEditor={
     .field .fv-chk{display:flex;font-weight:400;margin:7px 0 0}
     .fv-lbl{display:block;font-size:13px;font-weight:600;margin-bottom:5px}
     .fv-def-multi{display:flex;flex-direction:column;gap:2px;max-height:180px;overflow-y:auto}
+    .fv-grp-list{max-height:240px}
+    .fv-grp-b{font-size:12px;font-weight:600;color:var(--text-muted);margin-block:9px 0}
+    .fv-grp-b:first-child{margin-block-start:0}
+    .fv-grp-dot{flex:none;width:10px;height:10px;border-radius:50%}
+    .fv-grp-msg{font-size:12px;color:var(--text-muted);padding-block:6px;display:flex;
+      align-items:center;gap:6px;flex-wrap:wrap}
+    .fv-grp-retry{padding-block:2px;padding-inline:8px;font-size:12px;min-height:28px}
     .fv-row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
     .fv-color{height:36px;padding:3px}
     .fv-menu{max-height:320px;overflow:auto}
