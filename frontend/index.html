@@ -6256,6 +6256,13 @@ function borrowedStamp(b){
   for(const x of (b.tasks||[])){ one(x); for(const s of (x.subtasks||[])) one(s); }
   return String(h>>>0);
 }
+/* Open a board to show one item on it — a notification, a linked item, a
+   dashboard's row. It is opened as itself and not on the view she last left
+   it on: that view's cut may well hide the very item she came for. */
+function openBoardForItem(id){
+  if(typeof Views!=='undefined') Views._noLand=id;
+  return openBoard(id);
+}
 async function openBoard(id){
   // Whatever she is leaving is what gets remembered — including a board the app
   // refetched while she was on it, and every cell she changed. Caching here
@@ -6275,8 +6282,25 @@ async function openBoard(id){
      leave an open conversation exactly as it is. */
   if(st.board && st.board.id!==id){ closeItemPanel(true); stashPaged(st.board.id); Paged.reset(); }
   if(typeof Dash!=='undefined' && Dash.onBoard()) Dash.reset();
-  if(!st.board || st.board.id!==id){ st.view='table'; st.openSubs.clear(); st.selected.clear(); st.collapsedGroups.clear(); st.colSort=null; st.subSort=null; }
+  const entering=!st.board || st.board.id!==id;
+  if(entering){ st.view='table'; st.openSubs.clear(); st.selected.clear(); st.collapsedGroups.clear(); st.colSort=null; st.subSort=null; }
   st.filters={q:'',people:[],status:'',priority:'',sort:'',links:{col:'',mode:'',item:0},adv:null,advIds:null};
+  /* Entered from outside: once its views arrive, open the one she left it on
+     (Views.landOnLast). Decided HERE, not when the views answer — by then
+     paintBoard has rewritten the address to the bare board, and a link that
+     named a view or an item could no longer be told from a plain entry. So
+     never when the router is opening it (a link, a refresh on an address,
+     Back or Forward: the address is the screen asked for, and Back must reach
+     the main table it left), nor for a caller that opens the board to show
+     one item (openBoardForItem). The screen as it stood is kept, so a
+     layout switched or a search typed while the views were on their way is
+     not thrown away by a late landing. */
+  if(typeof Views!=='undefined'){
+    const forItem=Views._noLand===id; Views._noLand=null;
+    const land=entering && !(Router._applying>0) && !forItem;
+    Views._land=land?id:null;
+    Views._landFrom=land?Views.landKey():null;
+  }
   _qfScroll=0;              // another board, another set of columns to start at the first of
   const qi=document.getElementById('tb-q'); if(qi)qi.value='';
   closePops();
@@ -7983,6 +8007,10 @@ const Views = {
      whenever no view is holding it. Kept beside the board they were taken on,
      so a view left by switching boards does not hand them to the next one. */
   _mainFolds:null, _mainFoldsBoard:null,
+  /* Where she was on this board when she last left it (the server's
+     last_view_id, null for the main table), and the board whose entry is
+     still waiting to land there — see landOnLast. */
+  last:null, _land:null, _landFrom:null, _noLand:null,
   async load(boardId){
     /* Dropping the open view is leaving it, and its folds go with it. A group
        added, edited or deleted reopens the same board from inside a view,
@@ -7994,9 +8022,9 @@ const Views = {
     // another board: its main table starts with nothing folded (openBoard)
     if(this._mainFoldsBoard!==boardId){ this._mainFolds=null; this._mainFoldsBoard=null; }
     if(!boardId)return;
-    let got=[];
+    let got=[], last=null;
     try{ const d=await api('/api/boards/'+boardId+'/views'+(meId()?'?user_id='+meId():''));
-         got=d.views||[]; }
+         got=d.views||[]; last=d.last_view_id==null?null:+d.last_view_id; }
     catch(e){ got=[]; }
     /* The board may have changed while its views were on their way — a Back
        pressed twice, the second landing on another board. The answer is the
@@ -8010,8 +8038,58 @@ const Views = {
     if(typeof _foldSave!=='undefined'&&_foldSave&&_foldSave.bid===boardId){
       const pv=got.find(x=>x.id===_foldSave.vid); if(pv)pv.collapsed_groups=_foldSave.keys;
     }
-    this.items=got;
+    this.items=got; this.last=last;
     renderTabs();
+    if(this.landOnLast)this.landOnLast(boardId);   // lifted alone by harnesses, too
+  },
+  /* A board entered from outside opens on the view she was on when she left
+     it, the way the server has kept it all along (set_last_view) without the
+     screen ever reading it back. Her folds live in a saved view and nowhere
+     else, so a board that always came back on the main table — expanded, by
+     design — read as "the folds were not saved" ("זה לא נשמר אחרי שאני
+     יוצאת מהלוח"), though they were waiting one click away on the tab.
+
+     Only a real entry lands: openBoard marks one in _land, and the mark is
+     spent on the first answer for that board — a reload of the views from
+     inside the board (a group added, a view saved) must not pull her off the
+     main table she chose. An address that names a view or an item is the
+     screen asked for and wins; so does a form or a dashboard already open.
+     A form or a dashboard is not landed on, nor a cut she may no longer run.
+     Through Router.quietly, so landing replaces the board's entry instead
+     of adding one that Back would step through. */
+  landOnLast(boardId){
+    if(this._land!==boardId)return;
+    this._land=null;
+    const id=this.last;
+    if(id==null||this.active!=null||!st.board||st.board.id!==boardId)return;
+    // she has moved since the entry — another layout, a search — and that wins
+    if(this._landFrom!=null && this._landFrom!==this.landKey())return;
+    const r=Router.parse();
+    if(r.boardId!==boardId||r.viewId!=null||r.itemId!=null)return;
+    if(FormEditor.isOpen()||(typeof Dash!=='undefined'&&Dash.onBoard()))return;
+    const v=this.items.find(x=>x.id===id);
+    if(!v||v.blocked||v.kind==='form'||v.kind==='dash')return;
+    Router.quietly(()=>this.apply(v));
+  },
+  /* Tell the server where she now is on this board, for landOnLast next
+     time: a cut's id on the way in, null on the way back to the main table.
+     Only when it changes — landing on the view she was already on writes
+     nothing. A failed write is silent: the cost is landing on the main
+     table once, which is what every entry did before this. */
+  /* What she can change on the board by hand — the layout, the search, the
+     filters she picks. Not all of st.filters: the screen keeps working
+     values there too (advIds), and one of those moving while the board paints
+     must not read as her having gone somewhere else. */
+  landKey(){
+    const f=st.filters||{};
+    return JSON.stringify([st.view,f.q||'',f.people||[],f.status||'',f.priority||'',f.sort||'',f.links||null,f.adv||null]);
+  },
+  rememberLast(id){
+    if(!st.board||this.last===id)return;
+    this.last=id;
+    api('/api/boards/'+st.board.id+'/views/last'+(meId()?'?user_id='+meId():''),
+        {method:'PUT',headers:{'Content-Type':'application/json'},body:withMe({view_id:id})})
+      .catch(()=>{});
   },
   /* The cut, as it is right now. The base view travels with the filters
      because "באגים דחופים" on a kanban is a different thing to look at from
@@ -8095,6 +8173,7 @@ const Views = {
     // since harnesses lift single methods of this object and run them alone.
     if(this.foldsEnter)this.foldsEnter(v);
     this.active=v.id;
+    if(this.rememberLast)this.rememberLast(v.id);   // the next entry opens here
     // the cut as it was opened, to tell "she changed it" from "she opened it"
     this.base=JSON.stringify(this.current());
     Router.set(st.board&&st.board.id, Chat.taskId, v.id);
@@ -8142,6 +8221,7 @@ const Views = {
     if(this.active==null)return;
     if(this.foldsLeave)this.foldsLeave();     // lifted alone by harnesses, too
     this.active=null; this.base=null; this.stale=false; this.failed=null;
+    if(this.rememberLast)this.rememberLast(null);  // back on the main table
     clearFilters();
     Router.set(st.board&&st.board.id, Chat.taskId, null);
     renderTabs();
@@ -8400,7 +8480,7 @@ const Views = {
       try{
         await api(isForm?('/api/forms/'+v.form_id):('/api/views/'+id),
                   {method:'DELETE',headers:{'Content-Type':'application/json'},body:withMe({})});
-        if(this.active===id){ this.foldsLeave(); this.active=null; }
+        if(this.active===id){ this.foldsLeave(); this.active=null; this.rememberLast(null); }
         if(isForm&&FormEditor.id===v.form_id) FormEditor.close();
         await this.load(st.board.id);
         toast(isForm?'הטופס נמחק':'התצוגה נמחקה');
@@ -12186,7 +12266,7 @@ const Notif={
     // wiped the view to a spinner and re-fetched everything to arrive at the
     // same place — the "extra load" with nothing to show for it.
     const sameBoard = !!(st.board && st.board.id===boardId);
-    if(!sameBoard) await openBoard(boardId);
+    if(!sameBoard) await openBoardForItem(boardId);
 
     if(taskId==null) return;
     /* The rows are not necessarily here yet, and the first click is where that
@@ -24287,7 +24367,7 @@ function pkDate(v){
 }
 /* The deliberate second step: leave this board for the other one. */
 async function gotoLinkedItem(tid,bid){
-  closeModals(); await openBoard(bid);
+  closeModals(); await openBoardForItem(bid);
   setTimeout(()=>{ if(findAnyTask(tid))Chat.open(tid,{center:true}); },160);
 }
 let _connect=null,_cnTimer=null;
@@ -31634,7 +31714,7 @@ const Dash = {
     const ret={dash:this.d.id,drill:this.drill?{...this.drill,rows:[],_focused:false}:null};
     try{ sessionStorage.setItem('dashReturn',JSON.stringify(ret)); }catch(e){}
     this.closeDrill();
-    await openBoard(bid);
+    await openBoardForItem(bid);
     setTimeout(()=>{ if(typeof findAnyTask==='function'&&findAnyTask(tid)) Chat.open(tid,{center:true}); },160);
     toast('לחזרה לדשבורד — כפתור החזרה בראש הלוח');
     this.showReturn();
@@ -34001,6 +34081,9 @@ const FormEditor={
        guarded on Views.active: creating a form reloads the views first, which
        has already unset it while the view's folds are still in the Set. */
     if(Views.foldsLeave) Views.foldsLeave();
+    // the main table again once the form closes, so the next entry lands there
+    // (unguarded on Views.active: creating a form reloads the views, which unset it already)
+    if(Views.rememberLast) Views.rememberLast(null);
     Views.active=null; Views.base=null;
     Router.set(st.board.id, null, this.viewId);
     renderTabs(); renderView();
