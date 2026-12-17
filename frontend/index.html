@@ -530,6 +530,7 @@ body.sb-dragging #sb-root.sb-drop-target{border-color:var(--primary)}
 .rm-item i{width:16px;text-align:center;color:var(--text-light)}
 .rm-item:hover{background:var(--row-hover)}
 .rm-item.danger{color:var(--red)}
+a.rm-item{text-decoration:none;box-sizing:border-box}
 /* the ✕ of the import report offers three things rather than discarding it —
    rows big enough to carry a line of explanation each */
 .rm-sheet{display:flex;flex-direction:column;gap:6px}
@@ -5955,7 +5956,13 @@ function boardRowMenu(e,id){
   const canManageEnv = !!b.can_manage_env || isSysAdmin();
   const canDelete = b.my_role==='admin' || canManageEnv;
   const items=[];
-  items.push(`<button class="rm-item" onclick="openBoard(${id})"><i class="fa-solid fa-arrow-up-right-from-square"></i> פתח לוח</button>`);
+  /* "פתח לוח" opens the board in a NEW tab, beside the one already open — the
+     icon on it says so, and the reason to reach for the menu instead of a
+     click on the row is to keep the board on screen. It called openBoard and
+     replaced the current board instead. A link with target=_blank and not
+     window.open, for the reason given at the sidebar's own new-tab link: the
+     browser treats it as a link (middle-click, no popup blocker). */
+  items.push(`<a class="rm-item" href="/#/board/${id}" target="_blank" rel="noopener" onclick="closeCellPops()"><i class="fa-solid fa-arrow-up-right-from-square"></i> פתח לוח בלשונית חדשה</a>`);
   if(canManageEnv){
     // every folder of the environment at any depth, in tree order and indented,
     // since a board may live in a subfolder as well as at the top
