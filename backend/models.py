@@ -373,6 +373,12 @@ class BoardViewPrefs(Base):
     # missing key means everything open. Filtered to the groups and views the
     # board still has on the way out; a deleted one's id is inert.
     collapsed_groups = Column(JSON, nullable=True)
+    # She chose the main table — as opposed to never having chosen anything.
+    # last_view_id is NULL in both cases, and on a board with a default view
+    # (board.settings.default_view_id) the two mean different landings: a
+    # choice of the main table is kept, an absence lands on the default.
+    # NULL is "no choice recorded", which is every row written before this.
+    chose_main = Column(Boolean, nullable=True)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 # ── תצוגת טופס (Form View) ───────────────────────────────────────────

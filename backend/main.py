@@ -663,6 +663,10 @@ def _migrate():
         # every board open, so a DB without it would 500 on the board itself.
         if pcols and "collapsed_groups" not in pcols:
             conn.execute(text("ALTER TABLE board_view_prefs ADD COLUMN collapsed_groups JSON"))
+        # "she chose the main table", told apart from "chose nothing" on a
+        # board with a default view — see BoardViewPrefs.chose_main
+        if pcols and "chose_main" not in pcols:
+            conn.execute(text("ALTER TABLE board_view_prefs ADD COLUMN chose_main BOOLEAN"))
         # boards: recycle bin (soft delete) — NULL deleted_at means a live board
         if "deleted_at" not in bcols:
             conn.execute(text("ALTER TABLE boards ADD COLUMN deleted_at DATETIME"))
@@ -838,6 +842,7 @@ else:
         "ALTER TABLE saved_views ALTER COLUMN owner_id DROP NOT NULL",
         "ALTER TABLE board_view_prefs ADD COLUMN IF NOT EXISTS last_view_id INTEGER",
         "ALTER TABLE board_view_prefs ADD COLUMN IF NOT EXISTS collapsed_groups JSON",
+        "ALTER TABLE board_view_prefs ADD COLUMN IF NOT EXISTS chose_main BOOLEAN",
         # the form view — see the SQLite side for what each one is for
         "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS form_view_id INTEGER",
         "ALTER TABLE dashboard_widgets ADD COLUMN IF NOT EXISTS display JSON",
@@ -4331,6 +4336,19 @@ def list_saved_views(board_id: int, user_id: int = Depends(current_user_id)):
         if last is not None and not any(
                 v.id == last and not _view_blocked_for(_b, v, user_id, role) for v in rows):
             last = None
+        # The board's default view — set by its admin (set_default_view), drawn
+        # first on the strip, and where somebody lands who has no view of their
+        # own to come back to. Checked against what THIS reader may open, the
+        # same as `last`: a default deleted since, or holding a filter they may
+        # not run, is no default for them, and they land on the main table.
+        default = _default_view_id(_b)
+        if default is not None and not any(
+                v.id == default and not _view_blocked_for(_b, v, user_id, role)
+                and not _is_form_view(v) and not _is_dash_view(v) for v in rows):
+            default = None
+        # …unless she chose the main table, which stays her choice
+        if last is None and not (prefs and prefs.chose_main):
+            last = default
         # Which groups this reader left folded in each cut, off the same prefs
         # row — see set_view_collapsed_groups. Filtered against the board's
         # groups as they are now, so a group deleted since reads as never
@@ -4347,7 +4365,9 @@ def list_saved_views(board_id: int, user_id: int = Depends(current_user_id)):
                     or _view_blocked_for(_b, v, user_id, role)):
                 return []
             return _clean_collapsed_groups(folded.get(str(v.id)), live_groups)
-        return {"last_view_id": last,
+        return {"last_view_id": last, "default_view_id": default,
+                # whether this reader may set the default and drag the strip
+                "can_arrange": role == "admin",
                 "views": [dict(one(v),
                                # may write to it — the rights, and the lock,
                                # which only the board's owner writes through
@@ -4803,6 +4823,10 @@ def set_last_view(board_id: int, data: dict, user_id: int = Depends(current_user
             row = BoardViewPrefs(board_id=board_id, user_id=user_id)
             db.add(row)
         row.last_view_id = keep
+        # null on purpose — she went back to the main table — is a choice, and
+        # it is kept over the board's default view; a view that is gone is not
+        # (it falls back like no choice at all)
+        row.chose_main = bool(want is None and data.get("view_id") is None)
         row.updated_at = datetime.now(timezone.utc)
         db.commit()
         return {"last_view_id": keep}
@@ -4898,6 +4922,98 @@ def set_view_collapsed_groups(board_id: int, view_id: int, data: dict,
         row.updated_at = datetime.now(timezone.utc)
         db.commit()
         return {"collapsed_groups": clean}
+
+
+# ── תצוגת ברירת מחדל, וסדר התצוגות של הלוח ─────────────────────────────
+# "שיהיה ניתן להגדיר תצוגה מפולטרת בתור התצוגה הדיפולטיבית ללוח שמופיעה בצד
+# הימני ביותר", and "גרירת תצוגה למיקום הרצוי — רק עבור מנהל לוח". Both are
+# statements about the BOARD, so both are its admin's, and neither is a pin:
+# a pin orders the strip and deliberately does not decide where anybody lands
+# (see list_saved_views), while the default is exactly that decision.
+#
+# The default lives in board.settings rather than in a column: one id per
+# board, read with the board, and no migration for a value most boards never
+# set. Only a PUBLIC saved cut may be it — a private view is invisible to the
+# people it would be the default for, and a form or a dashboard is not a cut
+# anybody lands on.
+def _default_view_id(b):
+    v = ((b.settings or {}) if b else {}).get("default_view_id")
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+@app.put("/api/boards/{board_id}/views/default")
+def set_default_view(board_id: int, data: dict, user_id: int = Depends(current_user_id)):
+    """The board's default view, or none (`view_id` null). Board admin only."""
+    with Session(engine) as db:
+        b, role = _board_role_or_403(db, board_id, user_id)
+        if role != "admin":
+            raise HTTPException(403, "רק מנהל הלוח יכול לקבוע תצוגת ברירת מחדל")
+        want = data.get("view_id")
+        if want is not None:
+            try:
+                want = int(want)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "מזהה תצוגה לא תקין")
+            v = (db.query(SavedView)
+                   .filter(SavedView.id == want, SavedView.board_id == board_id,
+                           SavedView.deleted_at.is_(None)).first())
+            if not v:
+                raise HTTPException(404, "view not found")
+            if _is_form_view(v) or _is_dash_view(v) or (v.kind or "saved") == "main":
+                raise HTTPException(400, "רק תצוגה שמורה של הטבלה יכולה להיות ברירת המחדל")
+            if (v.visibility or "private") != "public":
+                raise HTTPException(400, "תצוגה פרטית אינה גלויה לאחרים — "
+                                         "רק תצוגה ציבורית יכולה להיות ברירת המחדל של הלוח")
+        s = dict(b.settings or {})
+        if want is None:
+            s.pop("default_view_id", None)
+        else:
+            s["default_view_id"] = want
+        b.settings = s
+        db.commit()
+        return {"default_view_id": want}
+
+
+@app.put("/api/boards/{board_id}/views/positions")
+def set_board_view_order(board_id: int, data: dict, user_id: int = Depends(current_user_id)):
+    """The board's own order of its saved views, for everyone — what a board
+    admin's drag on the strip writes. Board admin only.
+
+    `order` is the views as they now stand; each live view of this board in it
+    takes its index as its position, and an id that is not one is dropped
+    rather than refused (the same rule as the personal order — a strip dragged
+    on a stale list must settle, not fail). Views not named keep their place
+    after the named ones. Pinned views still come first (_arrange_views); the
+    order among them is this one too.
+    """
+    with Session(engine) as db:
+        _b, role = _board_role_or_403(db, board_id, user_id)
+        if role != "admin":
+            raise HTTPException(403, "רק מנהל הלוח יכול לשנות את סדר התצוגות")
+        want = data.get("order")
+        if not isinstance(want, list):
+            raise HTTPException(400, "order must be a list of view ids")
+        live = {v.id: v for v in db.query(SavedView)
+                                   .filter(SavedView.board_id == board_id,
+                                           SavedView.deleted_at.is_(None)).all()}
+        seen, clean = set(), []
+        for i in want:
+            try:
+                i = int(i)
+            except (TypeError, ValueError):
+                continue
+            if i in live and i not in seen:
+                seen.add(i)
+                clean.append(i)
+        rest = sorted((v for v in live.values() if v.id not in seen),
+                      key=lambda v: (v.position or 0, v.id))
+        for pos, vid in enumerate(clean + [v.id for v in rest]):
+            live[vid].position = pos
+        db.commit()
+        return {"order": clean}
 
 
 @app.put("/api/boards/{board_id}/views/order")

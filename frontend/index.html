@@ -3506,6 +3506,10 @@ body.brole-limited .sub-add-row{display:none}
    which is invisible to a screen reader on a touch device and to anybody not
    holding a mouse still. */
 .tab-view{display:inline-flex;align-items:center;gap:6px;max-width:220px}
+/* the saved cuts after the board's own tabs, in a run of their own so the
+   board admin can drag them (Views.armDrag); laid out exactly as before */
+.tab-views{display:flex;align-items:stretch;gap:inherit;min-width:0}
+.tab-views .sortable-ghost{opacity:.45}
 .tab-view-nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tab-view-ic{font-size:11px;color:var(--text-light);flex:none}
 .tab-view-ic-warn{color:var(--orange,#d98b00)}
@@ -8022,9 +8026,14 @@ const Views = {
     // another board: its main table starts with nothing folded (openBoard)
     if(this._mainFoldsBoard!==boardId){ this._mainFolds=null; this._mainFoldsBoard=null; }
     if(!boardId)return;
+    this.defaultId=null; this.canArrange=false;
     let got=[], last=null;
     try{ const d=await api('/api/boards/'+boardId+'/views'+(meId()?'?user_id='+meId():''));
-         got=d.views||[]; last=d.last_view_id==null?null:+d.last_view_id; }
+         got=d.views||[]; last=d.last_view_id==null?null:+d.last_view_id;
+         /* the board's default view and whether this reader may set it and
+            drag the strip — both the board admin's (set_default_view) */
+         this.defaultId=d.default_view_id==null?null:+d.default_view_id;
+         this.canArrange=!!d.can_arrange; }
     catch(e){ got=[]; }
     /* The board may have changed while its views were on their way — a Back
        pressed twice, the second landing on another board. The answer is the
@@ -8520,6 +8529,7 @@ const Views = {
         bits.push(`<i class="fa-solid fa-circle-half-stroke tab-view-ic" role="img" aria-label="${v.form_status==='DRAFT'?'טיוטה':'מושבת'}"></i>`);
       return bits.join('');
     }
+    if(v.id===this.defaultId) bits.push(`<i class="fa-solid fa-house tab-view-ic" role="img" aria-label="תצוגת ברירת המחדל של הלוח"></i>`);
     if(v.pinned) bits.push(`<i class="fa-solid fa-thumbtack tab-view-ic" role="img" aria-label="תצוגה מוצמדת"></i>`);
     if(v.locked) bits.push(`<i class="fa-solid fa-lock tab-view-ic" role="img" aria-label="תצוגה נעולה"></i>`);
     if(v.blocked) bits.push(`<i class="fa-solid fa-ban tab-view-ic tab-view-ic-off" role="img" aria-label="התצוגה אינה זמינה לך"></i>`);
@@ -8550,6 +8560,12 @@ const Views = {
                              v.locked?'ביטול נעילה':'נעילה','fa-lock']);
     if(v.can_lock) out.push([v.pinned?'unpin':'pin',
                              v.pinned?'ביטול הצמדה':'הצמדה','fa-thumbtack']);
+    /* תצוגת ברירת מחדל — the board admin's, like the drag (canArrange is
+       the server's can_arrange). Not a pin: a pin orders the strip, this
+       decides where people land and draws the view first. */
+    if(this.canArrange && (v.visibility||'public')==='public') out.push(v.id===this.defaultId
+      ? ['undefault','ביטול תצוגת ברירת מחדל','fa-house']
+      : ['default','הגדרה כתצוגת ברירת מחדל','fa-house']);
     if(v.can_edit) out.push(['delete','מחיקה','fa-trash']);
     return out;
   },
@@ -8563,9 +8579,17 @@ const Views = {
   },
   // the icon a saved view goes by where it is a row rather than a tab
   icon(v){ return v.kind==='form'?'fa-file-lines':v.kind==='dash'?'fa-chart-simple':'fa-filter'; },
+  /* The strip without the default view — that one is drawn first, ahead of
+     the board's own tabs, by defaultTabHTML (see renderTabs). */
+  /* tabsHTML(true) — the default view's own tab, which renderTabs draws on
+     its own ahead of the board's tabs. One function rather than two, because
+     harnesses lift tabsHTML out alone; and the flag is read off `arguments`
+     so the signature keeps no parameter, which is how tests find the method
+     by its text (the same arrangement leave() has). */
   tabsHTML(){
+    const onlyDefault=arguments[0]===true;
     if(!this.items.length)return '';
-    return this.items.map(v=>{
+    return this.items.filter(v=>onlyDefault?v.id===this.defaultId:v.id!==this.defaultId).map(v=>{
       const on=(v.kind==='form')
         ? (typeof FormEditor!=='undefined'&&FormEditor.viewId===v.id)
         : (v.kind==='dash')
@@ -8576,8 +8600,8 @@ const Views = {
          drawn. "אין להציג פעולה שאינה אפשרית כאילו היא פעילה", and a menu
          button opening an empty menu is exactly that mistake one level up. */
       const acts=this.actionsFor(v);
-      return `<div class="tab tab-view ${on?'active':''}${v.blocked?' tab-view-off':''}"
-           onclick="Views.apply(${v.id})" ${on?'aria-current="page"':''}
+      return `<div class="tab tab-view ${on?'active':''}${v.blocked?' tab-view-off':''}${v.id===this.defaultId?' tab-view-default':''}"
+           data-vid="${+v.id}" onclick="Views.apply(${v.id})" ${on?'aria-current="page"':''}
            title="${esc(v.name)}${moved?' · שונתה ולא נשמרה':''}">
         ${this.tabIcons(v)}<span class="tab-view-nm">${esc(v.name)}</span>${moved?'<span class="tab-view-dot" role="img" aria-label="יש שינויים זמניים שלא נשמרו"></span>':''}
         ${acts.length?`<button class="tab-view-menu" aria-haspopup="menu" aria-label="פעולות לתצוגה ${esc(v.name)}"
@@ -8607,6 +8631,49 @@ const Views = {
     if(what==='duplicate')return this.duplicate(id);
     if(what==='lock'||what==='unlock') return this.setFlag(id,{locked:what==='lock'});
     if(what==='pin'||what==='unpin')   return this.setFlag(id,{pinned:what==='pin'});
+    if(what==='default'||what==='undefault') return this.setDefault(what==='default'?id:null);
+  },
+  async setDefault(id){
+    if(!st.board)return;
+    try{
+      await api('/api/boards/'+st.board.id+'/views/default',{method:'PUT',
+        headers:{'Content-Type':'application/json'}, body:withMe({view_id:id})});
+      await this.load(st.board&&st.board.id);
+      toast(id==null?'בוטלה תצוגת ברירת המחדל':'נקבעה תצוגת ברירת המחדל של הלוח');
+    }catch(e){ toast((e&&e.detail)||'הפעולה נכשלה'); }
+  },
+  /* גרירת תצוגות — the board admin drags the saved tabs into the order the
+     board shows everyone (set_board_view_order). The default view is not in
+     the run: it is always first, and is moved by choosing another default.
+     The order sent is the strip as it now stands, read off the DOM. */
+  armDrag(){
+    /* renderTabs replaces the whole strip, so the run is a new element each
+       time and sortableOn cannot find the old instance on it — and Sortable
+       keeps every instance it ever made in a list of its own until it is
+       destroyed. So the one instance is kept here and destroyed first. */
+    if(this._drag){ try{ this._drag.destroy(); }catch(_){} this._drag=null; }
+    const el=document.getElementById('tab-views');
+    if(!el||!this.canArrange||typeof sortableOn!=='function')return;
+    this._drag=sortableOn(el,{animation:150, draggable:'.tab-view', filter:'.tab-view-menu',
+      preventOnFilter:false, delay:150, delayOnTouchOnly:true,
+      onEnd:ev=>{
+        if(ev.oldIndex===ev.newIndex||!st.board)return;
+        const order=[...el.querySelectorAll('.tab-view[data-vid]')].map(x=>+x.dataset.vid);
+        const bid=st.board.id;
+        /* the strip is put in the dragged order here rather than reloaded:
+           load() drops the view that is open (and its folds), and a drag is
+           not leaving it. Pinned views still come first, as the server
+           will order them on the next load. A refusal reloads the truth. */
+        const byId=new Map(this.items.map(v=>[v.id,v]));
+        const run=order.map(id=>byId.get(id)).filter(Boolean);
+        const named=new Set(order);
+        this.items=this.items.filter(v=>!named.has(v.id))        // the default, drawn apart
+          .concat(run.filter(v=>v.pinned), run.filter(v=>!v.pinned));
+        renderTabs();
+        api('/api/boards/'+bid+'/views/positions',{method:'PUT',
+          headers:{'Content-Type':'application/json'}, body:withMe({order})})
+          .catch(e=>{ toast((e&&e.detail)||'שמירת הסדר נכשלה'); this.load(bid); });
+      }});
   },
   async setFlag(id, body){
     try{
@@ -8660,7 +8727,12 @@ function renderTabs(){
      are tabs on the same strip, because that is what they are — but they are
      the board read a particular way rather than a way of drawing it, so they
      come second and carry a lock or a group of people to say which. */
-  const saved=Views.tabsHTML();
+  /* The board's default view comes first — at the right-most end, ahead of
+     "טבלה ראשית" — and the rest of the saved cuts sit in a run of their own
+     that the board admin can drag (Views.armDrag). */
+  const firstV=Views.defaultId!=null?Views.tabsHTML(true):'';
+  const savedRun=Views.tabsHTML();
+  const saved=savedRun?`<div class="tab-views" id="tab-views">${savedRun}</div>`:'';
   /* "כשאין מקום יוצג בורר כל התצוגות עם חיפוש בשמות." The button is always
      drawn once there is more than one saved view — a strip that only reveals
      its escape hatch after it has already overflowed is one nobody finds,
@@ -8692,7 +8764,7 @@ function renderTabs(){
     saveBtn=`<button class="tab-save" title="שמירת החיתוך הנוכחי כתצוגה" onclick="Views.saveNew()">
          <i class="fa-regular fa-bookmark"></i> שמור תצוגה</button>`;
   }
-  document.getElementById('tabs').innerHTML = dd + tabs + saved + saveBtn +
+  document.getElementById('tabs').innerHTML = dd + firstV + tabs + saved + saveBtn +
     (typeof Views!=='undefined'&&Views.failedHTML?Views.failedHTML():'') +
     `
      <div class="tab-add-wrap" id="tab-add-wrap">
@@ -8700,6 +8772,7 @@ function renderTabs(){
                aria-haspopup="menu" onclick="toggleAddView(event)"><i class="fa-solid fa-plus"></i></button>
        <div class="tab-pop av-pop" id="tab-pop"></div>
      </div>`;
+  if(typeof Views!=='undefined'&&Views.armDrag)Views.armDrag();
 }
 /* A native <select> looked out of place next to the app's own menus, and its
    option list was being drawn by the platform — which on at least one phone
@@ -8720,7 +8793,10 @@ function renderTabs(){
    lit the same way the strip lights them. */
 function openViewPicker(e){
   e.stopPropagation();
-  const saved=(typeof Views!=='undefined'&&typeof Views.isOn==='function'&&Views.items)||[];
+  const saved0=(typeof Views!=='undefined'&&typeof Views.isOn==='function'&&Views.items)||[];
+  // the board's default view first, as the strip draws it on a wide screen
+  const dfl=(typeof Views!=='undefined')?Views.defaultId:null;
+  const saved=dfl==null?saved0:saved0.filter(v=>v.id===dfl).concat(saved0.filter(v=>v.id!==dfl));
   const onSaved=saved.some(v=>Views.isOn(v));
   const rows=boardViews().map(id=>{
     const v=VIEW_META[id], on=!onSaved&&id===st.view;
@@ -8731,7 +8807,7 @@ function openViewPicker(e){
   const more=saved.map(v=>{
     const on=Views.isOn(v);
     return `<button class="rm-item${on?' on':''}${v.blocked?' tab-view-off':''}" onclick="closeCellPops();Views.apply(${+v.id})">
-      <i class="fa-solid ${Views.icon(v)}"></i><span class="rm-grow">${esc(v.name)}</span>
+      <i class="fa-solid ${v.id===dfl?'fa-house':Views.icon(v)}"></i><span class="rm-grow">${esc(v.name)}</span>
       ${on?'<i class="fa-solid fa-check rm-check"></i>':''}</button>`;
   }).join('');
   openCellPop(e.currentTarget,`<div class="row-menu">${rows}${more?'<div class="rm-sep">תצוגות שמורות</div>'+more:''}</div>`,

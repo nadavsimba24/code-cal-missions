@@ -177,10 +177,16 @@ def test_the_personal_preferences_are_two_and_live_apart(client, admin_id):
     kept per view and per person — the user asked for it that day, so it was
     deliberate and not a column that slipped in. It lives here, beside the
     other two, and never on the view's shared row
-    (tests/test_group_collapse_is_remembered_per_saved_view.py)."""
+    (tests/test_group_collapse_is_remembered_per_saved_view.py).
+
+    `chose_main` (2026-12-17) is not a fourth thing kept — it is the
+    second one said completely: "the view they were last on" can be the
+    main table, and on a board with a default view that has to be told
+    apart from no choice at all
+    (tests/test_board_default_view_and_order.py)."""
     cols = {c.name for c in BoardViewPrefs.__table__.columns}
     assert cols == {"id", "board_id", "user_id", "order", "last_view_id",
-                    "collapsed_groups", "updated_at"}
+                    "chose_main", "collapsed_groups", "updated_at"}
     shared = {c.name for c in SavedView.__table__.columns}
     assert "last_view_id" not in shared and "order" not in shared
     assert "collapsed_groups" not in shared

@@ -157,10 +157,16 @@ def test_nothing_temporary_is_kept_per_person_between_visits(client, admin_id):
     person between visits, never in the view's shared config, and the main
     table still keeps none (tests/test_group_collapse_is_remembered_per_saved_view.py).
     Everything else temporary — the search box, scroll, opened sub-items —
-    is still not kept. This case fails if a fourth ever joins them quietly."""
+    is still not kept. This case fails if a fourth ever joins them quietly.
+
+    `chose_main` (2026-12-17) is not a fourth thing kept — it is the
+    second one said completely: "the view they were last on" can be the
+    main table, and on a board with a default view that has to be told
+    apart from no choice at all
+    (tests/test_board_default_view_and_order.py)."""
     cols = {c.name for c in BoardViewPrefs.__table__.columns}
     assert cols == {"id", "board_id", "user_id", "order", "last_view_id",
-                    "collapsed_groups", "updated_at"}, cols
+                    "chose_main", "collapsed_groups", "updated_at"}, cols
 
 
 def test_an_explicit_reset_gets_the_current_shared_configuration(client, admin_id):
