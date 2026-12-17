@@ -23315,6 +23315,7 @@ function buildPeoplePop(pop,taskId,colId){
 function peopleCellMenu(e,taskId,colId){
   e.stopPropagation();
   const pop=openCellPop(e.currentTarget,'','list-pop'); buildPeoplePop(pop,taskId,colId);
+  placeCellPop(pop);   // measured with the names in it — see placeCellPop
 }
 function togglePeopleCell(e,taskId,colId,uid){
   e.stopPropagation();
@@ -23827,6 +23828,7 @@ function ddDelete(e,colId){
 function dropdownCellMenu(e,taskId,colId){
   e.stopPropagation();
   const pop=openCellPop(e.currentTarget,'','list-pop'); buildDropdownPop(pop,taskId,colId);
+  placeCellPop(pop);   // measured with the options in it — see placeCellPop
   // Straight into the search field, so a long list is found by typing — but
   // not on a touch screen, where focusing it throws up a keyboard that covers
   // the very list the person meant to tap in.
@@ -24547,7 +24549,8 @@ function filesDisp(files,taskId,colId){
    in full, opens them, removes them, and takes another one. */
 function openFilesList(e,taskId,colId){
   e.stopPropagation();
-  buildFilesPop(openCellPop(e.currentTarget,'','list-pop'),taskId,colId);
+  const pop=openCellPop(e.currentTarget,'','list-pop'); buildFilesPop(pop,taskId,colId);
+  placeCellPop(pop);   // measured with the files in it — see placeCellPop
 }
 function buildFilesPop(pop,taskId,colId){
   const t=findAnyTask(taskId);
@@ -27203,7 +27206,43 @@ function openCellPop(anchor,html,extraClass,above){
   if(pop.querySelector('.pop-sub')) pop.classList.add('has-flyout');
   pop.querySelectorAll('.pop-subm').forEach(m=>{ if(m.querySelector('.pop-sub')) m.classList.add('has-flyout'); });
   if(above) pop.classList.add('subm-up');   // bottom-anchored flyouts so they grow up, not off-screen
+  pop._above=!!above;
   document.body.appendChild(pop);
+  placeCellPop(pop);
+  // a column's menu marks the column it belongs to (see .th-open)
+  if(anchor&&anchor.classList&&anchor.classList.contains('th-menu')){
+    anchor.classList.add('on');
+    const head=anchor.closest('th,td'); if(head) head.classList.add('th-open');
+    /* Which column and which group's header, kept on the popover: the board
+       redraws under an open menu (a page of rows arriving on a big board, a
+       teammate's edit), the header it marked is replaced, and the mark went
+       with it — see remarkOpenColumn. And where #view stood, so a scroll can
+       be told from a redraw — see followCellPop. */
+    if(head&&head.dataset){
+      pop._colKey=head.dataset.colkey||head.dataset.subcol||null;
+      const tb=head.closest('.group');
+      const g=tb&&tb.querySelector('tbody[data-gid]');
+      pop._colGid=g?g.dataset.gid:null;
+    }
+    const v=document.getElementById('view');
+    if(v) pop._scroll={top:v.scrollTop,left:v.scrollLeft};
+  }
+  setTimeout(()=>document.addEventListener('click',closeCellPops,{once:true}),0);
+  return pop;
+}
+/* Where an open popover stands, measured from its anchor and its OWN height.
+   Lifted out of openCellPop because the people, list and files cells open
+   the popover empty and fill it a moment later: measured empty, a 16px box
+   always "fits" below the cell, so on a row near the bottom of the screen
+   the 260px of names that arrived next hung off the bottom edge and the
+   picker was cut in half ("חלון הבחירה נחתך"). Those openers call this again
+   once their contents are in, and the list then opens upward, or scrolls
+   inside the room there is, instead. The max-height a previous placement
+   set is cleared first, so the list is measured at its natural height. */
+function placeCellPop(pop){
+  const anchor=pop&&pop._anchor; if(!anchor||!anchor.getBoundingClientRect)return;
+  const above=pop._above;
+  pop.style.maxHeight='';
   const r=anchor.getBoundingClientRect();
   let left=r.right-pop.offsetWidth; if(left<8)left=8;
   if(r.left<8&&r.right-pop.offsetWidth<8) left=r.left;
@@ -27236,26 +27275,6 @@ function openCellPop(anchor,html,extraClass,above){
   pop.style.left=left+'px'; pop.style.top=top+'px';
   // where it sits relative to its anchor, so a scroll can carry it along
   pop._dx=left-r.left; pop._dy=top-r.top;
-  // a column's menu marks the column it belongs to (see .th-open)
-  if(anchor&&anchor.classList&&anchor.classList.contains('th-menu')){
-    anchor.classList.add('on');
-    const head=anchor.closest('th,td'); if(head) head.classList.add('th-open');
-    /* Which column and which group's header, kept on the popover: the board
-       redraws under an open menu (a page of rows arriving on a big board, a
-       teammate's edit), the header it marked is replaced, and the mark went
-       with it — see remarkOpenColumn. And where #view stood, so a scroll can
-       be told from a redraw — see followCellPop. */
-    if(head&&head.dataset){
-      pop._colKey=head.dataset.colkey||head.dataset.subcol||null;
-      const tb=head.closest('.group');
-      const g=tb&&tb.querySelector('tbody[data-gid]');
-      pop._colGid=g?g.dataset.gid:null;
-    }
-    const v=document.getElementById('view');
-    if(v) pop._scroll={top:v.scrollTop,left:v.scrollLeft};
-  }
-  setTimeout(()=>document.addEventListener('click',closeCellPops,{once:true}),0);
-  return pop;
 }
 /* A popover is position:fixed, so the board scrolled out from under it and it
    stayed where it was — a column's menu hanging over the middle of the screen
