@@ -4688,7 +4688,15 @@ const Router={
      opts.replace — write over the current entry instead of adding one.
      opts.state   — the history state of the entry (Chat.open marks its own). */
   set(boardId,itemId,viewId,opts){
-    if(viewId===undefined) viewId=(typeof Views!=='undefined')?Views.active:null;
+    /* …and a dashboard tab is the view open too: it leaves Views.active null
+       (it is drawn over the board, like a form), so without this an item
+       opened from a dashboard's drill-down dropped the dashboard out of the
+       address, and closing it or refreshing came back on the main table. */
+    if(viewId===undefined){
+      viewId=(typeof Views!=='undefined')?Views.active:null;
+      if(viewId==null && typeof Dash!=='undefined' && Dash.onBoard && Dash.onBoard()
+         && Dash.d && Dash.d.view_id) viewId=Dash.d.view_id;
+    }
     const h=boardId
       ? '#/board/'+boardId+(viewId?('/view/'+viewId):'')+(itemId?('/item/'+itemId):'')
       : '#/';
@@ -4843,9 +4851,17 @@ async function openDeepLink(boardId, itemId, viewId, opts){
   const formOpen=(typeof FormEditor!=='undefined' && FormEditor.isOpen());
   if(viewId==null && (formOpen || (typeof Views!=='undefined' && Views.active!=null)))
     Views.leave();
+  /* …and a dashboard tab, now that it has an address of its own: Back from
+     it to the bare board takes it off the screen, instead of changing the
+     address under a dashboard that stayed. */
+  const dashOpen=(typeof Dash!=='undefined' && Dash.onBoard());
+  if(viewId==null && dashOpen){ Dash.leave(); renderTabs(); renderView(); }
   /* A form already open on that very view is the screen asked for — opening
-     it again would throw away its unsaved edits and reload it. */
-  if(viewId!=null && Views.active!==viewId && !(formOpen && FormEditor.viewId===viewId)){
+     it again would throw away its unsaved edits and reload it. The same for
+     a dashboard tab already open on it (Back from an item opened over it):
+     reopening would fetch and recompute every widget for the same screen. */
+  if(viewId!=null && Views.active!==viewId && !(formOpen && FormEditor.viewId===viewId)
+     && !(dashOpen && Dash.d && Dash.d.view_id===viewId)){
     await Views.load(boardId);
     if(stale()) return;
     const v=(Views.items||[]).find(x=>x.id===viewId);
@@ -8138,7 +8154,9 @@ const Views = {
     if(v.kind==='dash'){
       if(typeof Dash==='undefined'){ toast('תצוגת הדשבורד אינה זמינה'); return; }
       if(FormEditor.isOpen()) FormEditor.close();
-      if(this.active!=null) this.leave({render:false});
+      // the dashboard writes its own address — not the bare board first, an
+      // entry of its own that Back would stop on (see Dash.openOnBoard)
+      if(this.active!=null) this.leave({render:false,keepAddress:true});
       Dash.openOnBoard(v.dashboard_id, v.id);
       return;
     }
@@ -8226,13 +8244,17 @@ const Views = {
      to as well, to unlight the tab, and that was the bug: emptying a view's
      cut threw the person out of the view they were adjusting. */
   leave(){
+    /* leave({keepAddress:true}) — read through `arguments`, the signature
+       left as it was: harnesses find this method by it. Set by a dashboard
+       tab, which writes an address of its own straight after. */
+    const opts=arguments[0];
     if(FormEditor.isOpen()){ FormEditor.close(); return; }
     if(this.active==null)return;
     if(this.foldsLeave)this.foldsLeave();     // lifted alone by harnesses, too
     this.active=null; this.base=null; this.stale=false; this.failed=null;
     if(this.rememberLast)this.rememberLast(null);  // back on the main table
     clearFilters();
-    Router.set(st.board&&st.board.id, Chat.taskId, null);
+    if(!(opts&&opts.keepAddress)) Router.set(st.board&&st.board.id, Chat.taskId, null);
     renderTabs();
   },
   /* Folded groups, per view. A view seeds the Set from its own stored
@@ -8840,8 +8862,11 @@ function setView(v){
     FormEditor.close(()=>setView(v));
     return;
   }
-  if(typeof Dash!=='undefined' && Dash.onBoard()) Dash.leave();
+  const fromDash=typeof Dash!=='undefined' && Dash.onBoard();
+  if(fromDash) Dash.leave();
   if(typeof Views!=='undefined' && Views.active!=null) Views.leave();
+  // a dashboard tab had its own address; the main table is the board's
+  else if(fromDash && st.board) Router.set(st.board.id, (typeof Chat!=='undefined')?Chat.taskId:null, null);
   st.view=v; renderTabs(); renderView();
 }
 function toggleAddView(e){
@@ -30878,6 +30903,14 @@ const Dash = {
 
   async openOnBoard(dashId, viewId){
     if(!dashId){ toast('תצוגת הדשבורד אינה זמינה'); return; }
+    /* Its own address, like every other tab on the board — #/board/B/view/V,
+       the same shape a saved view and a form have. A dashboard tab wrote
+       none: the address stayed on the board (or on the cut it was opened
+       from), so it could not be linked to, and a refresh or Back landed
+       somewhere else. Written before the fetch, as Views.apply does, so the
+       address says where she went even while it loads. Opened by the router
+       (a link, Back) the address is already this one and nothing is written. */
+    if(st.board && viewId) Router.set(st.board.id, (typeof Chat!=='undefined')?Chat.taskId:null, viewId);
     this.reset(); this.clearReturn();
     /* st.view is deliberately NOT touched. `renderTabs` resets it to the
        table for any value the board does not itself offer, so a view id of
