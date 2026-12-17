@@ -4767,6 +4767,27 @@ const Router={
   }
 };
 
+/* "/?board=11&item=16102" — the address {{קישור ישיר לפריט}} writes into a
+   notification or a mail a rule sends. Nothing here read it: the router knows
+   only the hash, so the link landed on the home screen and the person had to
+   go and find the record by hand. A query string is also the form that
+   survives the sign-in round trip, which drops a fragment on the way back.
+
+   Turned into the hash route once, at load, and taken out of the address: left
+   in, it would outlive the first screen, and a later "#/" would fall back to
+   it and reopen the item. A hash that is already a route wins — it is newer. */
+(function(){
+  try{
+    const q=new URLSearchParams(location.search);
+    const b=q.get('board'), i=q.get('item');
+    if(!/^\d+$/.test(b||'') || Router.isRoute(location.hash)) return;
+    q.delete('board'); q.delete('item');
+    const rest=q.toString();
+    history.replaceState(null,'', location.pathname+(rest?'?'+rest:'')
+      +'#/board/'+b+(/^\d+$/.test(i||'')?'/item/'+i:''));
+  }catch(e){}
+})();
+
 /* A link to one record, followed from outside the app — the button in the mail
    that says somebody put you on a record or tagged you in its conversation.
 

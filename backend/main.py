@@ -26306,6 +26306,37 @@ def _notice_subject_of(db, cfg, task, board, event=None, human=None, owner=None)
     return said or None
 
 
+_MAIL_URL_RE = re.compile(r"https?://[^\s<>\"']+")
+
+
+def _mail_text_with_links(body, item_url=None):
+    """A notice's text as mail HTML: escaped, its lines kept, its addresses links.
+
+    {{קישור ישיר לפריט}} on a line of its own used to arrive as the address
+    spelled out — "https://…/?board=11&item=16102", escaped as text, so a long
+    string nobody wants to read and, in some clients, nothing to click. The
+    item's own address now reads as "פתיחת הפריט"; any other address a value
+    brought with it (a link column, a field) is a link showing itself.
+
+    Split on the RAW text and each piece escaped on its own, so a "<" a person
+    typed is still text, and trailing punctuation — "ראו https://x." — stays
+    out of the href.
+    """
+    raw = "" if body is None else str(body)
+    out, at = [], 0
+    for m in _MAIL_URL_RE.finditer(raw):
+        url = m.group(0)
+        tail = len(url) - len(url.rstrip(".,;:!?)"))
+        if tail:
+            url = url[:-tail]
+        out.append(_mail_esc(raw[at:m.start()]))
+        shown = "פתיחת הפריט" if item_url and url == item_url else url
+        out.append(f'<a href="{_mail_esc(url)}" style="color:#0073ea">{_mail_esc(shown)}</a>')
+        at = m.start() + len(url)
+    out.append(_mail_esc(raw[at:]))
+    return "".join(out).replace("\n", "<br>")
+
+
 def _automation_notice_mail(db, uid, task, board, title, body, subject=None):
     """(to, subject, html) for a notice going out by mail — or None.
 
@@ -26329,7 +26360,7 @@ def _automation_notice_mail(db, uid, task, board, title, body, subject=None):
     if not to or not to.email or to.is_active is False:
         return None
     bname = board.name if board else ""
-    sentence = _mail_esc(body).replace("\n", "<br>")
+    sentence = _mail_text_with_links(body, _item_url(board, task))
     return (to.email,
             subject or f'{title} — בלוח "{bname}" במערכת MISSIONS',
             _item_mail_html(f'{_mail_esc(title)} — בלוח "{_mail_esc(bname)}"',

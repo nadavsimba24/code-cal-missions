@@ -163,3 +163,32 @@ def test_the_lines_are_shown_as_lines():
     rule = src[src.index(".notif-body{"):]
     rule = rule[:rule.index("}") + 1]
     assert "white-space:pre-line" in rule, rule
+
+
+# ── and the link opens the item, in the app and in the mail ──────────────
+# {{קישור ישיר לפריט}} on a line of its own, in a notice sent by mail too:
+# the mail showed the address spelled out, and following it landed on the
+# home screen — the SPA routed only "#/board/…/item/…" and never read
+# "?board=&item=". Both halves are pinned here.
+
+def test_the_app_opens_the_item_a_query_link_names():
+    src = INDEX.read_text(encoding="utf-8")
+    at = src.index("{{קישור ישיר לפריט}} writes into")
+    block = src[at:at + 1500]
+    assert "q.get('board')" in block and "q.get('item')" in block, block
+    assert "'#/board/'+b" in block and "'/item/'+i" in block, block
+    assert "history.replaceState" in block, block
+
+
+def test_the_mail_shows_the_items_link_as_a_link_not_an_address():
+    url = "https://missions.example/?board=11&item=16102"
+    html = cityos_main._mail_text_with_links(
+        "יצרו פריט <חדש>:\n" + url + "\nראו https://a.example/doc.", url)
+    assert f'<a href="https://missions.example/?board=11&amp;item=16102"' in html, html
+    assert ">פתיחת הפריט</a>" in html, html
+    # the address itself is not printed as text beside the link
+    assert html.count("16102") == 1, html
+    # any other address is a link showing itself, without the full stop
+    assert '<a href="https://a.example/doc"' in html and "</a>." in html, html
+    # what a person typed is still text, and lines are still lines
+    assert "&lt;חדש&gt;" in html and "<br>" in html, html
