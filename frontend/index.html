@@ -5578,6 +5578,16 @@ function initPinShadow(){
   };
   v.addEventListener('scroll',upd,{passive:true});
   upd();
+  /* Somebody scrolling by hand — see _viewHand. A press counts only on the
+     scroller itself, which is what a press on its scrollbar targets: a click
+     in a cell is not a scroll, and treating it as one would give up the
+     restore after every sort and status change. */
+  const hand=()=>{ _viewHand++; _viewHandT=Date.now(); };
+  v.addEventListener('wheel',hand,{passive:true});
+  v.addEventListener('touchmove',hand,{passive:true});
+  v.addEventListener('pointerdown',e=>{ if(e.target===v) hand(); },{passive:true});
+  v.addEventListener('keydown',e=>{ if(/^(Arrow|Page|Home|End)/.test(e.key)) hand(); });
+  v.addEventListener('scroll',()=>{ _viewHandT=Date.now(); },{passive:true});
 }
 /* ===== mobile: the item column yields room as you scroll across =====
    The item column is pinned to the start of the screen, so on a phone it is
@@ -9763,6 +9773,22 @@ let _viewScrollKey=null;
    later, the title open for typing somewhere off the screen. A restore that
    sees the number change gives the vertical offset up. */
 let _viewScrollClaim=0;
+/* The person's own hand on the board's scroll — the wheel, a finger, a press
+   on the scrollbar, a scroll key. The horizontal scrollbar "got stuck" in
+   production, and it was this: on a board other people are working on, every
+   item they create and every rule that runs is a live event, and each one
+   redraws the whole board. The redraw then puts back the offset it took at
+   its start, on every frame for up to twelve — over the top of somebody who
+   was dragging the scrollbar at that moment, so the thumb snapped back under
+   the pointer again and again. A page arriving on a big board did the same.
+
+   _viewHand is a counter, read the way _viewScrollClaim is: a restore that
+   sees it change stops writing the offset, which is hers now. _viewHandT is
+   when the board last moved at all — scroll events included, which also
+   covers a scrollbar drag in a browser that sends no press for it — and
+   Live.scrolling() holds a live redraw until the board has been still for a
+   moment. */
+let _viewHand=0, _viewHandT=0;
 function renderView(){
   const el=document.getElementById('view');
   /* A form is opened over the board, so it is drawn instead of it — before
@@ -9920,8 +9946,19 @@ function renderView(){
     let tries=0;
     // through typeof for the same harness as below, which runs this alone
     const claim=(typeof _viewScrollClaim!=='undefined')?_viewScrollClaim:0;
+    const hand0=(typeof _viewHand!=='undefined')?_viewHand:0;
     const settle=()=>{
       if(held && roomOfItsOwn()>=need-1) hold(false);   // the columns carry it now
+      /* She has taken hold of the scroll since the redraw (see _viewHand):
+         nothing more is written over it, or the scrollbar is dragged back to
+         where the redraw found it on every frame — "stuck". The holder alone
+         keeps going until the columns carry the width, so her offset is not
+         clamped out from under her either. */
+      if(typeof _viewHand!=='undefined' && _viewHand!==hand0){
+        if(!held) return;
+        if(++tries<12){ requestAnimationFrame(settle); return; }
+        hold(false); return;
+      }
       /* Somebody has since scrolled the board to a row on purpose (see
          _viewScrollClaim): the vertical offset is theirs now. The horizontal
          one is still this restore's to finish, and the holder is let go. */
@@ -12688,7 +12725,7 @@ const Live = {
   async apply(){
     if(!st.board){ this._pending.clear(); return; }
     // never redraw over an open editor or picker — that eats what is being typed
-    if(this.busy()){ clearTimeout(this._flush); this._flush=setTimeout(()=>this.apply(),700); return; }
+    if(this.busy()||this.scrolling()){ clearTimeout(this._flush); this._flush=setTimeout(()=>this.apply(),700); return; }
     const evs=[...this._pending.values()]; this._pending.clear();
     let whole=false, changed=false;
     for(const ev of evs){
@@ -12792,7 +12829,7 @@ const Live = {
 
   async refreshBoard(){
     if(!st.board)return;
-    if(this.busy()){ clearTimeout(this._flush); this._flush=setTimeout(()=>this.refreshBoard(),700); return; }
+    if(this.busy()||this.scrolling()){ clearTimeout(this._flush); this._flush=setTimeout(()=>this.refreshBoard(),700); return; }
     const id=st.board.id;
     try{ st.board=await api('/api/boards/'+id+(meId()?'?user_id='+meId():'')); }catch(e){ return; }
     if(!st.board || st.board.id!==id)return;
@@ -12819,6 +12856,15 @@ const Live = {
     if(ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))return true; // mid-edit
     if(ae&&ae.isContentEditable)return true;
     return false;
+  },
+  /* The board in motion — being scrolled, or a moment ago. A live redraw now
+     rebuilds every group under a scrollbar that is being dragged; it waits for
+     the board to be still, as it waits for an editor. Kept out of busy() on
+     purpose: busy() also gates the redraw of a row after one's own cell
+     write, which is one row, not the board, and must not be skipped for
+     having scrolled a moment before. See _viewHand. */
+  scrolling(){
+    return typeof _viewHandT!=='undefined' && Date.now()-_viewHandT<900;
   },
 
   /* The bell, on an event from somebody else. This called `Notifications.load`
