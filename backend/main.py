@@ -19572,6 +19572,34 @@ def _find_col(db, board_id, col_id):
     return next((c for c in _board_columns(db, board_id) if c.get("id") == col_id), None)
 
 
+# ── the item's name, as a column a rule's condition can ask about ───────────
+# "כשנוצר פריט, ורק אם בשם הפריט מופיע «דחוף», שנה את הסטטוס" — the commonest
+# condition somebody writes from scratch, and one there was no way to write:
+# a condition names a column of the board, and the item's name is not one. It
+# lives on the item itself (task.title), the way the board filter already
+# reads it as the field "title" (filter_ast._cell).
+#
+# So a condition may name "title", and only a condition resolves it: this is
+# NOT added to _board_columns, where it would become a column every action,
+# trigger and import could write to. It is asked as text — מכיל, שווה, ריק —
+# and named the way the board names its item column, "שם הלקוח" where the
+# board renamed it (col_labels["item"], the same key the table header reads).
+ITEM_NAME_COL = "title"
+
+
+def _cond_col(db, board_id, col_id):
+    """The column a condition names: one of the board's, or the item's name."""
+    col = _find_col(db, board_id, col_id)
+    if col or col_id != ITEM_NAME_COL:
+        return col
+    b = db.query(Board).filter(Board.id == board_id).first()
+    if not b:
+        return None
+    label = ((b.settings or {}).get("col_labels") or {}).get("item")
+    return {"id": ITEM_NAME_COL, "type": "text", "builtin": True,
+            "title": str(label or "").strip() or "שם הפריט"}
+
+
 def _link_pair(a_task, a_col, b_task, b_col):
     """Canonical order, so one relationship can only be stored one way."""
     if (a_task, a_col) <= (b_task, b_col):
@@ -24132,6 +24160,8 @@ def _cond_cell_raw(db, task, col, viewer=None):
     where what they may not see is withheld rather than quietly dropped.
     """
     cid = str(col.get("id") or "")
+    if col.get("builtin") and cid == ITEM_NAME_COL:
+        return (task.title or "").strip() or None
     derived = DERIVED_CELLS.get(col.get("type"))
     if derived:
         return derived(task)          # nothing of theirs is in custom_fields
@@ -24162,7 +24192,7 @@ def _cond_side_value(db, task, kind, side, offset_min):
     if ref is None:
         return side, True
     cid, _declared = ref
-    col = _find_col(db, task.board_id, cid)
+    col = _cond_col(db, task.board_id, cid)
     if not col or recipes.column_kind(col.get("type")) != kind:
         return None, False
     raw = _cond_cell_raw(db, task, col)
@@ -24184,7 +24214,9 @@ def _cond_side_value(db, task, kind, side, offset_min):
         # link whatever each calls it. With no address there is no value.
         raw = ((str(raw.get("url") or "").strip() or None) if isinstance(raw, dict)
                else raw)
-    v = filter_ast._cell({"custom_fields": {col["id"]: raw}},
+    # "title" — the item's name — is read by _cell off item["title"], not out
+    # of the cells, so it is handed over there too (as in _column_cond_holds)
+    v = filter_ast._cell({"custom_fields": {col["id"]: raw}, "title": raw},
                          col["id"], kind, offset_min)
     if kind == "people":
         # "האחראי הוא מי שרשום ב«מנהל פרויקט»" has an answer only while that
@@ -24214,7 +24246,7 @@ def _column_cond_holds(db, task, spec):
     the words: "רק אם סוג הפנייה הוא «תשתיות»" over a cell holding two types is
     true of that item.
     """
-    col = _find_col(db, task.board_id, str(spec.get("col") or ""))
+    col = _cond_col(db, task.board_id, str(spec.get("col") or ""))
     if not col:
         return None
     ctype = col.get("type")
@@ -24258,7 +24290,10 @@ def _column_cond_holds(db, task, spec):
     rule = {"field": col["id"], "operator": op,
             "value": v1, "value2": v2}
     fields = {col["id"]: kind}
-    ask = lambda cell: filter_ast.match_rule({"custom_fields": {col["id"]: cell}},
+    # the item's name is read by filter_ast off item["title"], not out of the
+    # cells (see filter_ast._cell), so it is handed over there as well
+    ask = lambda cell: filter_ast.match_rule({"custom_fields": {col["id"]: cell},
+                                              "title": cell},
                                              rule, fields, today, off, None,
                                              {col["id"]: ctype})
     # "ריק" and "אינו ריק" are about the cell itself, however many values it
@@ -24344,7 +24379,7 @@ def _column_cond_shown(db, board, spec, quote=True):
     column is what tells somebody which rule to fix, where a column id tells
     them nothing."""
     spec = spec or {}
-    col = _find_col(db, board.id, str(spec.get("col") or "")) if board else None
+    col = _cond_col(db, board.id, str(spec.get("col") or "")) if board else None
     title = (col or {}).get("title") or str(spec.get("col") or "—")
     kind = recipes.column_kind(spec.get("type"))
     v = spec.get("value")
@@ -24354,7 +24389,7 @@ def _column_cond_shown(db, board, spec, quote=True):
     # that slot reads as the literal text the rule is looking for.
     ref = recipes.column_ref(v)
     if ref:
-        other = _find_col(db, board.id, ref[0]) if board else None
+        other = _cond_col(db, board.id, ref[0]) if board else None
         return {"column": wrap(title),
                 "value": "הערך שבעמודה " + wrap((other or {}).get("title") or ref[0])}
     if isinstance(v, list):
@@ -28518,7 +28553,7 @@ def _automation_blockers(db, board, a):
         if c.get("kind") not in recipes.COLUMN_CONDITIONS:
             continue
         spec = c.get("value") or {}
-        col = _find_col(db, a.board_id, str(spec.get("col") or ""))
+        col = _cond_col(db, a.board_id, str(spec.get("col") or ""))
         if not col:
             out.append({"kind": "dependency",
                         "text": "העמודה שהתנאי מתייחס אליה נמחקה מהלוח"})
@@ -28533,7 +28568,7 @@ def _automation_blockers(db, board, a):
             ref = recipes.column_ref(side)
             if not ref:
                 continue
-            other = _find_col(db, a.board_id, ref[0])
+            other = _cond_col(db, a.board_id, ref[0])
             if not other:
                 out.append({"kind": "dependency",
                             "text": "העמודה שהתנאי משווה אליה נמחקה מהלוח"})
@@ -33572,7 +33607,7 @@ def _column_cell_text(db, board, task, spec, viewer=None):
     empty — "מידע מוגן" — because a reader who thinks a cell is blank will draw
     the wrong conclusion about why the rule did not fire.
     """
-    col = _find_col(db, board.id, str(spec.get("col") or "")) if board else None
+    col = _cond_col(db, board.id, str(spec.get("col") or "")) if board else None
     if not col:
         return "העמודה אינה קיימת בלוח"
     kind = recipes.column_kind(col.get("type"))

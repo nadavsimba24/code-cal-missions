@@ -14616,7 +14616,9 @@ const Automations = {
     if(!spec.type) return out;
     if(spec.type==='column'){
       const val=c.value||{};
-      const col=(customColumns()||[]).find(x=>String(x.id)===String(val.col));
+      const col=String(val.col)==='title'&&!(customColumns()||[]).some(x=>x.id==='title')
+        ? this._itemNameCol()
+        : (customColumns()||[]).find(x=>String(x.id)===String(val.col));
       out.col=val.col;
       out.colType=val.type||(col&&col.type)||'text';
       out.colLabel=(col&&col.title)||val.col;
@@ -15349,7 +15351,18 @@ const Automations = {
   _condCols(){
     const caps=((this.caps||{}).fields||[]);
     const ok=t=>caps.length?!!(caps.find(f=>f.type===t)||{}).condition:!!ADV_KINDS[t];
-    return (customColumns()||[]).filter(c=>ok(c.type)&&!advColHidden(c.id));
+    return [this._itemNameCol()].concat((customColumns()||[]).filter(c=>ok(c.type)&&!advColHidden(c.id)));
+  },
+  /* The item's name, as a column a condition can ask about — "ורק אם בשם
+     הפריט מופיע «…»". It is not one of the board's columns (it lives on the
+     item), so it was never offered, and the commonest condition anybody
+     writes from scratch could not be written. "title" is the id the server
+     resolves it by (_cond_col) and the board filter reads it by; it is asked
+     as text, and named the way the board names its item column. `top` puts
+     it first in the picker, ahead of the kinds — see colPickOpen. */
+  _itemNameCol(){
+    const labels=(typeof st!=='undefined'&&st.board&&st.board.col_labels)||{};
+    return {id:'title',type:'text',title:labels.item||'שם הפריט',top:true};
   },
   /* ---- the board's columns, asked for in two questions ----
      Which KIND of column, and then which one. A board here carries thirty
@@ -15368,19 +15381,26 @@ const Automations = {
      column, writing to one and asking about one are three different lists. */
   colPickOpen(anchor,cols,onPick,empty){
     this._colPick={cols:cols||[],onPick:onPick,empty:empty,anchor:anchor};
-    const types=COLUMN_TYPES.map(t=>({...t,n:(cols||[]).filter(c=>c.type===t.type).length}))
+    /* A column marked `top` — the item's name, in a condition — is offered
+       by itself before the kinds: nobody thinks of the name as "a text
+       column", and two clicks through "טקסט" is where it would be missed.
+       It is left out of the kind counts for the same reason. */
+    const tops=(cols||[]).filter(c=>c.top), rest=(cols||[]).filter(c=>!c.top);
+    const types=COLUMN_TYPES.map(t=>({...t,n:rest.filter(c=>c.type===t.type).length}))
                             .filter(t=>t.n);
-    const body=types.length
+    const head=tops.map((c,j)=>`<button class="rm-item" onclick="Automations.colPickTop(${j})">
+          <i class="fa-solid fa-heading" style="font-size:11px;color:var(--primary)"></i> ${esc(c.title||c.id)}</button>`).join('');
+    const body=head+(types.length
       ? types.map(t=>`<button class="rm-item" onclick="Automations.colPickType(event,'${t.type}')">
           <i class="fa-solid ${t.ic}" style="font-size:11px;color:var(--primary)"></i> ${esc(t.he)}
           <small style="margin-inline-start:auto;color:var(--text-light)">${t.n}</small></button>`).join('')
-      : `<div class="rm-note">${esc(empty||'אין בלוח עמודות מתאימות')}</div>`;
+      : (tops.length?'':`<div class="rm-note">${esc(empty||'אין בלוח עמודות מתאימות')}</div>`));
     openCellPop(anchor,`<div class="row-menu" onclick="event.stopPropagation()">${body}</div>`,'row-menu-pop');
   },
   colPickType(e,type){
     e.preventDefault(); e.stopPropagation();
     const p=this._colPick||{};
-    p.offer=(p.cols||[]).filter(c=>c.type===type);
+    p.offer=(p.cols||[]).filter(c=>c.type===type&&!c.top);
     /* The way back, at the top. Picking the wrong kind is a thing somebody
        does, and without this the only way out is to dismiss the menu and
        find the blank again. The same shape pickStatusSource uses. */
@@ -15397,6 +15417,10 @@ const Automations = {
     e.preventDefault(); e.stopPropagation();
     const p=this._colPick||{};
     this.colPickOpen(p.anchor,p.cols,p.onPick,p.empty);
+  },
+  colPickTop(j){
+    const p=this._colPick||{}, col=(p.cols||[]).filter(c=>c.top)[j];
+    if(col&&p.onPick) p.onPick(col);
   },
   colPickOne(j){
     const p=this._colPick||{}, col=(p.offer||[])[j];
