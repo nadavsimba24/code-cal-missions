@@ -23241,7 +23241,9 @@ const EXPORT_AUTO_COLS=new Set(['item_id','created_at','created_by']);
    and copies rather than the descriptors themselves: orderedColumns() is
    shared within a render and must not be mutated. */
 const exportable=cols=>cols.filter(c=>c.kind!=='custom'||!EXPORT_AUTO_COLS.has(c.col.type)).flatMap(c=>(c.kind==='custom'&&c.col&&c.col.type==='link')?[{...c,part:'url'},{...c,part:'text'}]:[c]);
-function exportGrid(){
+/* `onlyGid` — "ייצוא קבוצה לאקסל" from the group menu: the same sheet, of that
+   one group, as the board shows it now (its filters and sort included). */
+function exportGrid(onlyGid){
   const cols=exportable(orderedColumns());
   const subs=exportable(subColumns());
   const blank=n=>Array(n).fill('');
@@ -23250,7 +23252,7 @@ function exportGrid(){
   const width=Math.max(cols.length,subs.length+1);
   const pad=cells=>cells.concat(blank(width-cells.length));
   const rows=[];
-  groupsOf().forEach(g=>{
+  groupsOf().filter(g=>onlyGid==null||g.id===onlyGid).forEach(g=>{
     if(g.id!==null||g.tasks.length)
       /* the group's colour rides along: the server writes it on the row, and
          re-importing the file reads it back as the group's colour */
@@ -23269,8 +23271,10 @@ function exportGrid(){
   const head=cols.map(subColLabel);
   return {columns:pad(head),rows};
 }
-async function exportBoardExcel(){
+async function exportBoardExcel(onlyGid){
   if(!st.board)return;
+  const grp=onlyGid==null?null:(st.board.groups||[]).find(x=>x.id===onlyGid);
+  if(onlyGid!=null&&!grp)return;
   /* The menu does not offer this where it is not allowed, and the check is
      here too: a screen can be stale — a role changed while the board sits
      open — and a refusal should name the reason rather than report a failure
@@ -23293,7 +23297,11 @@ async function exportBoardExcel(){
         `טוען פריטים לייצוא… ${have.toLocaleString('he-IL')} מתוך ${of.toLocaleString('he-IL')}`));
     }finally{ if(btn){btn.disabled=false;btn.classList.remove('busy');} }
   }
-  const grid=exportGrid();
+  const grid=exportGrid(onlyGid);
+  /* a group is exported even when the board's filter leaves it empty — its
+     header row says which group the file is — but with nothing under it the
+     file would be a heading and no answer, so it is refused in words */
+  if(!grid.rows.filter(x=>!x.group).length && onlyGid!=null){toast('אין פריטים בקבוצה לייצוא');return;}
   if(!grid.rows.length){toast('אין פריטים לייצוא');return;}
   if(boardRowsPartial()){
     const have=applyFilters(loadedRows()).length;   // top-level items, as the board counts them
@@ -23310,7 +23318,8 @@ async function exportBoardExcel(){
   try{
     const r=await fetch('/api/boards/'+st.board.id+'/export/xlsx',{
       method:'POST',headers:{'Content-Type':'application/json',...authHeaders()},
-      body:withMe({columns:grid.columns,rows:grid.rows})});
+      body:withMe({columns:grid.columns,rows:grid.rows,
+                   ...(onlyGid!=null?{group_id:onlyGid}:{})})});
     // only a real application error (400/403) carries a message worth showing;
     // 404/405 means the server predates this endpoint — say that, don't echo
     // FastAPI's English "Method Not Allowed", which reads like a permission error
@@ -23323,7 +23332,8 @@ async function exportBoardExcel(){
     const a=document.createElement('a');
     // a.download decides the saved name for a blob, so it has to match the
     // server's Content-Disposition: "<שם הלוח>_<מספר הלוח>.xlsx"
-    a.href=url; a.download=((st.board.name||'board')+'_'+st.board.id+'.xlsx');
+    // …and for a group, "<שם הלוח> - <שם הקבוצה>_<מספר הלוח>.xlsx"
+    a.href=url; a.download=((st.board.name||'board')+(grp?' - '+(grp.name||''):'')+'_'+st.board.id+'.xlsx');
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
     const items=grid.rows.filter(x=>!x.group).length;
@@ -33634,6 +33644,7 @@ function groupMenu(e,gid){
   const html=`<div class="row-menu" onclick="event.stopPropagation()">
     <button class="rm-item" onclick="closeCellPops();editGroup(${+gid})"><i class="fa-solid fa-pen"></i> עריכת קבוצה</button>
     ${dup}
+    ${hasCap('export_excel')?`<button class="rm-item" onclick="closeCellPops();exportBoardExcel(${+gid})"><i class="fa-solid fa-file-excel"></i> ייצוא קבוצה לאקסל</button>`:''}
     <div class="rm-sep"></div>
     <button class="rm-item danger" onclick="closeCellPops();deleteGroup(${+gid})"><i class="fa-solid fa-trash"></i> מחיקת קבוצה</button>
   </div>`;

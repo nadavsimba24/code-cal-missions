@@ -18259,7 +18259,7 @@ TALK_HEADERS = ["מספר מזהה", "פריט", "סוג", "מאת", "נכתב",
 FILE_HEADERS = ["מספר מזהה", "פריט", "עמודה", "שם הקובץ", "כתובת"]
 
 
-def _export_files(db, board_id, viewer=None):
+def _export_files(db, board_id, viewer=None, only=None):
     """Every file attached to a cell of this board: one row per file.
 
     Read from the board rather than from the grid the browser sent, because the
@@ -18268,6 +18268,8 @@ def _export_files(db, board_id, viewer=None):
 
     `viewer` narrows it for an assigned_only reader to the items they may see
     — read from the board, this never passed through the grid's own filter.
+    `only` — a set of item ids — narrows it to one group's items (see
+    _export_group_ids), for a group exported on its own.
     """
     _vis = _assigned_only_ids(db, board_id, viewer) if viewer else None
     b = db.query(Board).filter(Board.id == board_id).first()
@@ -18279,7 +18281,7 @@ def _export_files(db, board_id, viewer=None):
     rows = []
     for t in (db.query(Task).filter(Task.board_id == board_id)
               .order_by(Task.id).limit(XLSX_MAX_ROWS).all()):
-        if _vis is not None and t.id not in _vis:
+        if (_vis is not None and t.id not in _vis) or (only is not None and t.id not in only):
             continue
         for cid, title in titles.items():
             for f in (t.custom_fields or {}).get(cid) or []:
@@ -18292,7 +18294,7 @@ def _export_files(db, board_id, viewer=None):
     return rows
 
 
-def _export_conversation(db, board_id, viewer=None):
+def _export_conversation(db, board_id, viewer=None, only=None):
     """Every comment on the board's items, threaded, oldest first.
 
     One row per message. A reply is a row of its own, marked as one and carrying
@@ -18301,11 +18303,12 @@ def _export_conversation(db, board_id, viewer=None):
     items here too: their conversations are on the board and would otherwise be
     the one part of it the export loses.
 
-    `viewer` narrows it for an assigned_only reader, as in _export_files.
+    `viewer` narrows it for an assigned_only reader, and `only` to one group's
+    items, as in _export_files.
     """
     _vis = _assigned_only_ids(db, board_id, viewer) if viewer else None
     tasks = {t.id: t for t in db.query(Task).filter(Task.board_id == board_id).all()
-             if _vis is None or t.id in _vis}
+             if (_vis is None or t.id in _vis) and (only is None or t.id in only)}
     if not tasks:
         return []
     names = {u.id: u.name for u in db.query(User).all()}
@@ -18334,6 +18337,23 @@ def _export_conversation(db, board_id, viewer=None):
     return rows
 
 
+def _export_group_ids(db, board_id, group_id):
+    """The items a group export covers: the group's own items and every
+    sub-item under them, wherever the sub-item's own group_id points — a
+    sub-item belongs to its parent's group on the board, and its conversation
+    and files belong in that group's file."""
+    top = [i for (i,) in db.query(Task.id).filter(Task.board_id == board_id,
+                                                  Task.group_id == group_id,
+                                                  Task.parent_id.is_(None)).all()]
+    ids, frontier = set(top), list(top)
+    while frontier:                     # sub-items can nest; walk every level
+        kids = [i for (i,) in db.query(Task.id).filter(Task.parent_id.in_(frontier)).all()
+                if i not in ids]
+        ids.update(kids)
+        frontier = kids
+    return ids
+
+
 @app.post("/api/boards/{board_id}/export/xlsx")
 def export_board_xlsx(board_id: int, data: dict, actor_id: int = Depends(current_user_id)):
     """Board → .xlsx. Two sheets: the board, with sub-items nested and
@@ -18359,8 +18379,24 @@ def export_board_xlsx(board_id: int, data: dict, actor_id: int = Depends(current
         if not _cap(db, actor_id, "export_excel"):
             raise HTTPException(403, "אין לך הרשאה לייצא לוח לאקסל")
         board_color = b.color if _valid_hex(b.color) else "#0073ea"
-        talk = _export_conversation(db, board_id, actor_id)
-        attached = _export_files(db, board_id, actor_id)
+        # "ייצוא קבוצה לאקסל" — the group menu sends the one group's grid, and
+        # names it here so the conversation and files sheets, which are read
+        # from the board rather than from the grid, hold that group too and not
+        # the whole board's. A group of another board is not this board's to
+        # name: 404, as for any unknown parent.
+        only, group_name = None, None
+        if data.get("group_id") is not None:
+            try:
+                gid = int(data.get("group_id"))
+            except (TypeError, ValueError):
+                raise HTTPException(400, "מזהה קבוצה לא תקין")
+            g = db.query(Group).filter(Group.id == gid, Group.board_id == board_id,
+                                       Group.deleted_at.is_(None)).first()
+            if not g:
+                raise HTTPException(404, "group not found")
+            only, group_name = _export_group_ids(db, board_id, gid), (g.name or "")
+        talk = _export_conversation(db, board_id, actor_id, only)
+        attached = _export_files(db, board_id, actor_id, only)
 
     headers = [str(h)[:XLSX_MAX_TEXT] for h in (data.get("columns") or [])][:XLSX_MAX_COLS]
     rows = (data.get("rows") or [])[:XLSX_MAX_ROWS]
@@ -18478,7 +18514,9 @@ def export_board_xlsx(board_id: int, data: dict, actor_id: int = Depends(current
     wb.save(buf)
     # "<שם הלוח>_<מספר הלוח>.xlsx" — the number keeps exports of same-named
     # boards apart, and says which board a file on disk came from
-    fname = re.sub(r"[^\w֐-׿ .()-]", "", (b.name or "board")).strip() or "board"
+    # …and a group's file is "<שם הלוח> - <שם הקבוצה>_<מספר הלוח>.xlsx"
+    shown = (b.name or "board") + (f" - {group_name}" if group_name else "")
+    fname = re.sub(r"[^\w֐-׿ .()-]", "", shown).strip() or "board"
     quoted = urllib.parse.quote(f"{fname}_{board_id}.xlsx")
     return Response(content=buf.getvalue(), media_type=XLSX_MIME,
                     headers={"Content-Disposition": f"attachment; filename=board_{board_id}.xlsx; "

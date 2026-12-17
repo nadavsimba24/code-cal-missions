@@ -142,9 +142,10 @@ function paged(api){
 {
   const exp=grabFn('exportBoardExcel');
   ck('the export loads the rest of the board', /Paged\.loadAll\(/.test(exp));
-  ck('…before the grid is built', exp.indexOf('Paged.loadAll(') < exp.indexOf('exportGrid()'));
+  // exportGrid( — it takes the group when one group is exported (the group menu)
+  ck('…before the grid is built', exp.indexOf('Paged.loadAll(') < exp.indexOf('exportGrid('));
   ck('…and still asks before a short file if the load did not finish',
-     exp.indexOf('exportGrid()') < exp.lastIndexOf('boardRowsPartial()') && /ייצוא חלקי/.test(exp));
+     exp.indexOf('exportGrid(') < exp.lastIndexOf('boardRowsPartial()') && /ייצוא חלקי/.test(exp));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

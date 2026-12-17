@@ -55,6 +55,8 @@ function makePop(html){
 const stubs = {
   st,
   isBoardAdmin: ()=>env.admin,
+  // the menu also offers "ייצוא קבוצה לאקסל" to whoever may export
+  hasCap: ()=>true,
   openCellPop: (anchor,html,cls)=>{ env.popHtml=html; env.popClass=cls; env.pop=makePop(html); return env.pop; },
   closeCellPops: ()=>{ env.closed++; },
   toast: m=>env.toasts.push(m),
