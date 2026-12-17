@@ -3985,7 +3985,7 @@ def _view_blocked_for(b, v, user_id, role):
     # The same two maps the query endpoint builds, from the same helper and
     # the same built-in base — see _filter_columns.
     base = {"title": "text", "status": "status", "priority": "status",
-            "assignees": "people", "due": "date"}
+            "assignees": "people", "due": "date", "group": "status"}
     _known, fields = _filter_columns(b, user_id, role, dict(base), dict(base))
     try:
         _tree, gone = filter_ast.prune(filter_ast.parse(adv), fields)
@@ -4046,7 +4046,7 @@ def _view_cut_allowed(b, filters, user_id, role):
     if user_id is None or not (filters or {}).get("adv"):
         return True
     base = {"title": "text", "status": "status", "priority": "status",
-            "assignees": "people", "due": "date"}
+            "assignees": "people", "due": "date", "group": "status"}
     _known, fields = _filter_columns(b, user_id, role, dict(base), dict(base))
     try:
         _tree, gone = filter_ast.prune(filter_ast.parse(filters["adv"]), fields)
@@ -4076,7 +4076,7 @@ def _view_needs_fix(b, v):
     """
     f = v.filters or {}
     base = {"title": "text", "status": "status", "priority": "status",
-            "assignees": "people", "due": "date"}
+            "assignees": "people", "due": "date", "group": "status"}
     known, _f = _filter_columns(b, None, None, dict(base), dict(base))
     missing = set()
 
@@ -11511,10 +11511,12 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
         # it while the browser drew no such column. "שם הפריט" is exempt: it is
         # the item itself and the board cannot hide it.
         _off = {str(k) for k in ((b.settings or {}).get("col_hidden") or [])}
+        # "קבוצה" is exempt like the name: every item is in one, and the board
+        # cannot take its groups off the way it removes a column.
         base = {k: v for k, v in (("title", "text"), ("status", "status"),
                                   ("priority", "status"), ("assignees", "people"),
-                                  ("due", "date"))
-                if k == "title" or k not in _off}
+                                  ("due", "date"), ("group", "status"))
+                if k in ("title", "group") or k not in _off}
         fields, known = dict(base), dict(base)
         known, fields = _filter_columns(b, user_id, my_role, known, fields)
 
@@ -11803,7 +11805,7 @@ def query_board_items(board_id: int, data: dict, user_id: int = Depends(current_
             """Does this row answer the cut — the conditions and the search.
             search=False asks the conditions alone (see `kids_shown`)."""
             item = {
-                "id": t.id, "title": t.title,
+                "id": t.id, "title": t.title, "group_id": t.group_id,
                 "status": _task_status_key(t), "priority": _task_priority_key(t),
                 "due_date": t.due_date.isoformat() if t.due_date else None,
                 "assignees": [{"id": u.id} for u in t.assignees],

@@ -344,6 +344,12 @@ def _cell(item, field, kind, offset_min, ctype=None):
         return item.get("status_key") or item.get("status") or None
     if field == "priority":
         return item.get("priority_key") or item.get("priority") or None
+    # "קבוצה" — which group the item sits in, asked as a status: "is" one of
+    # the board's groups. The value is the group's id as a string, the way the
+    # builder stores it, so a group renamed later does not break the filter.
+    if field == "group":
+        g = item.get("group_id")
+        return None if g is None else str(g)
     if field == "assignees":
         return [a.get("id") if isinstance(a, dict) else a
                 for a in (item.get("assignees") or [])]

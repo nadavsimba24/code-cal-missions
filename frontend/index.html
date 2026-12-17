@@ -10476,7 +10476,7 @@ const advOps = kind => ADV_OPS[kind] || ADV_OPS.text;
    at a glance whether the answer about to be asked for is a date, a person or a
    number. Built-ins have no entry in COLUMN_TYPES, so they name their own. */
 const ADV_BUILTIN_ICONS={title:'fa-font',status:'fa-circle-half-stroke',priority:'fa-flag',
-                         assignees:'fa-user-group',due:'fa-calendar-day'};
+                         assignees:'fa-user-group',due:'fa-calendar-day',group:'fa-layer-group'};
 function advIcon(f){
   if(!f)return 'fa-table-columns';
   if(f.col)return (COLUMN_TYPES.find(x=>x.type===f.col.type)||{}).ic||'fa-table-columns';
@@ -10571,6 +10571,11 @@ function advFields(){
   // advKnownField still knows it, so a saved rule on it reads as "no
   // permission" rather than "deleted".
   ].filter(f=>f.id==='title'||(!gone(f.id)&&!advColHidden(f.id)));
+  /* "קבוצה" — which group the item is in. Not a column at all, so it is
+     never gone or hidden, and it follows the name rather than being ranked
+     by col_order (see the end). Asked as a status: "is" one of the board's
+     groups, the value being the group's id (advChoices). */
+  const groupField={id:'group', label:'קבוצה', kind:'status'};
   /* …under the name the BOARD gives each one. A board may rename a built-in
      (col_labels) — its אחראים reads "רכזת", its item column "שם הלקוח" — and
      the filter went on offering "אחראים" and "שם הפריט": a column the
@@ -10605,9 +10610,9 @@ function advFields(){
     const rank=f=>{ const i=order.indexOf(f.id); return i<0?1e6:i; };
     const rest=out.slice(1).map((f,i)=>[f,i])
       .sort((a,b)=>(rank(a[0])-rank(b[0]))||(a[1]-b[1])).map(x=>x[0]);
-    return [out[0]].concat(rest);
+    return [out[0],groupField].concat(rest);
   }
-  return out;
+  return [out[0],groupField].concat(out.slice(1));
 }
 /* Has this column been taken off the board? col_hidden is what the header's
    "מחק עמודה" writes — a built-in column cannot truly be dropped, only
@@ -10635,7 +10640,7 @@ function advKnownField(id){
      would have locked people out of their own saved cut with a message about
      a permission nobody had taken away. */
   if(advColGone(id))return false;
-  if(['title','status','priority','assignees','due'].includes(id))return true;
+  if(['title','status','priority','assignees','due','group'].includes(id))return true;
   return (customColumns()||[]).some(c=>String(c.id)===String(id)&&ADV_KINDS[c.type]);
 }
 const advField = id => advFields().find(f=>f.id===id)||null;
@@ -10697,6 +10702,13 @@ function advChoices(f,cur){
   // board itself draws — a status is its colour before it is its word
   if(f.id==='status')   return boardStatusList().map(s=>({v:s.key,label:s.he,color:s.c}));
   if(f.id==='priority') return boardPriorityList().map(s=>({v:s.key,label:s.he,color:s.c}));
+  if(f.id==='group'){
+    const out=((st.board&&st.board.groups)||[]).map(g=>({v:String(g.id),label:g.name||'',color:g.color||''}));
+    // a group deleted since the filter was saved: kept, and said to be gone
+    if(cur!=null && cur!=='' && !out.some(o=>o.v===String(cur)))
+      out.push({v:String(cur), label:'קבוצה שנמחקה', gone:true});
+    return out;
+  }
   if(f.kind==='status'){
     const out=statusColOpts(f.col).map(o=>({v:o.label,label:o.label,color:o.color}));
     // a status whose option was deleted: same rule, same reason — the value
@@ -10717,6 +10729,7 @@ function advCell(t,f){
   if(f.id==='title')     return (t.title||'').trim()||null;
   if(f.id==='status')    return statusKeyOf(t)||null;
   if(f.id==='priority')  return priorityKeyOf(t)||null;
+  if(f.id==='group')     return t.group_id==null?null:String(t.group_id);
   if(f.id==='assignees') return ((t.assignees||[]).map(a=>a&&a.id).filter(x=>x!=null));
   if(f.id==='due')       return advDay(t.due_date);
   /* A column the system fills in on its own — מועד יצירה, יוצר הרשומה —
