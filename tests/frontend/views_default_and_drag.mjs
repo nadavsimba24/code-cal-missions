@@ -74,6 +74,8 @@ Views.dirty = () => false;
   ck('the drag is armed only for the board admin', /if\(!el\|\|!this\.canArrange/.test(arm));
   ck('…one instance, the previous destroyed first (the strip is a new element each render)',
      /this\._drag\.destroy\(\)/.test(arm) && arm.indexOf('_drag.destroy') < arm.indexOf('sortableOn('));
+  ck('…by Sortable\'s own fallback, as every other drag here — the browser\'s drag never started on a tab',
+     /forceFallback:true/.test(arm) && /fallbackTolerance:/.test(arm));
   ck('…and a drag reorders the strip in place, not by reloading (which drops the open view)',
      /renderTabs\(\)/.test(arm) && !/\.then\(\(\)=>this\.load/.test(arm));
 }

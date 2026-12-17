@@ -8676,8 +8676,14 @@ const Views = {
     if(this._drag){ try{ this._drag.destroy(); }catch(_){} this._drag=null; }
     const el=document.getElementById('tab-views');
     if(!el||!this.canArrange||typeof sortableOn!=='function')return;
+    /* forceFallback, as every other drag in the app has it: the browser's
+       own drag-and-drop never started on these tabs — the admin could pin
+       but not drag. The fallback is Sortable moving the element itself;
+       fallbackTolerance keeps a plain click a click (it opens the view). */
     this._drag=sortableOn(el,{animation:150, draggable:'.tab-view', filter:'.tab-view-menu',
       preventOnFilter:false, delay:150, delayOnTouchOnly:true,
+      forceFallback:true, fallbackTolerance:4,
+      ghostClass:'sortable-ghost', dragClass:'sortable-drag',
       onEnd:ev=>{
         if(ev.oldIndex===ev.newIndex||!st.board)return;
         const order=[...el.querySelectorAll('.tab-view[data-vid]')].map(x=>+x.dataset.vid);
