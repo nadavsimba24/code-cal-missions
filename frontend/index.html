@@ -28074,7 +28074,17 @@ function openConnectConfig(existingColId){
       <div class="lm-two-up" style="margin-top:0;margin-bottom:14px">
         <div class="lm-pane">
           <div class="lm-h"><span class="lm-no">1</span> לוחות מקושרים — מהם ניתן לקשר פריטים</div>
-          <div style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px">${others.map(b=>`<label style="display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:13.5px"><input type="checkbox" class="cc-board" value="${b.id}" ${sel.has(b.id)?'checked':''} style="width:auto" onchange="ccBoardsChanged()"> ${esc(b.icon||'📋')} ${esc(b.name)}</label>`).join('')||'<div style="padding:8px;color:var(--text-light)">אין לוחות אחרים זמינים</div>'}</div>
+          <!-- The same filter box the conversion wizard ("המרה לעמודת קישור
+               ללוח") puts over its board list, on the same terms: offered once
+               the list is long enough to be worth filtering, and filtering
+               hides rows rather than re-rendering, so the caret and the ticks
+               already made both survive typing. A ticked board that the filter
+               hides is still ticked — _ccChosen reads :checked, not what shows. -->
+          ${others.length>6?`<input class="lm-q" id="cc-bq" placeholder="סנן לוחות לפי שם…" autocomplete="off"
+              aria-label="סינון רשימת הלוחות" oninput="ccFilterBoards(this.value)">`:''}
+          <div id="cc-boards" style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px">${others.map(b=>`<label class="cc-brow" data-q="${esc(String(b.name||'').toLowerCase())}" style="display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:13.5px"><input type="checkbox" class="cc-board" value="${b.id}" ${sel.has(b.id)?'checked':''} style="width:auto" onchange="ccBoardsChanged()"> ${esc(b.icon||'📋')} ${esc(b.name)}</label>`).join('')
+            +(others.length?'<div id="cc-bnone" style="display:none;padding:8px;color:var(--text-light);font-size:12.5px">לא נמצא לוח בשם הזה</div>':'')
+            ||'<div style="padding:8px;color:var(--text-light)">אין לוחות אחרים זמינים</div>'}</div>
         </div>
         <div class="lm-pane">
           <div class="lm-h"><span class="lm-no">2</span> לפי איזה שדה מזוהה רשומה</div>
@@ -28107,6 +28117,18 @@ function openConnectConfig(existingColId){
    so both are redrawn by the same change, rather than each checkbox having to
    remember to call two things. */
 function ccBoardsChanged(){ renderMirrorNote(); renderMatchField(); }
+/* The filter over the connect column's board list — LinkMatch.filterBoards,
+   for this dialog's rows. Hides what does not match; never unticks it. */
+function ccFilterBoards(q){
+  const needle=String(q||'').trim().toLowerCase();
+  let shown=0;
+  document.querySelectorAll('#cc-boards .cc-brow').forEach(r=>{
+    const hit=!needle||(r.dataset.q||'').includes(needle);
+    r.style.display=hit?'flex':'none'; if(hit)shown++;
+  });
+  const none=document.getElementById('cc-bnone');
+  if(none)none.style.display=shown?'none':'';
+}
 /* Which field of the target board identifies a record. Fetched rather than
    guessed from the board list, which carries no columns, and read for the
    FIRST chosen board: matching is a question about one board at a time, and a
