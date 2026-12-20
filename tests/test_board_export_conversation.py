@@ -1,6 +1,4 @@
-"""ייצוא: תתי-פריטים עם העמודות שלהם, והשיחה בגיליון משלה.
-
-Two things the exported file used to lose.
+"""ייצוא: תתי-פריטים עם העמודות שלהם, ובלי גיליון שיחות.
 
 Sub-items have a column structure of their own, and it is not a subset of the
 item's — a board can give them columns that exist nowhere else. Laid out under
@@ -10,11 +8,15 @@ That part is built by the client, which is where the board's column structure
 lives; what is asserted here is that the server writes the band it is sent,
 marks it, and folds it into its item.
 
-The conversation was not exported at all, and could not be shipped by the client
-either: the browser holds only the threads whose panel somebody opened. So it is
-read here, from the board this caller is already a member of, and written as a
-second sheet — one row per message, a reply carrying the id of what it answers,
-so a thread can be rebuilt from the file.
+The file used to carry a second sheet, "שיחות", one row per comment. It was
+taken out on request (board 90): someone exporting a board expects the board,
+and the extra tab and its columns read as noise in their file. These tests pin
+that it stays out — the importer still reads the sheet from older files, and
+that is covered by tests/test_import_conversation.py.
+
+The board sheet's header names the board's columns and nothing past them. When
+the sub-item band ran wider, the header used to be padded with blank headings
+that each carried a filter arrow — columns the file seemed to have invented.
 """
 import io
 
@@ -39,123 +41,39 @@ def _board(client, uid, name="לוח שיחות"):
     return bid, gid
 
 
-def _rows(ws):
-    return [[c.value for c in row] for row in ws.iter_rows(min_row=2)]
+# ── no conversation sheet ──────────────────────────────────────────────────
+def test_the_file_carries_no_conversation_sheet_even_when_items_were_discussed(client, admin_id):
+    bid, gid = _board(client, admin_id, "לוח מדבר")
+    try:
+        t = client.post("/api/tasks", json={"board_id": bid, "group_id": gid,
+                                            "title": "גשר הרצל", "user_id": admin_id}).json()
+        c = client.post(f"/api/tasks/{t['id']}/comments",
+                        json={"content": "התחלנו במדידות", "user_id": admin_id}).json()
+        client.post(f"/api/tasks/{t['id']}/comments",
+                    json={"content": "תשובה", "parent_id": c["id"], "user_id": admin_id})
+        wb = _wb(client, bid, admin_id)
+        assert TALK not in wb.sheetnames
+        assert wb.sheetnames == ["לוח מדבר"]
+    finally:
+        client.delete(f"/api/boards/{bid}?user_id={admin_id}")
 
 
-# ── the sheet exists, always ───────────────────────────────────────────────
-def test_the_file_always_carries_a_conversation_sheet(client, admin_id):
-    """Even with nothing said yet: a predictable shape is a readable file."""
-    bid, _ = _board(client, admin_id, "לוח שקט")
-    wb = _wb(client, bid, admin_id)
-    assert TALK in wb.sheetnames
-    ws = wb[TALK]
-    assert [c.value for c in ws[1]] == ["מספר מזהה", "פריט", "סוג", "מאת", "נכתב",
-                                        "תוכן", "לייקים", "קבצים", "מזהה הודעה",
-                                        "בתגובה להודעה"]
-    assert _rows(ws) == []
-
-
-def test_the_board_sheet_is_still_the_first_one(client, admin_id):
-    bid, _ = _board(client, admin_id, "לוח ראשון")
-    wb = _wb(client, bid, admin_id)
-    assert wb.sheetnames[0] == "לוח ראשון" and wb.sheetnames[1] == TALK
-    assert wb[TALK].sheet_view.rightToLeft
-
-
-# ── what a message becomes ─────────────────────────────────────────────────
-def test_a_comment_becomes_a_row(client, admin_id):
-    bid, gid = _board(client, admin_id)
-    t = client.post("/api/tasks", json={"board_id": bid, "group_id": gid,
-                                        "title": "גשר הרצל", "user_id": admin_id}).json()
-    client.post(f"/api/tasks/{t['id']}/comments",
-                json={"content": "התחלנו במדידות", "user_id": admin_id})
-
-    row = _rows(_wb(client, bid, admin_id)[TALK])[0]
-    assert row[0] == t["item_uid"]        # the number the board shows for the item
-    assert row[1] == "גשר הרצל"
-    assert row[2] == "עדכון"
-    assert row[3]                          # written by somebody
-    assert row[5] == "התחלנו במדידות"
-    assert row[6] == 0                     # likes, counted not listed
-
-
-def test_a_reply_is_its_own_row_and_points_at_what_it_answers(client, admin_id):
-    bid, gid = _board(client, admin_id)
-    t = client.post("/api/tasks", json={"board_id": bid, "group_id": gid,
-                                        "title": "מדרכות", "user_id": admin_id}).json()
-    c = client.post(f"/api/tasks/{t['id']}/comments",
-                    json={"content": "שאלה", "user_id": admin_id}).json()
-    client.post(f"/api/tasks/{t['id']}/comments",
-                json={"content": "תשובה", "parent_id": c["id"], "user_id": admin_id})
-
-    rows = _rows(_wb(client, bid, admin_id)[TALK])
-    kinds = {r[5]: (r[2], r[8], r[9]) for r in rows}
-    assert kinds["שאלה"][0] == "עדכון" and kinds["שאלה"][2] in (None, "")
-    kind, mid, parent = kinds["תשובה"]
-    assert kind == "תגובה"
-    assert parent == kinds["שאלה"][1]      # the thread is rebuildable from the file
-    assert mid != parent
-
-
-def test_a_subitems_conversation_is_on_the_board_too(client, admin_id):
-    """A sub-item is an item here: its thread would otherwise be the one part
-    of the board's conversation the file quietly lost."""
-    bid, gid = _board(client, admin_id)
-    p = client.post("/api/tasks", json={"board_id": bid, "group_id": gid,
-                                        "title": "אב", "user_id": admin_id}).json()
-    s = client.post("/api/tasks", json={"board_id": bid, "parent_id": p["id"],
-                                        "title": "תת", "user_id": admin_id}).json()
-    client.post(f"/api/tasks/{s['id']}/comments",
-                json={"content": "הערה על תת-הפריט", "user_id": admin_id})
-
-    rows = _rows(_wb(client, bid, admin_id)[TALK])
-    assert [r[1] for r in rows] == ["תת"]
-    assert rows[0][5] == "הערה על תת-הפריט"
-
-
-def test_messages_come_in_the_order_they_were_written(client, admin_id):
-    bid, gid = _board(client, admin_id)
-    t = client.post("/api/tasks", json={"board_id": bid, "group_id": gid,
-                                        "title": "סדר", "user_id": admin_id}).json()
-    for n in ("ראשון", "שני", "שלישי"):
-        client.post(f"/api/tasks/{t['id']}/comments", json={"content": n, "user_id": admin_id})
-    assert [r[5] for r in _rows(_wb(client, bid, admin_id)[TALK])] == ["ראשון", "שני", "שלישי"]
-
-
-def test_the_timestamp_is_a_real_date_excel_can_sort(client, admin_id):
-    import datetime as dt
-    bid, gid = _board(client, admin_id)
-    t = client.post("/api/tasks", json={"board_id": bid, "group_id": gid,
-                                        "title": "זמן", "user_id": admin_id}).json()
-    client.post(f"/api/tasks/{t['id']}/comments", json={"content": "מתי", "user_id": admin_id})
-    cell = _wb(client, bid, admin_id)[TALK].cell(row=2, column=5)
-    assert isinstance(cell.value, dt.datetime)
-    assert cell.number_format == "DD/MM/YYYY HH:MM"
-
-
-def test_another_boards_conversation_is_not_in_this_file(client, admin_id):
-    a_id, a_gid = _board(client, admin_id, "לוח א")
-    b_id, b_gid = _board(client, admin_id, "לוח ב")
-    for bid, gid, text in ((a_id, a_gid, "של א"), (b_id, b_gid, "של ב")):
+def test_no_sheet_of_the_file_holds_a_comment(client, admin_id):
+    bid, gid = _board(client, admin_id, "לוח הערות")
+    try:
         t = client.post("/api/tasks", json={"board_id": bid, "group_id": gid,
                                             "title": "פריט", "user_id": admin_id}).json()
-        client.post(f"/api/tasks/{t['id']}/comments", json={"content": text, "user_id": admin_id})
-    assert [r[5] for r in _rows(_wb(client, a_id, admin_id)[TALK])] == ["של א"]
+        client.post(f"/api/tasks/{t['id']}/comments",
+                    json={"content": "הערה שלא תצא", "user_id": admin_id})
+        wb = _wb(client, bid, admin_id, {"columns": ["פריט"], "rows": [
+            {"level": 1, "cells": ["פריט"]}]})
+        values = {c.value for ws in wb.worksheets for row in ws.iter_rows() for c in row}
+        assert "הערה שלא תצא" not in values
+    finally:
+        client.delete(f"/api/boards/{bid}?user_id={admin_id}")
 
 
-def test_a_comment_starting_with_equals_is_still_never_a_formula(client, admin_id):
-    """The injection guard covers the new sheet too — a comment is user text."""
-    bid, gid = _board(client, admin_id)
-    t = client.post("/api/tasks", json={"board_id": bid, "group_id": gid,
-                                        "title": "נוסחה", "user_id": admin_id}).json()
-    client.post(f"/api/tasks/{t['id']}/comments",
-                json={"content": "=HYPERLINK(\"http://x\")", "user_id": admin_id})
-    cell = _wb(client, bid, admin_id)[TALK].cell(row=2, column=6)
-    assert cell.value == "=HYPERLINK(\"http://x\")" and cell.data_type == "s"
-
-
-def test_a_non_member_gets_no_file_and_so_no_conversation(client, admin_id, guinea_id):
+def test_a_non_member_gets_no_file(client, admin_id, guinea_id):
     bid, gid = _board(client, admin_id, "לוח סגור")
     t = client.post("/api/tasks", json={"board_id": bid, "group_id": gid,
                                         "title": "פריט", "user_id": admin_id}).json()
@@ -204,3 +122,23 @@ def test_a_sheet_is_as_wide_as_the_wider_of_the_two_structures(client, admin_id)
     ws = _wb(client, 1, admin_id, _band_grid()).worksheets[0]
     assert ws.max_column == 4
     assert [c.value for c in ws[1]] == ["פריט", "סטטוס", None, None]
+
+
+def test_the_header_names_only_the_boards_columns_and_filters_only_them(client, admin_id):
+    """Board 90: the blank headings past the board's last column each carried a
+    filter arrow, and read as columns the export had added. A client that still
+    pads the header is trimmed; the filter covers the named columns alone."""
+    ws = _wb(client, 1, admin_id, _band_grid()).worksheets[0]
+    assert ws.auto_filter.ref == "A1:B1"
+
+
+def test_an_unpadded_header_still_leaves_room_for_a_wider_band(client, admin_id):
+    """The browser now sends the board's headings only; the sub-item rows are
+    wider than them, and their values must still reach the file."""
+    grid = _band_grid()
+    grid["columns"], grid["width"] = ["פריט", "סטטוס"], 4
+    ws = _wb(client, 1, admin_id, grid).worksheets[0]
+    assert [c.value for c in ws[1]] == ["פריט", "סטטוס", None, None]
+    assert [c.value for c in ws[4]] == [None, "שם", "אחראי", "שעות"]
+    assert [c.value for c in ws[5]] == [None, "מדידות", "דנה", 12]
+    assert ws.auto_filter.ref == "A1:B1"

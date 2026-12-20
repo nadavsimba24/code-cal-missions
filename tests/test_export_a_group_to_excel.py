@@ -3,12 +3,13 @@
 The board could be exported only whole. The group menu now offers "ייצוא
 קבוצה לאקסל": the browser builds the sheet of that one group (exportGrid with
 the group's id, as the board shows it) and names the group to the server,
-because the two sheets the SERVER reads from the board — the conversation and
-the files — would otherwise carry every other group's items too.
+because the sheet the SERVER reads from the board — the files — would
+otherwise carry every other group's items too. (There was a conversation sheet
+as well; exports no longer carry one, board 90 —
+tests/test_board_export_conversation.py.)
 
 What this pins:
-  · a group export holds that group's conversation, sub-items included, and
-    none from the board's other groups;
+  · a group export, like a board export, carries no conversation sheet;
   · the file is named "<board> - <group>_<board id>.xlsx";
   · a group of another board, a group in the bin, and an id that is not a
     number are refused (404, 404, 400) — not answered with the whole board;
@@ -63,16 +64,15 @@ def _export(client, admin_id, bid, **extra):
                        json={"user_id": admin_id, **GRID, **extra})
 
 
-def _said(resp):
-    ws = load_workbook(io.BytesIO(resp.content))[TALK]
-    return {row[5].value for row in ws.iter_rows(min_row=2)}
+def _sheets(resp):
+    return load_workbook(io.BytesIO(resp.content)).sheetnames
 
 
-def test_a_group_export_holds_that_groups_conversation_only(client, admin_id, two_groups):
+def test_a_group_export_carries_no_conversation_sheet(client, admin_id, two_groups):
     bid, a, _ = two_groups
     r = _export(client, admin_id, bid, group_id=a)
     assert r.status_code == 200, r.text
-    assert _said(r) == {"בתוך הקבוצה", "בתת־פריט של הקבוצה"}
+    assert TALK not in _sheets(r)
 
 
 def test_the_file_is_named_after_the_board_and_the_group(client, admin_id, two_groups):
@@ -85,7 +85,7 @@ def test_without_a_group_the_whole_board_is_exported_as_before(client, admin_id,
     bid, _, _ = two_groups
     r = _export(client, admin_id, bid)
     assert r.status_code == 200, r.text
-    assert {"בתוך הקבוצה", "בתת־פריט של הקבוצה", "בקבוצה אחרת"} <= _said(r)
+    assert TALK not in _sheets(r)
     assert urllib.parse.quote(f"לוח חוזים_{bid}.xlsx") in r.headers["content-disposition"]
 
 

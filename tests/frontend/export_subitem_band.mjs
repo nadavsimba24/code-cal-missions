@@ -63,21 +63,26 @@ ck('so the value in the sub-only column reaches the file',
 /* the old grid wrote sub-items under the item headers, which put a sub-item's
    value in whatever column shared its id — and dropped the rest */
 ck('and it is not filed under an item column that happens to share a position',
-   g.columns[3]===undefined || g.rows[3].cells[3]!==125000);
+   g.rows[3].cells[3]!==125000);
 
 ck('both the header and its rows fold into the item above them',
    band.level===2 && first.level===2);
 ck('an item with no sub-items gets no header for none',
    g.rows[5].level===1 && g.rows.filter(r=>r.subhead).length===1);
 
-// ── one width for the sheet ────────────────────────────────────────────────
-const width = g.columns.length;
-ck('the item header is padded to the width the sheet needs',
-   width===Math.max(ITEM_COLS.length, SUB_COLS.length+1), 'width '+width);
-ck('and every row is that same width — no ragged rows to misalign',
+// ── one width for the sheet, a header of the board's columns only ─────────
+/* The header used to be padded out to the band's width with blank headings,
+   each with a filter arrow in Excel — read on board 90 as columns the export
+   had invented. It names the board's columns and stops; the rows keep the
+   width the band needs, and the server sizes the sheet by them. */
+const width = Math.max(ITEM_COLS.length, SUB_COLS.length+1);
+ck('the item header names the board\'s columns and nothing past them',
+   g.columns.join('|')==='פריט|סטטוס|תקציב', g.columns.join('|'));
+ck('no heading in it is blank', g.columns.every(h=>h!==''), g.columns.join('|'));
+ck('and the grid names the width the sheet needs, for the server to size it by',
+   g.width===width, 'width '+g.width);
+ck('and every row is the width the sheet needs — no ragged rows to misalign',
    g.rows.every(r=>r.cells.length===width), g.rows.map(r=>r.cells.length).join(','));
-ck('the item columns keep their names, the padding is blank',
-   g.columns.slice(0,3).join('|')==='פריט|סטטוס|תקציב' && g.columns[3]==='', g.columns.join('|'));
 /* the sub-item band is indented one column so it reads as belonging to the item
    above it, which is why the sheet needs one more column than the sub-items have */
 ck('the band starts one column in, under the item it belongs to',

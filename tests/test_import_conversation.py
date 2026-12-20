@@ -285,8 +285,11 @@ def test_a_reply_whose_parent_is_missing_is_not_hung_on_nothing(client, admin_id
     assert d["messages"] == 0 and _comments(d["id"]) == []
 
 
-def test_a_board_exported_from_here_comes_back_with_its_conversation(client, admin_id):
-    """The round trip the feature exists for."""
+def test_a_board_exported_from_here_comes_back_without_a_conversation(client, admin_id):
+    """An export no longer carries a "שיחות" sheet (board 90 — see
+    tests/test_board_export_conversation.py), so a board taken out and brought
+    back comes home with its items and no messages. Files made before that
+    still bring theirs, which the tests above build by hand."""
     bid = client.post("/api/boards", json={"name": "לוח מקור", "user_id": admin_id}).json()["id"]
     tid = client.post("/api/tasks", json={"board_id": bid, "title": "תיקון מדרכה",
                                           "user_id": admin_id}).json()["id"]
@@ -298,7 +301,5 @@ def test_a_board_exported_from_here_comes_back_with_its_conversation(client, adm
     assert exported.status_code == 200, exported.text
 
     d = _import_xlsx(client, admin_id, exported.content, "לוח מקור_1.xlsx").json()
-    assert d["items"] == 1 and d["messages"] == 1
-    c = _comments(d["id"])[0]
-    assert c.content == "פתחתי קריאה מול הקבלן"
-    assert c.user_id == admin_id, "the author came home as somebody else"
+    assert d["items"] == 1 and d["messages"] == 0
+    assert _comments(d["id"]) == []

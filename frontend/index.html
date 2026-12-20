@@ -23558,8 +23558,12 @@ function exportGrid(onlyGid){
       });
     });
   });
-  const head=cols.map(subColLabel);
-  return {columns:pad(head),rows};
+  /* The header names the board's columns and stops there. It used to be padded
+     out to the sub-item band's width with blank headings, and the file then
+     showed columns with no name and a filter arrow past the board's last one
+     (board 90). The rows keep the full width, and `width` tells the server how
+     wide the sheet is — past it, it drops a cell. */
+  return {columns:cols.map(subColLabel),rows,width};
 }
 async function exportBoardExcel(onlyGid){
   if(!st.board)return;
@@ -23608,7 +23612,7 @@ async function exportBoardExcel(onlyGid){
   try{
     const r=await fetch('/api/boards/'+st.board.id+'/export/xlsx',{
       method:'POST',headers:{'Content-Type':'application/json',...authHeaders()},
-      body:withMe({columns:grid.columns,rows:grid.rows,
+      body:withMe({columns:grid.columns,rows:grid.rows,width:grid.width,
                    ...(onlyGid!=null?{group_id:onlyGid}:{})})});
     // only a real application error (400/403) carries a message worth showing;
     // 404/405 means the server predates this endpoint — say that, don't echo

@@ -18396,7 +18396,9 @@ class _csv_writer:
             self.writerow(r)
 
 
-# The conversation sheet's columns, in the order they are written.
+# The columns of the "שיחות" sheet that exports used to carry, in their order —
+# no longer written (see export_board_xlsx), kept as the shape of the older
+# files that are still imported.
 TALK_HEADERS = ["מספר מזהה", "פריט", "סוג", "מאת", "נכתב", "תוכן",
                 "לייקים", "קבצים", "מזהה הודעה", "בתגובה להודעה"]
 
@@ -18444,49 +18446,6 @@ def _export_files(db, board_id, viewer=None, only=None):
     return rows
 
 
-def _export_conversation(db, board_id, viewer=None, only=None):
-    """Every comment on the board's items, threaded, oldest first.
-
-    One row per message. A reply is a row of its own, marked as one and carrying
-    the id of the message it answers, so the thread can be rebuilt from the file
-    without the reader having to guess from indentation or order. Sub-items are
-    items here too: their conversations are on the board and would otherwise be
-    the one part of it the export loses.
-
-    `viewer` narrows it for an assigned_only reader, and `only` to one group's
-    items, as in _export_files.
-    """
-    _vis = _assigned_only_ids(db, board_id, viewer) if viewer else None
-    tasks = {t.id: t for t in db.query(Task).filter(Task.board_id == board_id).all()
-             if (_vis is None or t.id in _vis) and (only is None or t.id in only)}
-    if not tasks:
-        return []
-    names = {u.id: u.name for u in db.query(User).all()}
-    rows = []
-    comments = (db.query(Comment)
-                .filter(Comment.task_id.in_(list(tasks)))
-                .order_by(Comment.task_id, Comment.created_at, Comment.id)
-                .limit(XLSX_MAX_ROWS).all())
-    for c in comments:
-        t = tasks.get(c.task_id)
-        if t is None:                      # a comment whose item has since gone
-            continue
-        files = [f.get("name") for f in (c.attachments or []) if isinstance(f, dict) and f.get("name")]
-        rows.append([
-            t.item_uid or "",
-            t.title or "",
-            "תגובה" if c.parent_id else "עדכון",
-            names.get(c.user_id, ""),
-            {"v": c.created_at.isoformat() if c.created_at else "", "t": "datetime"},
-            c.content or "",
-            len(c.likes or []),
-            ", ".join(files),
-            c.id,
-            c.parent_id or "",
-        ])
-    return rows
-
-
 def _export_group_ids(db, board_id, group_id):
     """The items a group export covers: the group's own items and every
     sub-item under them, wherever the sub-item's own group_id points — a
@@ -18506,10 +18465,14 @@ def _export_group_ids(db, board_id, group_id):
 
 @app.post("/api/boards/{board_id}/export/xlsx")
 def export_board_xlsx(board_id: int, data: dict, actor_id: int = Depends(current_user_id)):
-    """Board → .xlsx. Two sheets: the board, with sub-items nested and
-    collapsible under their item and their own columns named in a header of
-    their own; and the conversation, one row per comment and per reply. See the
-    note above on where each of the two comes from."""
+    """Board → .xlsx: the board, with sub-items nested and collapsible under
+    their item and their own columns named in a header of their own — plus a
+    "קבצים" sheet when the board has a file column.
+
+    There used to be a "שיחות" sheet as well, one row per comment. It was
+    taken out on request (board 90): a person exporting a board to Excel
+    expects the board, and a second tab and its columns read as noise added to
+    their file. The importer still reads such a sheet from older files."""
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -18545,10 +18508,26 @@ def export_board_xlsx(board_id: int, data: dict, actor_id: int = Depends(current
             if not g:
                 raise HTTPException(404, "group not found")
             only, group_name = _export_group_ids(db, board_id, gid), (g.name or "")
-        talk = _export_conversation(db, board_id, actor_id, only)
         attached = _export_files(db, board_id, actor_id, only)
 
     headers = [str(h)[:XLSX_MAX_TEXT] for h in (data.get("columns") or [])][:XLSX_MAX_COLS]
+    # The header row names the board's columns and nothing else. A sub-item
+    # band can run wider than the board (its columns are its own, indented one
+    # in), and the grid used to pad the board's header out to that width with
+    # blank headings — each with a filter arrow, read on board 90 as columns
+    # the file had invented. A client still sending the padding is trimmed
+    # here; the rows below keep their full width either way.
+    #
+    # The sheet's width is therefore stated rather than read off the header:
+    # `width` from the browser, or the padded header's own length from a client
+    # that predates it. Cells past it are still dropped, as before.
+    try:
+        asked_w = int(data.get("width") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "רוחב לא תקין")
+    sheet_w = min(max(len(headers), asked_w), XLSX_MAX_COLS)
+    while headers and not headers[-1].strip():
+        headers.pop()
     rows = (data.get("rows") or [])[:XLSX_MAX_ROWS]
     if not headers:
         raise HTTPException(400, "אין עמודות לייצוא")
@@ -18571,7 +18550,7 @@ def export_board_xlsx(board_id: int, data: dict, actor_id: int = Depends(current
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}1"
 
-    widths = [len(h) + 2 for h in headers]
+    widths = [len(h) + 2 for h in headers] + [4] * (sheet_w - len(headers))
     r = 1
     for row in rows:
         if not isinstance(row, dict):
@@ -18579,7 +18558,7 @@ def export_board_xlsx(board_id: int, data: dict, actor_id: int = Depends(current
         r += 1
         level = row.get("level")
         level = level if isinstance(level, int) and 0 <= level <= 2 else 0
-        cells = (row.get("cells") or [])[:len(headers)]
+        cells = (row.get("cells") or [])[:sheet_w]
         for i, spec in enumerate(cells, start=1):
             cell = _xlsx_cell(ws, r, i, spec)
             if row.get("group"):
@@ -18607,38 +18586,10 @@ def export_board_xlsx(board_id: int, data: dict, actor_id: int = Depends(current
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
-    # ── sheet 2: the conversation ──────────────────────────────────────────
-    # Always written, even empty: a file with a predictable shape is one that
-    # can be read by something other than a person, and "no messages yet" is an
-    # answer worth being able to read.
-    ts = wb.create_sheet("שיחות")
-    ts.sheet_view.rightToLeft = True
-    for i, h in enumerate(TALK_HEADERS, start=1):
-        c = ts.cell(row=1, column=i, value=h)
-        c.data_type = "s"
-        c.font = Font(color="FFFFFFFF")
-        c.fill = head_fill
-        c.alignment = Alignment(vertical="center")
-    ts.freeze_panes = "A2"
-    ts.auto_filter.ref = f"A1:{get_column_letter(len(TALK_HEADERS))}1"
-    twidths = [len(h) + 2 for h in TALK_HEADERS]
-    for n, trow in enumerate(talk, start=2):
-        for i, spec in enumerate(trow, start=1):
-            cell = _xlsx_cell(ts, n, i, spec)
-            text = "" if cell.value is None else str(cell.value)
-            # the message body is the one column allowed to be wide, and the only
-            # one that wraps — a comment is a paragraph, not a field
-            cap = 70 if TALK_HEADERS[i - 1] == "תוכן" else 26
-            twidths[i - 1] = max(twidths[i - 1], min(len(text) + 2, cap))
-        ts.cell(row=n, column=TALK_HEADERS.index("תוכן") + 1).alignment = Alignment(
-            vertical="top", wrap_text=True)
-    for i, w in enumerate(twidths, start=1):
-        ts.column_dimensions[get_column_letter(i)].width = w
-
-    # ── sheet 3: the files ─────────────────────────────────────────────────
-    # Written whenever the board has a file column, empty or not, for the same
-    # reason the conversation sheet always is: a predictable shape can be read
-    # back, and "this board has file columns and nothing in them" is an answer.
+    # ── sheet 2: the files ─────────────────────────────────────────────────
+    # Written whenever the board has a file column, empty or not: a predictable
+    # shape can be read back, and "this board has file columns and nothing in
+    # them" is an answer.
     if attached or any(c.get("type") == "files"
                        for c in ((b.settings or {}).get("columns") or [])):
         fs = wb.create_sheet("קבצים")
