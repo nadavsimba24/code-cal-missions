@@ -277,5 +277,139 @@ drawChart(PB);
 ck('a board that shows them is offered all four',
    E.dimOptions().map(([v])=>v).join() === 'group,status,person,date');
 
+// ── קבוצות להצגה — each widget chooses the groups it reads ────────────────
+// The server always took {board_id, groups} per widget source and filtered by
+// it; the editor sent every board as `groups:null`, so a widget could only
+// measure whole boards. Asked for on 2026-12-20, for the dashboard module and
+// for a board's dashboard tab alike.
+const GB = {name:'חוזים', cols:[], dates:[],
+            groups:[{id:31,name:'חוזים פעילים',color:'#00c875'},
+                    {id:32,name:'חוזים שהסתיימו',color:'#c4c4c4'},
+                    {id:33,name:'נוהל הצעת מחיר',color:'bad;color:red'}]};
+const GB2 = {name:'ספקים', cols:[], dates:[], groups:[{id:41,name:'ספקים זמינים',color:'#579bfc'}]};
+function drawGroups({onBoard=false, sources, dashSources, wSources=[], boards}={}){
+  Dash._onBoard = onBoard;
+  Dash.d = {id:1, config_version:1, can_edit:true,
+            sources: dashSources || [{board_id:7, groups:null}]};
+  E.boards = boards || {7: GB};
+  E.draft = E.blank();
+  E.draft.sources = JSON.parse(JSON.stringify(wSources));
+  E.allBoards = !wSources.length;
+  html = '';
+  E.paint();
+  return html;
+}
+let g = drawGroups();
+ck('the editor offers «קבוצות להצגה»', g.includes('קבוצות להצגה'));
+ck('…one checkbox per group of the board',
+   (g.match(/Dash\.Editor\.toggleGroup\(7,/g)||[]).length === 3, g);
+ck('…none ticked for a widget that reads every group',
+   !/toggleGroup\(7,\d+,this\.checked\)/.test(g.replace(/<input type="checkbox" (?!checked)[^>]*>/g,'')));
+ck('…and the note says nothing ticked is every group, future ones included',
+   g.includes('אם לא סומנה אף קבוצה') && g.includes('שיתווספו בהמשך'));
+ck('a colour that is not a colour does not reach the style attribute',
+   !g.includes('bad;color:red') && g.includes('background:var(--grey)'));
+ck('a board dashboard tab offers it too',
+   drawGroups({onBoard:true}).includes('קבוצות להצגה'));
+
+drawGroups();
+E.toggleGroup(7, 31, true);
+ck('ticking a group stores it on the widget source',
+   JSON.stringify(E.draft.sources) === JSON.stringify([{board_id:7, groups:[31]}]),
+   JSON.stringify(E.draft.sources));
+ck('…and the save sends it', JSON.stringify(E.body().sources) === '[{"board_id":7,"groups":[31]}]');
+ck('…drawn ticked', /<input type="checkbox" checked\s+onchange="Dash\.Editor\.toggleGroup\(7,31,/.test(html));
+E.toggleGroup(7, 32, true);
+ck('a second group joins the first', JSON.stringify(E.draft.sources[0].groups) === '[31,32]');
+E.toggleGroup(7, 31, false); E.toggleGroup(7, 32, false);
+ck('unticking the last one goes back to every board, every group — not an empty list',
+   JSON.stringify(E.draft.sources) === '[]', JSON.stringify(E.draft.sources));
+
+// a widget that named its boards keeps naming them
+drawGroups({dashSources:[{board_id:7,groups:null},{board_id:8,groups:null}],
+            wSources:[{board_id:7,groups:null}], boards:{7:GB, 8:GB2}});
+E.toggleGroup(7, 33, true); E.toggleGroup(7, 33, false);
+ck('a widget that named one board still names it after the last untick',
+   JSON.stringify(E.draft.sources) === '[{"board_id":7,"groups":null}]', JSON.stringify(E.draft.sources));
+
+// two boards: each is headed, and ticking a board keeps the other's groups
+g = drawGroups({dashSources:[{board_id:7,groups:null},{board_id:8,groups:null}], boards:{7:GB, 8:GB2}});
+ck('with two boards each is named over its groups', g.includes('חוזים') && g.includes('ספקים זמינים'));
+E.toggleGroup(7, 31, true);
+E.toggleSource(8, false);
+ck('unticking another board keeps this board\'s groups',
+   JSON.stringify(E.draft.sources) === '[{"board_id":7,"groups":[31]}]', JSON.stringify(E.draft.sources));
+E.toggleSource(8, true);
+ck('…and ticking it back adds it with every group',
+   JSON.stringify(E.draft.sources) === '[{"board_id":7,"groups":[31]},{"board_id":8,"groups":null}]',
+   JSON.stringify(E.draft.sources));
+
+// the dashboard's own choice bounds what the widget is offered
+g = drawGroups({dashSources:[{board_id:7, groups:[31,33]}]});
+ck('a dashboard limited to two groups offers only those two',
+   g.includes('חוזים פעילים') && g.includes('נוהל הצעת מחיר') && !g.includes('חוזים שהסתיימו'));
+
+// a group deleted since it was ticked is not sent
+drawGroups({wSources:[{board_id:7, groups:[31, 99]}]});
+ck('a group no longer on the board is dropped from the save',
+   JSON.stringify(E.body().sources) === '[{"board_id":7,"groups":[31]}]', JSON.stringify(E.body().sources));
+drawGroups({wSources:[{board_id:7, groups:[99]}]});
+ck('…and if it was the only one, the widget reads every group rather than failing to save',
+   JSON.stringify(E.body().sources) === '[{"board_id":7,"groups":null}]');
+drawGroups({wSources:[{board_id:9, groups:[5]}], boards:{7:GB}});
+ck('a board whose groups could not be read keeps its choice',
+   JSON.stringify(E.body().sources) === '[{"board_id":9,"groups":[5]}]');
+
+// ── after the review: the dashboard bounds the widget, and changes are said ──
+// A widget saved with a group, on a dashboard later narrowed to others, kept
+// that group as an invisible tick nobody could take off.
+g = drawGroups({dashSources:[{board_id:7, groups:[31]}], wSources:[{board_id:7, groups:[32]}]});
+ck('a tick on a group the dashboard no longer includes is not drawn',
+   !g.includes('חוזים שהסתיימו'), g);
+ck('…is not sent', JSON.stringify(E.body().sources) === '[{"board_id":7,"groups":null}]',
+   JSON.stringify(E.body().sources));
+ck('…and the editor says the widget will read every group the dashboard allows',
+   g.includes('בשמירה הווידג׳ט יחושב מכל הקבוצות'));
+drawGroups({dashSources:[{board_id:7, groups:[31,33]}], wSources:[{board_id:7, groups:[32,33]}]});
+E.toggleGroup(7, 31, true);
+ck('ticking another group does not carry the excluded one along',
+   JSON.stringify(E.draft.sources[0].groups) === '[33,31]', JSON.stringify(E.draft.sources));
+g = drawGroups({wSources:[{board_id:7, groups:[31, 99]}]});
+ck('a deleted group among others is said to go, and the rest stay',
+   g.includes('תוסר בשמירה') && JSON.stringify(E.body().sources[0].groups) === '[31]');
+ck('nothing is said when every tick is still on offer',
+   !drawGroups({wSources:[{board_id:7, groups:[31]}]}).includes('כבר אינה בלוח'));
+
+// the note tells the truth about "nothing ticked"
+ck('on a dashboard that takes every group, nothing ticked includes future groups',
+   drawGroups().includes('כולל קבוצות שיתווספו בהמשך'));
+g = drawGroups({dashSources:[{board_id:7, groups:[31,33]}]});
+ck('on a dashboard that chose groups, nothing ticked means the dashboard\'s choice',
+   g.includes('מהקבוצות שהדשבורד כולל') && !g.includes('שיתווספו בהמשך'));
+
+// a board that could not be read is not "a board without groups"
+g = drawGroups({boards:{7:{name:'לוח חסום', cols:[]}}});
+ck('a board whose groups were not read says so',
+   g.includes('לא ניתן לקרוא את קבוצות הלוח') && !g.includes('אין בלוח הזה קבוצות'));
+
+// reopening: an explicit list of every board with no group is "every board"
+Dash._onBoard = false;
+Dash.d = {id:1, config_version:1, can_edit:true,
+          sources:[{board_id:7,groups:null},{board_id:8,groups:null}],
+          widgets:[{id:5, type:'numbers', title:'ס', sources:[{board_id:7,groups:null},{board_id:8,groups:null}],
+                    metrics:[{key:'m1',calc:'count'}]},
+                   {id:6, type:'numbers', title:'ס', sources:[{board_id:7,groups:null}],
+                    metrics:[{key:'m1',calc:'count'}]}]};
+const realOpen = E.open; E.open = ()=>{};
+E.edit(5);
+ck('a widget listing every board with no group reopens as "every board"', E.allBoards === true);
+E.boards = {7:GB, 8:GB2};
+E.toggleGroup(7, 31, true); E.toggleGroup(7, 31, false);
+ck('…so unticking in a later session hands it back to every board, future ones included',
+   JSON.stringify(E.draft.sources) === '[]', JSON.stringify(E.draft.sources));
+E.edit(6);
+ck('a widget that named one board does not', E.allBoards === false);
+E.open = realOpen;
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

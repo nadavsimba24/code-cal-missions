@@ -7887,9 +7887,20 @@ def _widget_sources(d, w):
             continue
         # The widget may narrow the groups; it may never widen past what the
         # dashboard allows, so "all groups" on the widget still means the
-        # dashboard's choice for that board.
-        out.append({"board_id": s["board_id"],
-                    "groups": s["groups"] if s["groups"] is not None else b["groups"]})
+        # dashboard's choice for that board — and a list on the widget is CUT
+        # to that choice, not put in its place. It used to replace it: a
+        # widget saved with a group, on a dashboard later narrowed to others,
+        # went on counting the group the dashboard had just excluded. The
+        # editor never sent a list until widgets could choose groups
+        # (2026-12-20), which is when this became reachable.
+        if s["groups"] is None:
+            groups = b["groups"]
+        elif b["groups"] is None:
+            groups = s["groups"]
+        else:
+            allow = set(b["groups"])
+            groups = [g for g in s["groups"] if g in allow]
+        out.append({"board_id": s["board_id"], "groups": groups})
     return out
 
 
@@ -9550,6 +9561,16 @@ def _widget_payload(db, d, data, user_id, w=None):
         if stray:
             raise HTTPException(400, "ווידג׳ט יכול להשתמש רק בלוחות של הדשבורד")
         _dash_check_groups(db, _dash_check_sources(db, srcs, user_id))
+        # …and a group the dashboard leaves out of that board is not the
+        # widget's to name either. _widget_sources would cut it away at
+        # calculation time; refused here, so what is stored is what is read.
+        dash_groups = {s["board_id"]: s["groups"]
+                       for s in _dash_sources(d.sources, limit=10 ** 6)}
+        for s in srcs:
+            allow = dash_groups.get(s["board_id"])
+            if s["groups"] is not None and allow is not None \
+                    and any(g not in allow for g in s["groups"]):
+                raise HTTPException(400, "ווידג׳ט יכול להשתמש רק בקבוצות שהדשבורד כולל")
         out["sources"] = srcs
     if "filters" in data or w is None:
         out["filters"] = _dash_validate_filters(data.get("filters"))

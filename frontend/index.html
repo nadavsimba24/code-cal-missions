@@ -32533,7 +32533,7 @@ Dash.Editor = {
      visitor's temporary filter (Dash.TempFilter), which inherits all of this
      and answers to its own name. */
   ns:'Dash.Editor',
-  draft:null, wid:null, preview:null, busy:false,
+  draft:null, wid:null, preview:null, busy:false, allBoards:true,
 
   CHART_HE:{vbar:'עמודות אנכיות',hbar:'עמודות אופקיות',pie:'עוגה',
             donut:'דונאט',stacked:'עמודות מוערמות',line:'קו'},
@@ -32549,7 +32549,7 @@ Dash.Editor = {
                       precision:0, thousands:true, empty_policy:'ignore',
                       mirror_agg:'sum'}]};
   },
-  add(){ this.wid=null; this.draft=this.blank(); this.preview=null; this.open(); },
+  add(){ this.wid=null; this.draft=this.blank(); this.allBoards=true; this.preview=null; this.open(); },
   edit(id){
     const w=(Dash.d.widgets||[]).find(x=>x.id===id); if(!w)return;
     this.wid=id;
@@ -32559,6 +32559,15 @@ Dash.Editor = {
       mapping:w.mapping||{}, filters:w.filters||{}, chart:w.chart||{},
       display:w.display&&Object.keys(w.display).length?w.display:{limit:10,columns:{}},
       metrics:(w.metrics&&w.metrics.length)?w.metrics:this.blank().metrics}));
+    /* "Every board of the dashboard": an empty list, or — once a group was
+       ticked and untouched again in an earlier session — an explicit list of
+       exactly the dashboard's boards with no group chosen on any. Treated
+       alike, so unticking the last group in a later session still hands the
+       widget back to every board, future ones included. */
+    const dashIds=((Dash.d||{}).sources||[]).map(x=>x.board_id);
+    const ws=this.draft.sources;
+    this.allBoards=!ws.length || (ws.length===dashIds.length && ws.every(x=>x.groups==null)
+      && dashIds.every(id=>ws.some(x=>x.board_id===id)));
     this.preview=null; this.open();
   },
 
@@ -32670,6 +32679,7 @@ Dash.Editor = {
           ${[['items','פריטים'],['subitems','תתי-פריטים'],['both','פריטים ותתי-פריטים']]
             .map(([v,l])=>`<option value="${v}" ${d.record_scope===v?'selected':''}>${l}</option>`).join('')}
         </select>`))
+      + this.groupsSec(srcIds, sec)
       + (d.type!=='list'?'':sec('עמודות להצגה','fa-table-list',`
         ${srcIds.length?srcIds.map(bid=>{
           const b=this.boards[bid]||{all:[]};
@@ -33173,11 +33183,124 @@ Dash.Editor = {
     if(cid) mp[String(bid)].amount=cid; else delete mp[String(bid)].amount;
   },
   toggleSource(bid,on){
-    const cur=new Set((this.draft.sources.length?this.draft.sources:(Dash.d.sources||[]))
-                      .map(s=>s.board_id));
+    /* The groups already chosen on the boards that stay. Rebuilding every
+       source as "all groups" here undid a group choice each time another
+       board was ticked or unticked. */
+    const was=new Map(this.sourcesNow().map(s=>[s.board_id,s.groups]));
+    const cur=new Set(was.keys());
     on?cur.add(bid):cur.delete(bid);
-    this.draft.sources=[...cur].map(b=>({board_id:b,groups:null}));
+    this.draft.sources=[...cur].map(b=>({board_id:b,groups:was.has(b)?was.get(b):null}));
+    this.allBoards=false;
     this.paint();
+  },
+
+  /* ── קבוצות להצגה ──
+     Which groups of each source board this widget reads. The server has
+     always taken it — a widget source is {board_id, groups} and
+     _dash_population filters by it, narrowing what the dashboard allows and
+     never widening it — but the editor sent every board as `groups:null`, so
+     a widget could only ever measure whole boards.
+
+     Nothing ticked is every group, as in a form's "קבוצות להצגה": null, not
+     an empty list (which the server refuses as a measure of nothing), and
+     not the ids that exist today, so a group added later is counted too. */
+
+  /* The widget's sources spelled out. An empty draft list means "every board
+     of the dashboard", each with the dashboard's own group choice. */
+  sourcesNow(){
+    const d=this.draft;
+    return d.sources.length
+      ? d.sources.map(s=>({board_id:s.board_id, groups:s.groups==null?null:[...s.groups]}))
+      : ((Dash.d||{}).sources||[]).map(s=>({board_id:s.board_id, groups:null}));
+  },
+  /* The groups of a board that this widget may choose from: the board's
+     live groups, cut to the dashboard's choice where the dashboard made one.
+     Offering a group the dashboard excludes would be offering a tick the
+     server ignores. */
+  groupChoices(bid){
+    const all=((this.boards||{})[bid]||{}).groups||[];
+    const dash=(((Dash.d||{}).sources||[]).find(s=>s.board_id===bid)||{}).groups;
+    if(!Array.isArray(dash)) return all;
+    const allow=new Set(dash.map(Number));
+    return all.filter(g=>allow.has(Number(g.id)));
+  },
+  widgetGroups(bid){
+    const s=this.sourcesNow().find(x=>x.board_id===bid);
+    return (s&&Array.isArray(s.groups))?s.groups.map(Number):[];
+  },
+  /* Were this board's groups read? A board the editor could not load has
+     none in hand, and "no groups" is not the same thing as "not read". */
+  groupsKnown(bid){ return Array.isArray(((this.boards||{})[bid]||{}).groups); },
+  /* The widget's ticks that can still be offered: a group deleted from the
+     board since, or one the dashboard has since left out, is neither drawn
+     nor sent — kept, it would be a tick nobody can see or take off, and the
+     server refuses a group the dashboard excludes. A board whose groups
+     were not read keeps its ticks as they are. */
+  keptGroups(bid, groups){
+    if(groups==null||!this.groupsKnown(bid)) return groups;
+    const offer=new Set(this.groupChoices(bid).map(g=>Number(g.id)));
+    return groups.map(Number).filter(g=>offer.has(g));
+  },
+  toggleGroup(bid,gid,on){
+    const srcs=this.sourcesNow();
+    const s=srcs.find(x=>x.board_id===bid); if(!s)return;
+    const list=(this.keptGroups(bid, s.groups)||[]).filter(x=>x!==gid);
+    if(on) list.push(gid);
+    s.groups=list.length?list:null;
+    /* Back to an empty list once the last tick is undone, if that is what the
+       widget was before the first one — "every board of the dashboard" — so a
+       board added to the dashboard later still reaches it. A widget that
+       named its boards keeps naming them. */
+    const dashIds=((Dash.d||{}).sources||[]).map(x=>x.board_id);
+    const whole=srcs.every(x=>x.groups==null) && srcs.length===dashIds.length
+      && dashIds.every(id=>srcs.some(x=>x.board_id===id));
+    this.draft.sources=(whole&&this.allBoards)?[]:srcs;
+    this.paint();
+  },
+  /* A group's colour goes into a style attribute, and esc() does not stop a
+     ";" — only a colour that is a colour gets through. */
+  groupColor(v){
+    const c=String(v||'').trim();
+    return /^#[0-9a-f]{3,8}$/i.test(c)?c:'var(--grey)';
+  },
+  groupsSec(srcIds, sec){
+    let narrowed=false;
+    const blocks=srcIds.map(bid=>{
+      const b=(this.boards||{})[bid]; if(!b) return '';
+      const head=srcIds.length>1?`<div style="font-size:12.5px;margin-bottom:6px">${esc(b.name||('לוח '+bid))}</div>`:'';
+      if(!this.groupsKnown(bid))
+        return `<div style="margin-bottom:10px">${head}<div class="av-none">לא ניתן לקרוא את קבוצות הלוח הזה — הבחירה השמורה נשארת כפי שהיא.</div></div>`;
+      if(Array.isArray((((Dash.d||{}).sources||[]).find(s=>s.board_id===bid)||{}).groups)) narrowed=true;
+      const choices=this.groupChoices(bid);
+      const stored=this.widgetGroups(bid);
+      const kept=this.keptGroups(bid, stored.length?stored:null)||[];
+      const picked=new Set(kept);
+      /* Said, not done quietly: a tick that went away changes what the widget
+         measures, and the one that matters most is the last — without it the
+         widget reads every group the dashboard allows. */
+      const gone=stored.length-kept.length;
+      const goneNote=!gone?'':`<div class="av-none" style="margin-top:6px">
+          <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+          ${kept.length
+            ?'קבוצה שנבחרה כבר אינה בלוח או בדשבורד, והיא תוסר בשמירה.'
+            :'הקבוצה שנבחרה כבר אינה בלוח או בדשבורד — בשמירה הווידג׳ט יחושב מכל הקבוצות.'}</div>`;
+      return `<div style="margin-bottom:10px">${head}${choices.length
+        ?`<div style="display:flex;flex-wrap:wrap;gap:7px" role="group" aria-label="${esc('קבוצות בלוח '+(b.name||bid))}">
+          ${choices.map(g=>`<label class="av-chip${picked.has(Number(g.id))?' on':''}">
+            <input type="checkbox" ${picked.has(Number(g.id))?'checked':''}
+              onchange="Dash.Editor.toggleGroup(${Number(bid)},${Number(g.id)},this.checked)">
+            <span aria-hidden="true" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${this.groupColor(g.color)}"></span>
+            ${esc(g.name||'')}</label>`).join('')}</div>`
+        :'<div class="av-none">אין בלוח הזה קבוצות לבחירה.</div>'}${goneNote}</div>`;
+    }).join('');
+    if(!blocks) return '';
+    /* "Every group, future ones too" is only true where the dashboard took
+       every group; where it chose some, nothing ticked means its choice. */
+    return sec('קבוצות להצגה','fa-layer-group',`${blocks}
+      <div style="font-size:12px;color:var(--text-muted);margin-top:2px;line-height:1.6">
+        הווידג׳ט יחושב רק מפריטים בקבוצות המסומנות. ${narrowed
+          ?'אם לא סומנה אף קבוצה — מהקבוצות שהדשבורד כולל.'
+          :'אם לא סומנה אף קבוצה — מכל הקבוצות, כולל קבוצות שיתווספו בהמשך.'}</div>`);
   },
 
   async propose(){
@@ -33202,10 +33325,23 @@ Dash.Editor = {
   body(){
     const d=this.draft;
     return {type:d.type,title:d.title,description:d.description,
-            record_scope:d.record_scope,sources:d.sources,
+            record_scope:d.record_scope,sources:this.liveSources(),
             mapping:d.mapping,filters:d.filters,metrics:d.metrics,
             chart:d.type==='chart'?d.chart:{},
             display:d.type==='list'?d.display:{}};
+  },
+
+  /* The sources as saved, without the ticks keptGroups drops — a group
+     deleted from its board, or one the dashboard no longer includes. The
+     server refuses both, and a widget that cannot be saved because of a
+     group nobody can see any more is a widget nobody can fix. If that was
+     the last tick the widget reads every group again, and groupsSec has
+     already said so. A board that could not be read keeps its choice. */
+  liveSources(){
+    return (this.draft.sources||[]).map(s=>{
+      const keep=this.keptGroups(s.board_id, s.groups);
+      return {board_id:s.board_id, groups:(keep&&keep.length)?keep:null};
+    });
   },
 
   async runPreview(){
