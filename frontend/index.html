@@ -3198,6 +3198,11 @@ tr.chat-open>td{background:var(--primary-soft)!important}
    native list could not be styled at all: a grey OS rectangle with no colours,
    no faces and no tick, in the middle of a dialog built out of both. */
 .adv-menu{max-height:min(52vh,340px);overflow-y:auto;padding:5px}
+/* the search over a list column's values stays at the top while the list scrolls */
+.adv-find{position:sticky;inset-block-start:-5px;z-index:1;background:var(--surface);padding:4px 2px 5px;margin-block-start:-5px}
+.adv-find .lm-q{margin:0}
+.adv-find-none{padding:8px 10px;color:var(--text-light);font-size:12.5px}
+.adv-opt[hidden]{display:none}
 .adv-opt{font-size:13.5px}
 .adv-opt .adv-chip-dot{width:10px;height:10px}
 .adv-opt .av{margin:0}
@@ -10934,7 +10939,12 @@ function advChoices(f,cur){
     return out;
   }
   if(f.kind==='status'){
-    const out=statusColOpts(f.col).map(o=>({v:o.label,label:o.label,color:o.color}));
+    let out=statusColOpts(f.col).map(o=>({v:o.label,label:o.label,color:o.color}));
+    /* A list column ("רשימה") is offered in alphabetical order, numbers in
+       their running order — the order its options were added in is nobody's
+       way of finding one among forty. A STATUS column keeps its own order: it
+       is a sequence (נפתח → בטיפול → הושלם), and the board draws it that way. */
+    if(f.col&&f.col.type==='dropdown') out=advSortChoices(out);
     // a status whose option was deleted: same rule, same reason — the value
     // must survive a redraw, and it says plainly that it is no longer offered
     if(cur!=null && cur!=='' && !out.some(o=>o.v===String(cur)))
@@ -10942,6 +10952,17 @@ function advChoices(f,cur){
     return out;
   }
   return [];
+}
+
+/* By label, as a person reads them: Hebrew and English by their alphabets,
+   case ignored, and the digits in a label compared as numbers — "2" before
+   "10", "שלב 9" before "שלב 12" — which a plain string sort gets wrong. */
+const ADV_COLLATOR=(typeof Intl!=='undefined'&&Intl.Collator)
+  ? new Intl.Collator('he',{numeric:true,sensitivity:'base'}) : null;
+function advSortChoices(list){
+  const cmp=(a,b)=>ADV_COLLATOR?ADV_COLLATOR.compare(String(a.label),String(b.label))
+                               :String(a.label).localeCompare(String(b.label));
+  return list.slice().sort(cmp);
 }
 
 /* What a cell of this field holds, normalised to what the operators expect:
@@ -20698,12 +20719,21 @@ const Adv = {
       const lead = uid!=null ? `<span class="av av-xs">${avatarInner(uid==='me'?(st.me||{}):{id:Number(uid)})}</span>`
                  : color ? `<span class="adv-chip-dot" style="background:${esc(color)}"></span>`
                  : ic ? `<i class="fa-solid ${esc(ic)}"></i>` : '';
-      return `<button class="rm-item adv-opt${o.selected?' on':''}${o.value===''?' muted':''}" data-i="${i}">
+      return `<button class="rm-item adv-opt${o.selected?' on':''}${o.value===''?' muted':''}" data-i="${i}"
+          data-q="${esc(o.value===''?'':String(o.textContent||'').toLowerCase())}">
           ${lead}<span class="adv-opt-t">${esc(o.textContent||'')}</span>
           <i class="fa-solid fa-check adv-opt-v"></i></button>`;
     }).join('');
+    /* A list column's values can be searched: whatever is typed is looked
+       for anywhere in a value, so "חוז" finds "חוזים פעילים" and "הסכם חוזה".
+       Rows are hidden rather than redrawn, so the caret stays put, and Enter
+       takes the first value still showing. */
+    const find=(sel.dataset||{}).find==='1';
+    const head=find?`<div class="adv-find"><input type="search" class="lm-q" id="adv-find-q" autocomplete="off"
+        placeholder="חיפוש ערך…" aria-label="חיפוש ערך ברשימה"></div>`:'';
+    const none=find?'<div class="adv-find-none" id="adv-find-none" hidden>לא נמצא ערך שמכיל את הטקסט</div>':'';
     const pop=openCellPop(box,`<div class="row-menu adv-menu" style="min-width:${Math.round(box.offsetWidth)}px"
-        onclick="event.stopPropagation()">${rows}</div>`,'row-menu-pop');
+        onclick="event.stopPropagation()">${head}${rows}${none}</div>`,'row-menu-pop');
     pop.querySelectorAll('.adv-opt').forEach(b=>{ b.onclick=()=>{
       closeCellPops();
       sel.value=opts[+b.dataset.i].value;
@@ -20711,6 +20741,31 @@ const Adv = {
     }; });
     const on=pop.querySelector('.adv-opt.on');
     if(on&&on.scrollIntoView) on.scrollIntoView({block:'nearest'});
+    const q=find&&pop.querySelector('#adv-find-q');
+    if(q){
+      q.oninput=()=>Adv.findIn(pop,q.value);
+      q.onkeydown=e=>{
+        if(e.key!=='Enter')return;
+        e.preventDefault();
+        const first=[...pop.querySelectorAll('.adv-opt')].find(b=>!b.hidden&&b.dataset.q);
+        if(first)first.click();
+      };
+      setTimeout(()=>q.focus(),0);
+    }
+  },
+  /* Hide the values that do not hold the text. "בחרו ערך…" — the way to
+     clear the choice — is only shown while nothing is typed: it is not a
+     value, and it would otherwise answer every search. */
+  findIn(pop,text){
+    const needle=String(text||'').trim().toLowerCase();
+    let shown=0;
+    pop.querySelectorAll('.adv-opt').forEach(b=>{
+      const q=b.dataset.q||'';
+      const hit=needle?(q!==''&&q.includes(needle)):true;
+      b.hidden=!hit; if(hit&&q!=='')shown++;
+    });
+    const none=pop.querySelector('#adv-find-none');
+    if(none)none.hidden=!(needle&&!shown);
   },
   ruleHTML(r,path){
     const f=advField(r.field), kind=f?f.kind:'text';
@@ -20736,7 +20791,7 @@ const Adv = {
                     onclick="event.stopPropagation();Adv.setV('${path}','${which}','');Adv.redraw()">&times;</button>
           </span>`:'';
         return this.box('adv-box-val'+(picked?' picked':''),
-          chip+`<select class="adv-bare" aria-label="ערך" onchange="Adv.setV('${path}','${which}',this.value);Adv.redraw()">
+          chip+`<select class="adv-bare" aria-label="ערך"${f.col&&f.col.type==='dropdown'?' data-find="1"':''} onchange="Adv.setV('${path}','${which}',this.value);Adv.redraw()">
             <option value="">בחרו ערך…</option>
             ${choices.map(c=>`<option value="${esc(c.v)}" ${kind==='people'?`data-uid="${esc(c.v)}"`
                 :(c.color?`data-color="${esc(c.color)}"`:'')} ${String(v)===String(c.v)?'selected':''}>${esc(c.label)}</option>`).join('')}</select>`);
