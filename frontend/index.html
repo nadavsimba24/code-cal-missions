@@ -35478,7 +35478,12 @@ const FormEditor={
       if(!e){ this.loadLinkGroups(bid); e=this.linkGroups[bid]; }
       const known=(st.boards||[]).find(b=>b.id===bid);
       const name=(e&&e.name)||(known&&known.name)||('לוח '+bid);
-      const head=many?`<div class="fv-grp-b">${esc(name)}</div>`:'';
+      /* The board is named even when it is the only one. Without it the
+         list read as "the groups" with no owner, and a column still linked to
+         a test board offered "בתכנון / בביצוע / הושלם" — the groups every new
+         board is born with — which looked like the picker ignoring the real
+         board, when it was faithfully showing the board the column points at. */
+      const head=`<div class="fv-grp-b">${many?'':'מהלוח: '}${esc(name)}</div>`;
       if(e.state==='loading'){ allKnown=false;
         return head+`<div class="fv-grp-msg"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> טוען קבוצות…</div>`; }
       if(e.state==='denied'){ allKnown=false;

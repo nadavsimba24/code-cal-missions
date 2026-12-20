@@ -147,7 +147,8 @@ cols = [{id: 'c_link', type: 'connect', title: 'חוזה', connect: {board_ids: 
   check('the list is a group that names itself',
     /role="group"[^>]*aria-labelledby="fv-c-groups-l"/.test(h) && h.includes('id="fv-c-groups-l"'), h);
   check('the note says an empty choice is every group', h.includes('מכל הקבוצות'), h);
-  check('one board, no per-board heading', !h.includes('fv-grp-b'), h);
+  check('one board is still named, so it is clear whose groups these are',
+    (h.match(/fv-grp-b/g) || []).length === 1 && h.includes('מהלוח:'), h);
   check('a single linked board shows nothing as deleted', !h.includes('קבוצה שנמחקה'), h);
 }
 
