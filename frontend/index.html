@@ -23462,18 +23462,20 @@ function exportCell(c,t){
    and the rows below it are read against that header, so nothing on screen is
    missing from the file. Both the band and its rows stay at outline level 2, so
    Excel still folds them into their item. */
-/* The three columns the system issues on its own: the item's identifier, when
-   it was created, and by whom. Nobody typed them and nobody asked for them —
-   in a file they push the board's own columns three places to the right and
-   are read as data that came from somewhere. The board goes on showing them;
-   what is being asked for here is the file. */
-const EXPORT_AUTO_COLS=new Set(['item_id','created_at','created_by']);
-/* …and a link column is two columns in the file — the address and the text
+/* Every column the board shows goes into the file, the three the system issues
+   on its own included — "מספר מזהה", "מועד יצירה", "יוצר הרשומה". They used to
+   be left out, on the reasoning that nobody typed them; but they are what an
+   exported sheet is checked against (which item is this, who opened it, when),
+   and a file missing columns the board plainly has reads as a broken export
+   (board 178 on QA). The importer drops them on the way back in, because an
+   imported board issues its own — see IMPORT_SYSTEM_TITLES.
+
+   A link column is two columns in the file — the address and the text
    (see exportCell's `part`) — because a spreadsheet cell holds one value and
    either half alone loses the other; subColLabel names each half. One line,
    and copies rather than the descriptors themselves: orderedColumns() is
    shared within a render and must not be mutated. */
-const exportable=cols=>cols.filter(c=>c.kind!=='custom'||!EXPORT_AUTO_COLS.has(c.col.type)).flatMap(c=>(c.kind==='custom'&&c.col&&c.col.type==='link')?[{...c,part:'url'},{...c,part:'text'}]:[c]);
+const exportable=cols=>cols.flatMap(c=>(c.kind==='custom'&&c.col&&c.col.type==='link')?[{...c,part:'url'},{...c,part:'text'}]:[c]);
 /* `onlyGid` — "ייצוא קבוצה לאקסל" from the group menu: the same sheet, of that
    one group, as the board shows it now (its filters and sort included). */
 function exportGrid(onlyGid){

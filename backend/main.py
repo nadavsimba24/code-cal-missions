@@ -14494,6 +14494,14 @@ def IMPORT_SYSTEM_COLS():
             {"id": "sys_created_by", "type": "created_by", "title": "יוצר הרשומה"}]
 
 
+# The headings those three go out under in an export from here. A file that
+# comes back in names them like any other column, and taken as columns they
+# arrived twice — once as text copied out of the file, once as the board's own
+# system columns, which issue a new identifier and date to every imported item
+# anyway. So the importer reads past them: the board makes its own.
+IMPORT_SYSTEM_TITLES = frozenset(c["title"] for c in IMPORT_SYSTEM_COLS())
+
+
 IMPORT_PARENT_HEADERS = {"פריט אב", "תת פריט של", "תת־פריט של", "תת-פריט של",
                          "שייך לפריט", "parent", "parent item", "sub-item of",
                          "subitem of", "sub item of"}
@@ -15286,11 +15294,13 @@ def _import_board_file(raw, filename, name, environment_id, folder_id, actor_id)
     def _blank_col(i):
         return not _cell(header, i) and not _has_values(i)
 
+    sys_at = {i for i in range(1, ncols) if labels[i].strip() in IMPORT_SYSTEM_TITLES}
     empty_cols = [labels[i] for i in range(1, ncols)
-                  if i not in (parent_at, group_at, sub_col_at)
+                  if i not in (parent_at, group_at, sub_col_at) and i not in sys_at
                   and _cell(header, i) and not _has_values(i)]
     data_at = [i for i in range(1, ncols)
-               if i not in (parent_at, group_at, sub_col_at) and _has_values(i)]
+               if i not in (parent_at, group_at, sub_col_at) and i not in sys_at
+               and _has_values(i)]
     # What a column holds, and — for the ones that would otherwise be text — the
     # vocabulary its paint says it is. A status column read as text loses both
     # the words the picker offers and the colour each one is read by, which on a
@@ -15355,6 +15365,9 @@ def _import_board_file(raw, filename, name, environment_id, folder_id, actor_id)
         # a band cell with nothing written in it names no column; invented, it
         # arrives as an "עמודה 21" the sub-items show and nobody can fill
         if not _cell(band_vals or [], i):
+            continue
+        # the sub-items' copy of a system column, as in the item header above
+        if sub_labels[i].strip() in IMPORT_SYSTEM_TITLES:
             continue
         room = len(custom_cols) < IMPORT_MAX_COLS - 1
         if not room and sub_labels[i] not in by_label:

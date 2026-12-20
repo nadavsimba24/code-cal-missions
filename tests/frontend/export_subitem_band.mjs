@@ -37,10 +37,8 @@ const GROUPS = [{id:1, name:'בביצוע', tasks:[
   {title:'ללא תתי-פריטים', custom_fields:{status:'בתהליך', budget:5}, subtasks:[]},
 ]}];
 
-const EXPORTABLE = /^const EXPORT_AUTO_COLS=[\s\S]*?\n(const exportable=.*)$/m.exec(src);
 const build = (itemCols,subCols) => new Function(
   'orderedColumns','subColumns','groupsOf','sortedSubs','exportCell','subColLabel',
-  /^const EXPORT_AUTO_COLS=.*$/m.exec(src)[0]+'\n'+
   /^const exportable=.*$/m.exec(src)[0]+'\n'+
   grab('exportGrid')+'; return exportGrid;')(
     ()=>itemCols, ()=>subCols, ()=>GROUPS, s=>s,
@@ -90,11 +88,10 @@ ck('the group row is untouched by any of this',
    g.rows[0].group===true && g.rows[0].cells[0]==='בביצוע'
    && g.rows[0].cells.slice(1).every(x=>x===''));
 
-/* ── the columns the system issues on its own stay out of the file ────────
-   מספר מזהה, מועד יצירה and יוצר הרשומה are added to every board without
-   anyone asking. In the grid they belong; in an exported file they are three
-   columns of provenance in front of the board's own, read as though someone
-   had entered them. */
+/* ── the columns the system issues on its own are in the file ────────────
+   מספר מזהה, מועד יצירה and יוצר הרשומה are on every board, and a file that
+   leaves out columns the board plainly shows reads as a broken export (QA
+   board 178). They go out where the board shows them, like any other. */
 const auto = (id,title,type) => ({kind:'custom', id, col:{id,title,type}});
 const WITH_AUTO = [ITEM_COLS[0],
   auto('sys_item_id','מספר מזהה','item_id'),
@@ -103,22 +100,28 @@ const WITH_AUTO = [ITEM_COLS[0],
   ITEM_COLS[1], ITEM_COLS[2]];
 const g2 = build(WITH_AUTO, [SUB_COLS[0], auto('sys_item_id','מספר מזהה','item_id'), SUB_COLS[2]]);
 const head2 = g2().columns;
-ck('the file opens on the board\'s own columns, not on three of provenance',
-   head2.slice(0,3).join('|')==='פריט|סטטוס|תקציב', head2.join('|'));
-for(const t of ['מספר מזהה','מועד יצירה','יוצר הרשומה'])
-  ck(`${t} is not a column in the file`, !head2.includes(t), head2.join('|'));
-ck('and an item row is as wide as the header, not three cells adrift',
+ck('the file has every column of the board, in the board\'s order',
+   head2.join('|')==='פריט|מספר מזהה|מועד יצירה|יוצר הרשומה|סטטוס|תקציב', head2.join('|'));
+ck('and an item row is as wide as the header',
    g2().rows[1].cells.length===head2.length);
 const band2 = g2().rows.find(r=>r.subhead);
-ck('the sub-item band drops them too', !band2.cells.includes('מספר מזהה'),
+ck('the sub-item band names them too', band2.cells.includes('מספר מזהה'),
    band2.cells.join('|'));
-ck('what a person actually filled in is untouched',
-   g2().rows[1].cells.join('|')==='גשר הרצל|בתהליך|125000', g2().rows[1].cells.join('|'));
-/* a board with nothing but the automatic columns still exports its items —
-   the file is narrower, not empty */
-const only = build([ITEM_COLS[0], auto('a','מועד יצירה','created_at')], [SUB_COLS[0]]);
-ck('a board carrying only automatic columns still exports its rows',
-   only().rows.filter(r=>!r.group&&!r.subhead).length>0);
+ck('each value lands under its own heading',
+   g2().rows[1].cells[head2.indexOf('סטטוס')]==='בתהליך'
+   && g2().rows[1].cells[head2.indexOf('תקציב')]===125000, g2().rows[1].cells.join('|'));
+
+/* ── and the same in "ייצוא קבוצה לאקסל" ─────────────────────────────────
+   The group menu calls exportGrid with the group's id, through the same
+   exportable — QA board 178 was reported on a group export. */
+const gGroup = g2(1);
+ck('a group export carries the three system columns as well',
+   ['מספר מזהה','מועד יצירה','יוצר הרשומה'].every(t=>gGroup.columns.includes(t)),
+   gGroup.columns.join('|'));
+ck('…in the same places as the board export',
+   gGroup.columns.join('|')===head2.join('|'), gGroup.columns.join('|'));
+ck('…with its item rows as wide as its header',
+   gGroup.rows.filter(r=>!r.group&&!r.subhead).every(r=>r.cells.length===gGroup.columns.length));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);

@@ -67,7 +67,7 @@ const X = new Function('customColumns','statusKeyOf','priorityKeyOf','advDay','a
    grabConst('DERIVED_CELL','{','}'),
    grab('advCell'), grab('advRuleMatch'),
    grab('customSortVal'), grab('connectIsMulti'), grab('sortVal'), grab('colCompare'),
-   grabLine(/^const EXPORT_AUTO_COLS=.*$/m), grabLine(/^const exportable=.*$/m),
+   grabLine(/^const exportable=.*$/m),
    grab('subColLabel'), grab('exportCell'),
    grabConst('COLUMN_TYPES','[',']'), grabConst('COL_DEFAULTS','{','}'), grabConst('RETYPE_TYPES','[',']'),
    'const Chat={', grabMethod('Chat','transVal')+',', grabMethod('Chat','_decode')+',',

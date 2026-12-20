@@ -104,3 +104,20 @@ def test_a_group_that_is_not_this_boards_is_refused(client, admin_id, two_groups
 def test_the_group_menu_offers_the_export_to_who_may_export():
     r = subprocess.run(["node", str(HARNESS)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_a_group_export_keeps_the_system_columns_the_browser_sends(client, admin_id, two_groups):
+    """QA board 178: a group's file came without "מספר מזהה", "מועד יצירה" and
+    "יוצר הרשומה". The browser now sends them (export_subitem_band.mjs); the
+    server must write them as headings and values, group export included."""
+    bid, a, _ = two_groups
+    head = ["פריט", "מספר מזהה", "מועד יצירה", "יוצר הרשומה"]
+    row = ["חוזה מטה יהודה", "40000000017", "03/11/2026 09:15", "רינה לוי"]
+    r = client.post(f"/api/boards/{bid}/export/xlsx",
+                    json={"user_id": admin_id, "group_id": a, "columns": head,
+                          "rows": [{"group": True, "level": 0, "cells": ["נוהל הצעת מחיר", "", "", ""]},
+                                   {"level": 1, "cells": row}]})
+    assert r.status_code == 200, r.text
+    ws = load_workbook(io.BytesIO(r.content)).worksheets[0]
+    assert [c.value for c in ws[1]] == head
+    assert [str(c.value) for c in ws[3]] == row
