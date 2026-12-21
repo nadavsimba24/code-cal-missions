@@ -177,15 +177,19 @@ def test_the_preview_runs_the_real_validation_and_writes_nothing(client, admin_i
     by = {e["question_id"] for e in bad.json()["detail"]["errors"]}
     assert by == {q["נושא"], q["מייל"]}, "the preview checks something else"
 
+    # A title no other test uses. It was "בדיקה", which four other test files
+    # also give the items they create — so in a full run the last assert
+    # found one of THEIRS and failed, while this file alone passed.
+    title = "תצוגה מקדימה שלא נשמרת"
     ok = client.post(f"/api/forms/{f['id']}/preview/submit", headers=AS(admin_id),
-                     json={"answers": {str(q["נושא"]): "בדיקה",
+                     json={"answers": {str(q["נושא"]): title,
                                        str(q["מייל"]): "a@b.co.il"}})
     assert ok.status_code == 200, ok.text
     assert ok.json()["preview"] is True
     assert ok.json()["title"] == "תודה רבה", "the preview shows the real thank-you"
     assert len(_tasks(client, bid)) == before, "the preview created a record"
     with Session(cityos_main.engine) as db:
-        assert db.query(M.Task).filter(M.Task.title == "בדיקה").first() is None
+        assert db.query(M.Task).filter(M.Task.title == title).first() is None
 
 
 def test_the_preview_is_the_same_validation_and_not_a_second_one():
