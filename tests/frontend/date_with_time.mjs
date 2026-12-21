@@ -46,7 +46,8 @@ try{
   api = new Function('esc',
     [optional('dateTimeJoin'),
      grab('fdateVal'), grab('fdateTimeVal'), grab('colWithTime'), grab('dateCellHTML'),
-     'return {fdateVal, fdateTimeVal, colWithTime, dateCellHTML};'].join('\n'))
+     grab('parseTypedTime'),
+     'return {fdateVal, fdateTimeVal, colWithTime, dateCellHTML, parseTypedTime};'].join('\n'))
     (s=>String(s==null?'':s));
 }catch(e){
   console.log('  FAIL the helpers could not be loaded from index.html  → '+e.message);
@@ -56,11 +57,15 @@ try{
 
 // ── a cell with a time ──
 const timed = api.dateCellHTML('2026-12-10T14:30', 'x()', {withTime:true});
-ck('a with-time cell offers a time input',
-   /<input[^>]*type="time"/.test(timed), timed);
-ck('which holds the cell\'s time',
-   /<input[^>]*type="time"[^>]*value="14:30"/.test(timed)
-   || /<input[^>]*value="14:30"[^>]*type="time"/.test(timed), timed);
+/* The time box is typed, not the native time control: that control draws in
+   the browser's locale, so an English browser showed AM/PM and took only
+   1–12 under a "24 שעות" tooltip (20.12). */
+const TIME_BOX = /<input[^>]*class="cc-inp cc-date-time"[^>]*>/;
+const tbox = (timed.match(TIME_BOX)||[''])[0];
+ck('a with-time cell offers a time box', !!tbox, timed);
+ck('which holds the cell\'s time', /value="14:30"/.test(tbox), tbox);
+ck('and is a typed box, not the locale-drawn native time control',
+   /type="text"/.test(tbox) && !/type="time"/.test(timed) && !/datetime-local/.test(timed), tbox);
 ck('the day still reads DD/MM/YYYY in the typable box',
    /class="cc-inp cc-date-txt"[^>]*value="10\/12\/2026"|value="10\/12\/2026"[^>]*class="cc-inp cc-date-txt"/.test(timed)
    || timed.includes('10/12/2026'), timed);
@@ -79,7 +84,7 @@ const plain = api.dateCellHTML('2026-12-10', 'x()');
 ck('a day-only cell draws exactly what it drew before the time existed',
    plain===TODAY_SHAPE, plain);
 ck('and offers no time input',
-   !/type="time"/.test(plain), plain);
+   !/type="time"/.test(plain) && !plain.includes('cc-date-time'), plain);
 const plainOpts = api.dateCellHTML('2026-12-10', 'x()', {withTime:false});
 ck('withTime:false is the same as no option at all',
    plainOpts===TODAY_SHAPE, plainOpts);
@@ -101,6 +106,15 @@ ck('a date column without it does not',
    api.colWithTime({type:'date'})===false && api.colWithTime({type:'date', with_time:false})===false);
 ck('a text column never does, whatever its config says',
    api.colWithTime({type:'text'})===false && api.colWithTime({type:'text', with_time:true})===false);
+
+// ── a typed time is a 24-hour time ──
+const T = api.parseTypedTime;
+for(const [inp,out] of [['14:30','14:30'],['9:05','09:05'],['14.30','14:30'],['1430','14:30'],
+    ['930','09:30'],['9','09:00'],['21','21:00'],['0:00','00:00'],['23:59','23:59'],[' 13:15 ','13:15']])
+  ck(`"${inp}" is read as ${out}`, T(inp)===out, JSON.stringify(T(inp)));
+ck('an empty box is no time, not a bad one', T('')==='' && T(null)==='');
+for(const bad of ['24:00','12:60','25','abc','2:30 PM','1:2:3'])
+  ck(`"${bad}" is not a time`, T(bad)===null, JSON.stringify(T(bad)));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail?1:0);

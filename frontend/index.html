@@ -1812,9 +1812,8 @@ body.coldragging .col-grip{opacity:1}
    gutter flipped to match; left at the start it would sit on top of the time. */
 .cc-datewrap-t .cc-date-txt{flex:1 1 auto;min-width:0;padding-inline:5px 21px}
 .cc-datewrap-t .cc-date-cal{inset-inline-start:auto;inset-inline-end:2px}
-.cc-datewrap-t .cc-date-time{order:-1;flex:0 0 auto;width:auto;padding-inline:3px;font-size:12px;
+.cc-datewrap-t .cc-date-time{order:-1;flex:0 0 auto;width:5.2ch;padding-inline:3px;font-size:12px;text-align:center;
   color:var(--text-muted);font-variant-numeric:tabular-nums}
-.cc-datewrap-t .cc-date-time::-webkit-calendar-picker-indicator{display:none}
 /* in the fallback the borrowed date control covers the wrap; the time box is
    not part of what it stands in for, so it stays on top and usable */
 .cc-datewrap-t.cc-fallback .cc-date-time{position:relative;z-index:1}
@@ -23188,9 +23187,10 @@ function dateCellHTML(value,onchange,opts){
      then carries the whole value — day and time joined — so the cell's own
      onchange still receives ONE string, whichever of the two was edited, and
      every caller that reads this.value keeps working unchanged. The time box
-     is a native time control and not a typed one like the day: its HH:MM is
-     the same in every locale that matters here, and it is only drawn on the
-     columns that asked for it, not on every date of every row. */
+     is a typed HH:MM, like the day, and not the native time control it was:
+     that control draws in the browser's locale, so on an English browser it
+     showed "02:30 PM" and took only 1–12 with an AM/PM segment, under a
+     tooltip promising 24 hours (20.12). Typed, it is 24 hours for everyone. */
   if(o.withTime){
     const tm=/^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})/.exec(String(value||''));
     const hhmm=(iso&&tm)?`${tm[1]}:${tm[2]}`:'';
@@ -23200,8 +23200,8 @@ function dateCellHTML(value,onchange,opts){
       +` onkeydown="dateCellKey(event)" onchange="dateTyped(this)">`
       +`<button type="button" class="cc-date-cal" tabindex="-1" title="בחר מלוח השנה"`
       +` onclick="dateCellPick(event)"><i class="fa-regular fa-calendar"></i></button>`
-      +`<input type="time" class="cc-inp cc-date-time" dir="ltr" step="60" value="${hhmm}"`
-      +` aria-label="שעה" title="שעה (24 שעות)"`
+      +`<input type="text" class="cc-inp cc-date-time" dir="ltr" value="${hhmm}" placeholder="HH:MM"`
+      +` inputmode="numeric" maxlength="5" autocomplete="off" aria-label="שעה" title="שעה (24 שעות, למשל 14:30)"`
       +` onkeydown="dateTimeKey(event)" onchange="dateTimeChanged(this)" onblur="dateTimeCommit(this)">`
       +`<input type="hidden"${o.id?` id="${esc(o.id)}"`:''} class="cc-date" value="${esc(dateTimeJoin(iso,hhmm))}" onchange="${onchange}">`
       +`</span>`;
@@ -23253,14 +23253,25 @@ function dateCellKey(e){
     e.currentTarget.blur();
   }
 }
-/* The time box of a "כולל שעה" cell.
-   A native time control fires change on every segment that completes — type
-   0 9 3 0 and it has said 09:03 and then 09:30 — so saving on each change
-   would write two values and two lines in the log for one edit. While the box
-   has focus the change is only noted, and it is saved when the box is left
-   (or Enter, which leaves it). A change that arrives while the box is NOT
-   focused — set from code, or by a picker that has already let go — is saved
-   at once, since no blur is coming to do it. */
+/* A time somebody typed, on a 24-hour clock: 14:30, 9:05, 14.30, 1430, 930,
+   or a bare hour (9 is 09:00, 21 is 21:00). Returns "HH:MM", '' for an empty
+   box, and null for something that is not a time — 25:00, 12:60, "abc" — so
+   the box can put back what it held rather than save a guess. There is no
+   AM/PM: 2 is two at night, and the afternoon is 14. */
+function parseTypedTime(s){
+  const t=String(s==null?'':s).trim(); if(!t) return '';
+  let g=/^(\d{1,2})(?:[:.\s](\d{1,2}))?$/.exec(t), h, m;
+  if(g){ h=+g[1]; m=g[2]===undefined?0:+g[2]; }
+  else if((g=/^(\d{1,2})(\d{2})$/.exec(t))){ h=+g[1]; m=+g[2]; }
+  else return null;
+  if(h>23||m>59) return null;
+  const p=n=>String(n).padStart(2,'0');
+  return `${p(h)}:${p(m)}`;
+}
+/* The time box of a "כולל שעה" cell. A typed box says change once, when it is
+   left, so the change is noted and saved by dateTimeCommit — the blur that
+   follows finds nothing pending and does nothing. A change that arrives while
+   the box is NOT focused is saved at once, since no blur is coming to do it. */
 function dateTimeChanged(inp){
   inp._pending=true;
   if(document.activeElement!==inp) dateTimeCommit(inp);
@@ -23270,6 +23281,14 @@ function dateTimeCommit(inp){
   inp._pending=false;
   const wrap=inp.closest('.cc-datewrap'); if(!wrap) return;
   const nat=wrap.querySelector('input.cc-date'); if(!nat) return;
+  const held=/T(\d{2}):(\d{2})/.exec(String(nat.value||''));
+  const hm=parseTypedTime(inp.value);
+  if(hm===null){
+    inp.value=held?`${held[1]}:${held[2]}`:'';
+    toast('שעה לא תקינה — הקלד בתבנית 24 שעות, למשל 14:30');
+    return;
+  }
+  inp.value=hm;                            // 930 is shown back as 09:30
   const day=String(nat.value||'').slice(0,10);
   /* No day yet: the time stays in its box, and is saved with the day when one
      is picked or typed — dateTyped joins the two. */
@@ -23312,29 +23331,28 @@ function dateCellPick(e){
   let nat=wrap.querySelector('input.cc-date-native');
   if(!nat){
     nat=document.createElement('input');
-    /* A "כולל שעה" cell opens the browser's date-AND-time picker, so the hour
-       is chosen in the same window as the day — asked for on 10.12, because
-       picking a day in the calendar and then hunting for the separate time box
-       beside it read as two edits for one moment. A plain date cell keeps the
-       day-only widget, which would refuse a value carrying a time anyway. */
+    /* The calendar picks the day only, a "כולל שעה" cell included. On 10.12
+       that cell opened the browser's date-AND-time picker instead, but that
+       picker draws its hours in the browser's locale — AM/PM on an English
+       browser — and on 20.12 the AM/PM had to go. The time is the typed
+       24-hour box beside the day, and a picked day keeps whatever it holds. */
     const tm=wrap.querySelector('input.cc-date-time');
     const cur=String(val.value||'');
-    if(tm){
-      nat.type='datetime-local';
-      // a day with no time yet opens on the hour the rules would read it at
-      const day=cur.slice(0,10), hm=(tm.value||cur.slice(11,16)||'09:00');
-      nat.value=day?`${day}T${hm}`:'';
-    }else{
-      nat.type='date'; nat.value=cur.slice(0,10);
-    }
+    nat.type='date'; nat.value=cur.slice(0,10);
     nat.className='cc-date-native';
     nat.onchange=()=>{
       const picked=nat.value||'';
       let iso=picked.slice(0,10);
       const txt=wrap.querySelector('.cc-date-txt'); if(txt) txt.value=fdateVal(iso);
       nat.remove();                       // its weight does not belong in the row
-      // the time comes from the picker itself, and the box beside it follows
-      if(tm){ tm.value=iso?picked.slice(11,16):''; iso=dateTimeJoin(iso,tm.value); }
+      /* the time is the box's: joined to the picked day, cleared with it.
+         A day picked with the box still empty sends the cursor there, so the
+         hour is the next thing typed rather than something to go looking for. */
+      if(tm){
+        if(!iso) tm.value='';
+        iso=dateTimeJoin(iso,tm.value);
+        if(iso&&!tm.value) setTimeout(()=>{ if(tm.isConnected) tm.focus(); },0);
+      }
       if(iso!==cur){ val.value=iso; val.dispatchEvent(new Event('change')); }
     };
     // dismissed without choosing: take it out again rather than leave a widget
