@@ -8070,6 +8070,25 @@ def _widget_required(db, d, w):
                 col = _dash_dim_column(db, bid, key, mapping)
                 if col is not None:
                     cols.add((bid, str(col.get("id"))))
+                    # A chart grouped or stacked by a CONNECT column writes
+                    # the linked items' names on its axis and in its legend,
+                    # and those names live on the column's target boards. So
+                    # the targets are boards this widget reads, declared
+                    # rather than discovered — the same contract the mirror
+                    # branch of the walk below keeps, for the same reason. A
+                    # reader with no access to the customers board is
+                    # "blocked" outright (R01), not shown a chart whose
+                    # cities are spelled out by a board they were refused.
+                    # Scoped to the chart's own keys on purpose: a connect
+                    # column named only by a filter or a list reads ids and
+                    # never a name, and gating those here would black out
+                    # widgets that disclose nothing about the far board.
+                    if col.get("type") == "connect":
+                        for tb in (_connect_cfg(col).get("board_ids") or []):
+                            try:
+                                boards.add(int(tb))
+                            except (TypeError, ValueError):
+                                continue
 
     # ── the walk ──
     # Each round expands the columns found so far into the columns and boards
@@ -10420,7 +10439,8 @@ def _dash_dim_ok(db, sources, dim, mapping, *, split=False):
             raise HTTPException(
                 400, f'לא ניתן {verb} לפי "{col.get("title") or dim}" — '
                      + ("פיצול" if split else "קיבוץ")
-                     + " אפשרי לפי סטטוס, רשימה נפתחת, אדם, תאריך או סימון")
+                     + " אפשרי לפי סטטוס, רשימה נפתחת, אדם, תאריך, סימון"
+                       " או קישור בין לוחות")
         seen = col.get("type")
     return "date" if seen in ("date", "created_at") else seen
 
@@ -10466,7 +10486,8 @@ def _dash_validate_chart(w_type, chart, metrics, db=None, sources=None, mapping=
             # series per period is what the dimension is for.
             if db is None or not _dash_split_of(split):
                 raise HTTPException(400, "פיצול אפשרי לפי קבוצה, סטטוס, אדם, לוח מקור "
-                                         "או עמודת סטטוס, רשימה נפתחת, אדם, תאריך או סימון")
+                                         "או עמודת סטטוס, רשימה נפתחת, אדם, תאריך, סימון "
+                                         "או קישור בין לוחות")
             _dash_dim_ok(db, sources or [], split, mapping or {}, split=True)
         _dash_check_builtin_dim(db, sources or [], split, mapping or {}, "לפצל")
         if split == dim or split == dim_kind:
@@ -10819,8 +10840,17 @@ CHART_DIMS = ("group", "status", "person", "date")
 # free-text dimension and this keeps that bar — a chart grouped by a text
 # column is a chart with one bar per record, which is the whole reason the
 # rule names four kinds instead of saying "any column".
+#
+# A CONNECT column ("קישור בין לוחות") is one of them too, as a list: monday's
+# "חוזים לפי חודש, מוערם לפי רשות" is stacked by a column that links each
+# contract to a customer on another board, and a record linked to two
+# customers belongs to both, exactly as a person-grouped record does. Its
+# categories are the linked item ids, named for the reader — see
+# _dash_connect_dim_values for what a reader who may not see a linked item
+# is shown (nothing: it is not linked, for them), and _widget_required for
+# why the column's declared target boards become sources of the widget.
 CHART_DIM_COLUMN_TYPES = ("status", "dropdown", "people", "date", "created_at",
-                          "checkbox", "created_by")
+                          "checkbox", "created_by", "connect")
 # "בעמודות, במוערם ובקו ניתן לפצל לפי שדה קטגוריאלי נתמך אחד נוסף או להציג
 # לוחות מקור כסדרות; לוח מקור אינו ממד קיבוץ נוסף" — so `board` is a legal
 # SPLIT and never a legal dimension, which is why the two tuples differ.
@@ -11031,15 +11061,23 @@ def _dash_split_option_colors(db, d, w, split, mapping):
     return out
 
 
-def _dash_column_dim_values(db, task, col, period, names):
+def _dash_column_dim_values(db, task, col, period, names, viewer=None):
     """Which categories this record falls into, for a COLUMN dimension.
 
     A list, like the person case and for the same reason: a dropdown holds
     the options ticked in it, so one record belongs to each of them and
     carries its whole value into each (R06). The overlap is flagged by the
     caller exactly as it is for people.
+
+    `viewer` matters to one type only — a connect column, whose values are
+    items on other boards that this reader may or may not be allowed to see.
     """
     ctype = col.get("type")
+    if ctype == "connect":
+        # Before the empty-cell test below on purpose: a two-way column keeps
+        # its links in ItemLink rows and not in the cell, so an empty
+        # custom_fields entry does not mean an empty cell.
+        return _dash_connect_dim_values(db, task, col, names, viewer)
     v = (task.custom_fields or {}).get(str(col.get("id")))
     if ctype == "created_at":
         d = task.created_at.date() if task.created_at else None
@@ -11090,7 +11128,83 @@ def _dash_column_dim_values(db, task, col, period, names):
         else [(NO_VALUE_KEY, NO_VALUE_LABEL)]
 
 
-def _dash_dim_values(db, task, board, kind, mapping, period, names):
+def _dash_connect_dim_values(db, task, col, names, viewer):
+    """The linked items this record belongs to, for THIS reader.
+
+    The ids come from where the board read takes them — the ItemLink rows of
+    a two-way column, the cell of a one-way one — and pass through the same
+    filter the board read puts every connect cell through (_visible_link_ids,
+    i.e. _link_states: board role on the far board, then _item_perm on the
+    item). A linked item the reader may not see is therefore NOT LINKED as
+    far as their chart is concerned, exactly as it is absent from their cell:
+    no bar, no legend entry, no "ללא הרשאה" bucket either, because a bucket
+    counting hidden links is a count of things they were refused. A record
+    whose every link is hidden falls into "ללא ערך", which is what its cell
+    shows them. A binned linked item stays, as it stays (marked) in the cell.
+
+    The name is what the cell's chip reads: the column's display_field where
+    it has one and this reader may read it, the title otherwise
+    (_link_display_text decides, per reader). Names are cached in the
+    chart's `names` map, and the rows they come from were batch-loaded by
+    _dash_prefetch_connect — no query per record.
+
+    `viewer=None` would mean "an internal caller, filter nothing" to
+    _visible_link_ids. A chart always has a reader, so a missing one here is
+    a caller that forgot to pass it, and it gets no names at all rather than
+    every name.
+    """
+    if viewer is None:
+        return [(NO_VALUE_KEY, NO_VALUE_LABEL)]
+    cid = col.get("id")
+    ids = (_linked_ids(db, task.id, cid) if _is_two_way(col)
+           else [i for i in ((task.custom_fields or {}).get(str(cid)) or [])
+                 if isinstance(i, int)])
+    ids = list(dict.fromkeys(_visible_link_ids(db, ids, viewer)))
+    if not ids:
+        return [(NO_VALUE_KEY, NO_VALUE_LABEL)]
+    field = _display_field(col)
+    labels = names.setdefault(("_connect_label", field), {})
+    missing = [i for i in ids if i not in labels]
+    if missing:
+        tb = db.info.setdefault("_task_by", {})
+        need = [i for i in missing if i not in tb]
+        if need:                                   # a path that never prefetched
+            for ft in (db.query(Task).options(selectinload(Task.assignees))
+                       .filter(Task.id.in_(need))
+                       .execution_options(include_deleted=True).all()):
+                tb[ft.id] = ft
+        for i in missing:
+            ft = tb.get(i)
+            labels[i] = (_link_display_text(db, ft, field, viewer) if ft is not None
+                         else "") or str(i)
+    return [(str(i), labels[i]) for i in ids]
+
+
+def _dash_prefetch_connect(db, records, keys, mapping, viewer):
+    """Warm the link caches for every connect column a chart groups or splits by.
+
+    _prefetch_links is the board read's own batch: every link row of the
+    records in one query, every far item's visibility for this viewer in one
+    more, the far items and their boards in two more. Called once per source
+    board per chart, so a chart over 3,000 contracts linked to 40 customers
+    costs a handful of queries and not one per contract.
+    """
+    by_board = {}
+    for t in records:
+        by_board.setdefault(t.board_id, []).append(t)
+    for bid, rows in by_board.items():
+        cols = []
+        for key in keys:
+            if not key or key in CHART_DIMS or key in CHART_SPLITS:
+                continue
+            col = _dash_dim_column(db, bid, key, mapping)
+            if col is not None and col.get("type") == "connect":
+                cols.append(col)
+        if cols:
+            _prefetch_links(db, rows, cols, viewer)
+
+
+def _dash_dim_values(db, task, board, kind, mapping, period, names, viewer=None):
     """Which categories this record belongs to — a LIST, not a value.
 
     People is the reason it is a list. R06 — "ריבוי אנשים משייך את הרשומה
@@ -11129,7 +11243,7 @@ def _dash_dim_values(db, task, board, kind, mapping, period, names):
         col = _dash_dim_column(db, task.board_id, kind, mapping)
         if col is None:
             return [(NO_VALUE_KEY, NO_VALUE_LABEL)]
-        return _dash_column_dim_values(db, task, col, period, names)
+        return _dash_column_dim_values(db, task, col, period, names, viewer)
     if kind == "date":
         cid = (mapping.get(str(task.board_id)) or {}).get("__date__")
         raw = (task.custom_fields or {}).get(str(cid)) if cid else task.due_date
@@ -11290,6 +11404,7 @@ def _dash_chart(db, d, w, user_id, temp=None):
     today, _off = _dash_clock(db)
     names = (_dash_person_names(db, {u.id for t in records for u in (t.assignees or [])})
              if dim == "person" or split == "person" else {})
+    _dash_prefetch_connect(db, records, (dim, split), mapping, user_id)
 
     cells, cat_label, ser_label, counts = {}, {}, {}, {}
     overlap = False
@@ -11298,10 +11413,12 @@ def _dash_chart(db, d, w, user_id, temp=None):
         if t.board_id not in boards:
             boards[t.board_id] = db.query(Board).filter(Board.id == t.board_id).first()
         board = boards[t.board_id]
-        cats = _dash_dim_values(db, t, board, dim, mapping, cfg["period"], names)
+        cats = _dash_dim_values(db, t, board, dim, mapping, cfg["period"], names,
+                                user_id)
         if len(cats) > 1:
             overlap = True                      # R06 "חיווי חפיפה"
-        splits = (_dash_dim_values(db, t, board, split, mapping, cfg["period"], names)
+        splits = (_dash_dim_values(db, t, board, split, mapping, cfg["period"], names,
+                                   user_id)
                   if split else [(None, None)])
         if split and len(splits) > 1:
             overlap = True
@@ -11429,18 +11546,22 @@ def _dash_narrow_to_cell(db, d, w, records, category, series, user_id):
     mapping = w.mapping or {}
     names = _dash_person_names(
         db, {u.id for t in records for u in (t.assignees or [])})
+    # The same reader, the same filter and the same keys as the chart drew:
+    # a segment's id is a linked item's id, and only a link this reader may
+    # see can put a record under it.
+    _dash_prefetch_connect(db, records, (dim, split), mapping, user_id)
     boards, out = {}, []
     for t in records:
         if t.board_id not in boards:
             boards[t.board_id] = db.query(Board).filter(Board.id == t.board_id).first()
         b = boards[t.board_id]
         cats = {k for k, _l in _dash_dim_values(db, t, b, dim, mapping,
-                                                cfg["period"], names)}
+                                                cfg["period"], names, user_id)}
         if category not in cats:
             continue
         if want_split and split:
             sp = {k for k, _l in _dash_dim_values(db, t, b, split, mapping,
-                                                  cfg["period"], names)}
+                                                  cfg["period"], names, user_id)}
             if want_split not in sp:
                 continue
         out.append(t)

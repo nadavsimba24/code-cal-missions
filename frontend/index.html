@@ -32741,8 +32741,14 @@ Dash.Editor = {
              CHART_DIM_COLUMN_TYPES. A text column is absent on purpose: a
              chart grouped by free text is one bar per record, which is why
              R06 names kinds rather than saying "any column". */
+          /* …and a connect column: "חוזים לפי חודש, מוערם לפי לקוח" on
+             board 371 stacks by «לקוחות», which is a link to the customers
+             board, and the cities were nowhere in the split list. Each linked
+             item is a category, named as the reader is allowed to see it —
+             the server resolves the names, and blocks the widget for a
+             reader who may not see the linked board. */
           dims:(b.columns||[]).filter(c=>['status','dropdown','people','date',
-            'created_at','checkbox','created_by'].includes(c.type)),
+            'created_at','checkbox','created_by','connect'].includes(c.type)),
           hidden:b.col_hidden||[],
           statuses:b.statuses||[], members:b.members||[], groups:b.groups||[]};
       }catch(e){ out[s.board_id]={name:'לוח '+s.board_id,cols:[]}; }

@@ -12,7 +12,11 @@
  *    source board — the column has a different id on each, and without the
  *    mapping the server cannot find it on the second board;
  *  · moving the dimension onto the split column lets the split go, rather
- *    than leaving a save the server will refuse.
+ *    than leaving a save the server will refuse;
+ *  · a "קישור בין לוחות" column is groupable too — prod's "פורטפוליו" stacks
+ *    by «לקוחות», a link to the customers board — so the board loader puts
+ *    it in `dims` and the split list offers it (server half:
+ *    tests/test_a_chart_stacks_by_a_linked_board.py).
  *
  * Driven by tests/test_a_chart_stacks_by_a_board_column.py. */
 import fs from 'fs';
@@ -28,13 +32,16 @@ const code = src.slice(from, src.indexOf('\n};', from) + 3);
 
 let html = '';
 const stub = () => {};
+/* api() is what Dash.Editor.cols() reads the source boards through; a test
+   below points it at a canned board. */
+let apiImpl = async () => { throw new Error('no api in this harness'); };
 const Dash = {fmt: m => String(m.result), chartBody: () => '<chart/>',
               listBody: () => '<list/>', _onBoard: false,
               onBoard(){ return this._onBoard; }};
 new Function('esc','Dash','document','setHTML','showModal','closeModals','toast','api','st',
   code + '\nreturn 0;')(
   esc, Dash, {getElementById: id => (id === 'dw-body' ? {} : null)},
-  (_el, h) => { html = h; }, stub, stub, stub, stub, {});
+  (_el, h) => { html = h; }, stub, stub, stub, (...a) => apiImpl(...a), {});
 const E = Dash.Editor;
 
 let pass = 0, fail = 0;
@@ -130,6 +137,51 @@ open([8]);
 E.split('s_city');
 ck('on one board the split maps the column to itself',
    JSON.stringify(E.draft.mapping) === '{"8":{"s_city":"s_city"}}', JSON.stringify(E.draft.mapping));
+
+// ── a connect column, through the board loader ──
+/* The loader is where a column kind is let into the split list at all:
+   splitColumns() only reads `dims`. So this goes through cols() with the
+   board as the server returns it, not a hand-built `dims`. */
+const portfolio = {name:'פורטפוליו', columns:[
+  {id:'p_date', title:'תאריך חוזה', type:'date'},
+  {id:'p_cust', title:'לקוחות', type:'connect', connect:{board_ids:[9]}},
+  {id:'p_note', title:'הערה', type:'text'},
+  {id:'p_mirror', title:'עיר הלקוח', type:'mirror'}]};
+apiImpl = async url => {
+  if(url === '/api/boards/11') return portfolio;
+  throw new Error('unexpected api call ' + url);
+};
+Dash.d = {id:2, config_version:1, can_edit:true, sources:[{board_id:11, groups:null}]};
+const loaded = await E.cols();
+const dimsOf = ((loaded[11] || {}).dims || []).map(c => c.id).sort().join(',');
+ck('the board loader lets a connect column into the groupable columns',
+   dimsOf.split(',').includes('p_cust'), dimsOf);
+ck('…and still not a text or a mirror column',
+   !dimsOf.split(',').includes('p_note') && !dimsOf.split(',').includes('p_mirror'), dimsOf);
+
+E.boards = loaded;
+E.draft = E.blank();
+E.draft.type = 'chart';
+E.draft.sources = [{board_id:11, groups:null}];
+E.draft.chart = {type:'stacked'};
+E.draft.mapping = {};
+E.dim('p_date');
+ck('with the months on the axis, «לקוחות» is offered as the split',
+   ids(E.splitColumns()) === 'p_cust', ids(E.splitColumns()));
+html = ''; E.paint();
+const connSel = html.slice(html.indexOf('Dash.Editor.split(this.value)'));
+const connBox = connSel.slice(0, connSel.indexOf('</select>'));
+ck('…and drawn in the split <select>',
+   connBox.includes('value="p_cust"') && connBox.includes('>לקוחות<'), connBox.slice(0, 400));
+E.split('p_cust');
+ck('picking «לקוחות» sets chart.split to it', E.draft.chart.split === 'p_cust');
+ck('…and maps it on the board, beside the date',
+   JSON.stringify(E.draft.mapping) === '{"11":{"p_date":"p_date","p_cust":"p_cust"}}',
+   JSON.stringify(E.draft.mapping));
+E.dim('p_cust');
+ck('the bars can be grouped by «לקוחות» too, letting the split go',
+   E.draft.chart.dimension === 'p_cust' && !('split' in E.draft.chart),
+   JSON.stringify(E.draft.chart));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
