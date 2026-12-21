@@ -6,8 +6,10 @@
    found by scrolling a 170px box. Pinned, by running the real
    openConnectConfig and ccFilterBoards out of index.html against stubs:
 
-     · with more than six boards to choose from, the box is there, labelled;
-     · with six or fewer it is not — the same threshold the wizard uses;
+     · with two or more boards to choose from, the box is there, labelled —
+       six boards already scroll the list, and "more than six" left a QA
+       workspace of exactly six with a long list and no box (21.12);
+     · with a single board there is nothing to filter, and no box;
      · every row carries its name, lowercased, for the filter to read;
      · typing hides the rows that do not match and shows "לא נמצא לוח בשם
        הזה" when none do;
@@ -58,7 +60,9 @@ ck('with nine boards the dialog offers «סנן לוחות לפי שם…»',
 ck('…with an accessible name', /id="cc-bq"[^>]*aria-label="סינון רשימת הלוחות"/.test(h));
 ck('…wired to ccFilterBoards', /id="cc-bq"[^>]*oninput="ccFilterBoards\(this\.value\)"/.test(h));
 ck('…styled as the wizard\'s box is', /<input class="lm-q" id="cc-bq"/.test(h));
-ck('with six boards there is no box, as in the wizard', !dialog(many.slice(0,6)).includes('cc-bq'));
+ck('with six boards the box is there — six already scroll', dialog(many.slice(0,6)).includes('cc-bq'));
+ck('with two boards the box is there', dialog(many.slice(0,2)).includes('cc-bq'));
+ck('with one board there is no box', !dialog(many.slice(0,1)).includes('cc-bq'));
 ck('every board row carries its lowercased name for the filter',
    (h.match(/class="cc-brow" data-q="/g)||[]).length===9 && h.includes('data-q="stories"'));
 ck('a "nothing found" line is there, hidden', /id="cc-bnone" style="display:none/.test(h));

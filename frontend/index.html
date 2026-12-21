@@ -28249,12 +28249,13 @@ function openConnectConfig(existingColId){
         <div class="lm-pane">
           <div class="lm-h"><span class="lm-no">1</span> לוחות מקושרים — מהם ניתן לקשר פריטים</div>
           <!-- The same filter box the conversion wizard ("המרה לעמודת קישור
-               ללוח") puts over its board list, on the same terms: offered once
-               the list is long enough to be worth filtering, and filtering
+               ללוח") puts over its board list, on the same terms: offered from
+               two boards up (the box shows about five rows, so even six
+               scroll), and filtering
                hides rows rather than re-rendering, so the caret and the ticks
                already made both survive typing. A ticked board that the filter
                hides is still ticked — _ccChosen reads :checked, not what shows. -->
-          ${others.length>6?`<input class="lm-q" id="cc-bq" placeholder="סנן לוחות לפי שם…" autocomplete="off"
+          ${others.length>1?`<input class="lm-q" id="cc-bq" placeholder="סנן לוחות לפי שם…" autocomplete="off"
               aria-label="סינון רשימת הלוחות" oninput="ccFilterBoards(this.value)">`:''}
           <div id="cc-boards" style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:6px">${others.map(b=>`<label class="cc-brow" data-q="${esc(String(b.name||'').toLowerCase())}" style="display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:13.5px"><input type="checkbox" class="cc-board" value="${b.id}" ${sel.has(b.id)?'checked':''} style="width:auto" onchange="ccBoardsChanged()"> ${esc(b.icon||'📋')} ${esc(b.name)}</label>`).join('')
             +(others.length?'<div id="cc-bnone" style="display:none;padding:8px;color:var(--text-light);font-size:12.5px">לא נמצא לוח בשם הזה</div>':'')
@@ -28835,7 +28836,11 @@ const LinkMatch={
        Filtering is done in the DOM and not by re-rendering, so the caret
        survives typing; the same trick filterColTypes uses on the column
        picker. */
-    const search=boards.length>6
+    /* From two boards up, not "more than six": the list box holds about five
+       rows, so six boards already scroll — and on QA a workspace of exactly
+       six read as "many boards and no search" (21.12). Both board lists, this
+       and the new connect column's, use the same rule. */
+    const search=boards.length>1
       ? `<input class="lm-q" id="lm-bq" value="${esc(this.boardQ||'')}" placeholder="סנן לוחות לפי שם…"
           autocomplete="off" aria-label="סינון רשימת הלוחות" oninput="LinkMatch.filterBoards(this.value)">`
       : '';
