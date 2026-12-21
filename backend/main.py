@@ -41,6 +41,7 @@ from models import (
     AutomationIncident, EventOutbox,
     AutomationActionExecution, AutomationAuthorizationGrant,
     AutomationFreeze, ItemLink, BoardView, SavedView, BoardViewPrefs,
+    Favorite, FavoriteFolder, FAVORITE_KINDS,
     ColumnConversion, ColumnConversionCell,
     FormView, FormComponent, FORM_STATUSES, FORM_ACCESS_MODES,
     FORM_COMPONENT_KINDS,
@@ -791,6 +792,11 @@ def _migrate():
         # users: Entra object id for guests invited from the guests screen
         if "entra_object_id" not in ucols:
             conn.execute(text("ALTER TABLE users ADD COLUMN entra_object_id VARCHAR(64)"))
+        # users: whether the "מועדפים" sidebar section is folded. Read by
+        # GET /api/favorites on every app load, so a DB without it would 500
+        # the sidebar for everybody. The two tables come from create_all.
+        if "favorites_collapsed" not in ucols:
+            conn.execute(text("ALTER TABLE users ADD COLUMN favorites_collapsed BOOLEAN DEFAULT 0"))
         # The column conversion ("המרת עמודה לעמודת חיבור ללוח") shipped with
         # both of its tables in one change and then grew two fields, so every
         # database that ran the first version already has the tables and will
@@ -881,6 +887,8 @@ else:
         "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS item_uid VARCHAR(11)",
         "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS item_uid_board INTEGER",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS entra_object_id VARCHAR(64)",
+        # the favorites section's fold — see the SQLite side
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS favorites_collapsed BOOLEAN DEFAULT FALSE",
         # the column conversion — see the SQLite side for why these two are here
         "ALTER TABLE column_conversions ADD COLUMN IF NOT EXISTS created_cols JSON",
         "ALTER TABLE column_conversion_cells ADD COLUMN IF NOT EXISTS linked_task_ids JSON",
@@ -9216,6 +9224,571 @@ def _dash_validate_filters(raw):
     return raw
 
 
+# ── מועדפים (personal favorites) ─────────────────────────────────────
+# A person's own shortlist of boards and standalone dashboards, in the sidebar
+# under "מועדפים", in folders they make and an order they drag.
+#
+# Four rules, and every route below is written to them:
+#
+#   · Personal. Every row belongs to one user, the actor is always the one
+#     current_user_id names, and an id that is not theirs answers 404 — the
+#     same answer as an id that does not exist, so guessing ids tells nobody
+#     whether somebody else starred something.
+#
+#   · It grants nothing. A favorite is a pointer, by id, and every read
+#     resolves it again against the target's own rules — _board_role for a
+#     board, _dash_access for a dashboard. Starring a board you may open and
+#     then being removed from it leaves you with a star that shows nothing.
+#
+#   · Hidden, not deleted. A favorite whose target is in the bin, archived or
+#     no longer open to this person is OMITTED from every answer — no name, no
+#     id, no hint it is there — but its row is kept with its folder and its
+#     place, so a restore or a returned membership brings it back exactly
+#     where it was. The layout save below is written so that the rows the
+#     client cannot see keep their slots. Only a target that no longer exists
+#     at all is forgotten: lazily on GET, and eagerly in _hard_delete_board,
+#     because board ids are reissued.
+#
+#   · A board dashboard is not a target. It is a tab of its board and opens
+#     through the board, so it has no place of its own in a sidebar.
+
+FAV_FOLDER_NAME_MAX = 80
+
+
+def _fav_resolve(db, user_id, favs):
+    """What each favorite points at, for this person, right now.
+
+    Returns (shown, gone): `shown` maps a favorite id to the name, icon and
+    context of a target this person may open; `gone` lists the favorites
+    whose target does not exist any more. Everything in neither is hidden —
+    there, but not theirs to see today.
+
+    Batched where it is cheap. A board's role is the one thing that cannot be
+    read for a whole list at once without restating _board_role: a system
+    administrator, or a membership row, answers it for most boards in one
+    query each, and only a board reached neither way is asked the long way
+    (the public-board rule lives there and must not be copied out).
+    """
+    board_ids = {f.target_id for f in favs if f.kind == "board"}
+    dash_ids = {f.target_id for f in favs if f.kind == "dashboard"}
+    boards = ({b.id: b for b in db.query(Board).filter(Board.id.in_(board_ids)).all()}
+              if board_ids else {})
+    dashes = ({d.id: d for d in db.query(Dashboard).filter(Dashboard.id.in_(dash_ids)).all()}
+              if dash_ids else {})
+
+    is_admin = _ws_role(db, user_id) == "admin"
+    member_of = set()
+    if board_ids and not is_admin:
+        member_of = {bid for (bid,) in db.query(BoardMember.board_id)
+                     .filter(BoardMember.user_id == user_id,
+                             BoardMember.board_id.in_(board_ids)).all()}
+
+    def board_open(b):
+        if b.deleted_at is not None or b.is_archived:
+            return False
+        if is_admin or b.id in member_of:
+            return True
+        return _board_role(db, b.id, user_id) is not None
+
+    open_boards = {bid for bid, b in boards.items() if board_open(b)}
+    open_dashes = {did for did, d in dashes.items()
+                   if d.kind == "standalone" and d.deleted_at is None
+                   and _dash_access(db, d, user_id) is not None}
+
+    # The context line is what tells two boards both called "משימות" apart:
+    # the environment, and the folder when the board sits in one. Read only
+    # for what will be shown — a hidden board's environment is as much its
+    # business as its name.
+    env_ids = ({boards[i].environment_id for i in open_boards}
+               | {dashes[i].environment_id for i in open_dashes})
+    env_ids.discard(None)
+    folder_ids = {boards[i].folder_id for i in open_boards}
+    folder_ids.discard(None)
+    env_names = (dict(db.query(Environment.id, Environment.name)
+                      .filter(Environment.id.in_(env_ids)).all()) if env_ids else {})
+    folder_names = (dict(db.query(Folder.id, Folder.name)
+                         .filter(Folder.id.in_(folder_ids)).all()) if folder_ids else {})
+
+    def ctx(*parts):
+        return " · ".join(p for p in parts if p)
+
+    shown, gone = {}, []
+    for f in favs:
+        if f.kind == "board":
+            b = boards.get(f.target_id)
+            if b is None:
+                gone.append(f)
+            elif b.id in open_boards:
+                shown[f.id] = {"name": b.name, "icon": b.icon,
+                               "context": ctx(env_names.get(b.environment_id),
+                                              folder_names.get(b.folder_id))}
+        else:
+            d = dashes.get(f.target_id)
+            # A board dashboard can never have been starred through POST; a
+            # row naming one is a row that cannot ever be shown, so it is
+            # forgotten with the targets that are gone.
+            if d is None or d.kind != "standalone":
+                gone.append(f)
+            elif d.id in open_dashes:
+                shown[f.id] = {"name": d.name or "", "icon": None,
+                               "context": ctx(env_names.get(d.environment_id))}
+    return shown, gone
+
+
+def _fav_item(f, info=None):
+    """One favorite as the client reads it. `info` None — a target this
+    person cannot see — leaves the name, icon and context out as nulls, which
+    is only ever sent back for their own delete (see the delete routes)."""
+    info = info or {}
+    return {"id": f.id, "kind": f.kind, "target_id": f.target_id,
+            "folder_id": f.folder_id, "position": f.position or 0,
+            "name": info.get("name"), "icon": info.get("icon"),
+            "context": info.get("context"),
+            "created_at": f.created_at.isoformat() if f.created_at else None}
+
+
+def _fav_folder_item(ff):
+    return {"id": ff.id, "name": ff.name, "position": ff.position or 0,
+            "collapsed": bool(ff.collapsed)}
+
+
+def _fav_state(db, user_id):
+    """The whole section as GET answers it, purging the dead on the way."""
+    u = db.query(User).filter(User.id == user_id).first()
+    folders = (db.query(FavoriteFolder).filter(FavoriteFolder.user_id == user_id)
+                 .order_by(FavoriteFolder.position, FavoriteFolder.id).all())
+    favs = (db.query(Favorite).filter(Favorite.user_id == user_id)
+              .order_by(Favorite.position, Favorite.id).all())
+    shown, gone = _fav_resolve(db, user_id, favs)
+    if gone:
+        # One bulk statement, not db.delete() row by row: two tabs loading at
+        # once both find the same dead star, and the second ORM delete of a
+        # row the first already removed raises StaleDataError — a 500 on a
+        # read. A DELETE … WHERE id IN of an absent row just deletes nothing.
+        (db.query(Favorite).filter(Favorite.id.in_([f.id for f in gone]))
+           .delete(synchronize_session=False))
+        db.commit()
+    return {"section_collapsed": bool(u and u.favorites_collapsed),
+            "folders": [_fav_folder_item(ff) for ff in folders],
+            "favorites": [_fav_item(f, shown[f.id]) for f in favs if f.id in shown]}
+
+
+def _fav_root_end(db, user_id):
+    """The next position at the end of the root list. Folders and loose
+    favorites share that one ordering space, so both are asked."""
+    a = (db.query(func.max(FavoriteFolder.position))
+           .filter(FavoriteFolder.user_id == user_id).scalar())
+    b = (db.query(func.max(Favorite.position))
+           .filter(Favorite.user_id == user_id, Favorite.folder_id.is_(None)).scalar())
+    top = max([x for x in (a, b) if x is not None], default=None)
+    return 0 if top is None else top + 1
+
+
+def _fav_own_folder_or_404(db, user_id, folder_id):
+    ff = (db.query(FavoriteFolder)
+            .filter(FavoriteFolder.id == folder_id,
+                    FavoriteFolder.user_id == user_id).first())
+    if ff is None:
+        raise HTTPException(404, "התיקייה אינה קיימת")
+    return ff
+
+
+def _fav_own_or_404(db, user_id, fav_id):
+    f = (db.query(Favorite)
+           .filter(Favorite.id == fav_id, Favorite.user_id == user_id).first())
+    if f is None:
+        raise HTTPException(404, "המועדף אינו קיים")
+    return f
+
+
+def _fav_int(v):
+    """An id or position from a JSON body. A bool is an int to Python and is
+    refused here — `true` is not board 1."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, str) and v.strip().lstrip("-").isdigit():
+        return int(v)
+    return None
+
+
+def _fav_check_folder_name(db, user_id, raw, exclude_id=None):
+    if not isinstance(raw, str):
+        raise HTTPException(400, "נדרש שם לתיקייה")
+    name = raw.strip()
+    if not name:
+        raise HTTPException(400, "נדרש שם לתיקייה")
+    if len(name) > FAV_FOLDER_NAME_MAX:
+        raise HTTPException(400, "שם התיקייה ארוך מדי")
+    # Two of your own folders with one name is a sidebar where a drop lands
+    # in the one you did not mean. Case-folded in Python and not in SQL:
+    # SQLite's lower() only folds ASCII, which is the half that matters less.
+    for ff in db.query(FavoriteFolder).filter(FavoriteFolder.user_id == user_id).all():
+        if ff.id != exclude_id and (ff.name or "").strip().casefold() == name.casefold():
+            raise HTTPException(400, "כבר קיימת תיקייה בשם הזה")
+    return name
+
+
+@app.get("/api/favorites")
+def list_favorites(user_id: int = Depends(current_user_id)):
+    """This person's favorites section: the fold, the folders, and every
+    favorite they may open today. Only their own rows are ever read."""
+    with Session(engine) as db:
+        return _json(_fav_state(db, user_id))
+
+
+@app.post("/api/favorites")
+def add_favorite(data: dict, user_id: int = Depends(current_user_id)):
+    """Star a board or a standalone dashboard.
+
+    Starring is asked of the target's own rules, so a favorite can only ever
+    be made for something the person may open right now. 404 for a target
+    that does not exist, is in the bin or is archived. One that exists but
+    is not theirs to open answers the way its own routes do: 403 for a board
+    (_board_role_or_403, as every board route answers), 404 for a dashboard
+    (_dash_or_404 deliberately does not tell a private dashboard from none).
+
+    Idempotent — a second star returns the first. `folder_id` and `position`
+    are what Undo sends to put a removed favorite back exactly where it was;
+    without them the star goes to the end of the root list.
+    """
+    if "kind" not in data or "target_id" not in data:
+        raise HTTPException(422, "נדרשים kind ו-target_id")
+    kind = data.get("kind")
+    if kind not in FAVORITE_KINDS:
+        raise HTTPException(400, "סוג מועדף לא תקין")
+    target_id = _fav_int(data.get("target_id"))
+    if target_id is None:
+        raise HTTPException(400, "מזהה יעד לא תקין")
+    with Session(engine) as db:
+        if kind == "board":
+            b, _role = _board_role_or_403(db, target_id, user_id)
+            if b.is_archived:
+                raise HTTPException(404, "הלוח בארכיון")
+        else:
+            # A dashboard answers 404 alike for "no such dashboard" and "not
+            # yours", the way _dash_or_404 does everywhere else: a private
+            # dashboard is not something a stranger may learn exists, and
+            # this route can be called by id without ever opening the page.
+            # It was 403 for "not yours" at first, and looping POST over ids
+            # read the 403s off as a list of private dashboards. For the
+            # same reason "this is a board's tab" (400) is said only to
+            # somebody who could open it.
+            d = db.query(Dashboard).filter(Dashboard.id == target_id).first()
+            if (d is None or d.deleted_at is not None
+                    or _dash_access(db, d, user_id) is None):
+                raise HTTPException(404, "הדשבורד אינו קיים")
+            if d.kind != "standalone":
+                raise HTTPException(400, "תצוגת דשבורד בתוך לוח אינה מועדף בפני עצמה — סמנו את הלוח")
+
+        existing = (db.query(Favorite)
+                      .filter(Favorite.user_id == user_id, Favorite.kind == kind,
+                              Favorite.target_id == target_id).first())
+        if existing is None:
+            folder_id = None
+            if data.get("folder_id") is not None:
+                folder_id = _fav_int(data.get("folder_id"))
+                if folder_id is None:
+                    raise HTTPException(400, "מזהה תיקייה לא תקין")
+                _fav_own_folder_or_404(db, user_id, folder_id)
+            pos = None
+            if data.get("position") is not None:
+                pos = _fav_int(data.get("position"))
+                if pos is None or pos < 0:
+                    raise HTTPException(400, "מיקום לא תקין")
+            if pos is None:
+                if folder_id is None:
+                    pos = _fav_root_end(db, user_id)
+                else:
+                    top = (db.query(func.max(Favorite.position))
+                             .filter(Favorite.user_id == user_id,
+                                     Favorite.folder_id == folder_id).scalar())
+                    pos = 0 if top is None else top + 1
+            else:
+                # Undo puts it back into the slot it left, so whatever sits
+                # there now and after it moves down one — including rows this
+                # person cannot see, which keep their place relative to the
+                # rest that way.
+                q = db.query(Favorite).filter(Favorite.user_id == user_id,
+                                              Favorite.position >= pos)
+                q = (q.filter(Favorite.folder_id.is_(None)) if folder_id is None
+                     else q.filter(Favorite.folder_id == folder_id))
+                q.update({Favorite.position: Favorite.position + 1},
+                         synchronize_session=False)
+                if folder_id is None:
+                    (db.query(FavoriteFolder)
+                       .filter(FavoriteFolder.user_id == user_id,
+                               FavoriteFolder.position >= pos)
+                       .update({FavoriteFolder.position: FavoriteFolder.position + 1},
+                               synchronize_session=False))
+            f = Favorite(user_id=user_id, kind=kind, target_id=target_id,
+                         folder_id=folder_id, position=pos)
+            db.add(f)
+            try:
+                db.commit()
+            except IntegrityError:
+                # Two clicks on the star racing each other: the unique
+                # constraint let exactly one in, and the other gets its row.
+                db.rollback()
+                f = (db.query(Favorite)
+                       .filter(Favorite.user_id == user_id, Favorite.kind == kind,
+                               Favorite.target_id == target_id).first())
+                if f is None:
+                    raise
+            existing = f
+        shown, _gone = _fav_resolve(db, user_id, [existing])
+        return _json(_fav_item(existing, shown.get(existing.id)))
+
+
+def _fav_delete(db, user_id, f):
+    """Remove one of this person's favorites and hand it back whole, so the
+    client can offer Undo with its exact folder and place. The name comes
+    back only if they may still see the target — removing a hidden star must
+    not be the way to learn what it was."""
+    shown, _gone = _fav_resolve(db, user_id, [f])
+    item = _fav_item(f, shown.get(f.id))
+    db.delete(f)
+    db.commit()
+    return _json({"status": "deleted", "favorite": item})
+
+
+@app.delete("/api/favorites/by-target/{kind}/{target_id}")
+def remove_favorite_by_target(kind: str, target_id: int,
+                              user_id: int = Depends(current_user_id)):
+    """Un-star from the board header or the dashboard, which know their own
+    id and not the favorite's. Only the actor's own row is ever looked for."""
+    if kind not in FAVORITE_KINDS:
+        raise HTTPException(400, "סוג מועדף לא תקין")
+    with Session(engine) as db:
+        f = (db.query(Favorite)
+               .filter(Favorite.user_id == user_id, Favorite.kind == kind,
+                       Favorite.target_id == target_id).first())
+        if f is None:
+            raise HTTPException(404, "הפריט אינו במועדפים")
+        return _fav_delete(db, user_id, f)
+
+
+@app.delete("/api/favorites/{fav_id}")
+def remove_favorite(fav_id: int, user_id: int = Depends(current_user_id)):
+    with Session(engine) as db:
+        return _fav_delete(db, user_id, _fav_own_or_404(db, user_id, fav_id))
+
+
+def _fav_slot_fill(old_rows, mentioned, wanted):
+    """The new order of one container, keeping the rows the client did not
+    send where they were.
+
+    `old_rows` is the container as stored, in order; `mentioned` the set of
+    rows the payload placed somewhere (here or elsewhere); `wanted` the rows
+    the payload put in THIS container, in order. Every slot an unmentioned
+    row held stays its; every slot a mentioned row held is free, and the
+    wanted rows fill the free slots in order. More wanted rows than free
+    slots — something moved in — go at the end; fewer — something moved out
+    — and the spare slots close up.
+
+    Unmentioned is almost always hidden: a board in the bin, a membership
+    taken away. Its neighbours on screen move around it, and when it comes
+    back it is still between the same two slots — not flung to the end, and
+    never into another folder.
+    """
+    out, queue = [], list(wanted)
+    for r in old_rows:
+        if r in mentioned:
+            if queue:
+                out.append(queue.pop(0))
+        else:
+            out.append(r)
+    out.extend(queue)
+    return out
+
+
+@app.put("/api/favorites/layout")
+def save_favorites_layout(data: dict, user_id: int = Depends(current_user_id)):
+    """The order of everything the client can see, saved in one transaction.
+
+    `root` is the root list, folders and loose favorites interleaved:
+    [{"type": "folder"|"favorite", "id": n}, …]. `folders` maps a folder id
+    to the favorites in it, in order. Moving a favorite into or out of a
+    folder is just listing it somewhere else.
+
+    Every id must be the actor's own (404 otherwise — the same answer as an
+    id that does not exist), a favorite may appear once, and a folder may
+    appear only at the root: folders do not nest. What is not in the payload
+    keeps its container and its slot — see _fav_slot_fill.
+    """
+    root = data.get("root", [])
+    fmap = data.get("folders", {})
+    if root is None:
+        root = []
+    if fmap is None:
+        fmap = {}
+    if not isinstance(root, list) or not isinstance(fmap, dict):
+        raise HTTPException(400, "פריסה לא תקינה")
+    with Session(engine) as db:
+        folders = {ff.id: ff for ff in db.query(FavoriteFolder)
+                   .filter(FavoriteFolder.user_id == user_id).all()}
+        favs = {f.id: f for f in db.query(Favorite)
+                .filter(Favorite.user_id == user_id).all()}
+
+        def own_fav(i):
+            if i is None or i not in favs:
+                raise HTTPException(404, "המועדף אינו קיים")
+            return favs[i]
+
+        def own_folder(i):
+            if i is None or i not in folders:
+                raise HTTPException(404, "התיקייה אינה קיימת")
+            return folders[i]
+
+        seen_favs, seen_folders = set(), set()
+        new_root = []
+        for e in root:
+            if not isinstance(e, dict) or e.get("type") not in ("folder", "favorite"):
+                raise HTTPException(400, "פריסה לא תקינה")
+            i = _fav_int(e.get("id"))
+            if e["type"] == "folder":
+                ff = own_folder(i)
+                if i in seen_folders:
+                    raise HTTPException(400, "תיקייה מופיעה יותר מפעם אחת")
+                seen_folders.add(i)
+                new_root.append(ff)
+            else:
+                f = own_fav(i)
+                if i in seen_favs:
+                    raise HTTPException(400, "מועדף מופיע יותר מפעם אחת")
+                seen_favs.add(i)
+                new_root.append(f)
+        new_in = {}
+        for key, ids in fmap.items():
+            fid = own_folder(_fav_int(key)).id
+            if not isinstance(ids, list):
+                raise HTTPException(400, "פריסה לא תקינה")
+            lst = []
+            for e in ids:
+                # A bare id is a favorite. The object form is accepted too,
+                # so that a folder sent inside a folder is refused by name
+                # rather than mistaken for a favorite with the same number.
+                if isinstance(e, dict):
+                    if e.get("type") == "folder":
+                        raise HTTPException(400, "אין תיקייה בתוך תיקייה")
+                    if e.get("type") not in (None, "favorite"):
+                        raise HTTPException(400, "פריסה לא תקינה")
+                    e = e.get("id")
+                i = _fav_int(e)
+                f = own_fav(i)
+                if i in seen_favs:
+                    raise HTTPException(400, "מועדף מופיע יותר מפעם אחת")
+                seen_favs.add(i)
+                lst.append(f)
+            new_in[fid] = lst
+
+        mentioned = {("folder", i) for i in seen_folders} | {("fav", i) for i in seen_favs}
+
+        def key_of(r):
+            return ("folder", r.id) if isinstance(r, FavoriteFolder) else ("fav", r.id)
+
+        def stored(rows):
+            return [key_of(r) for r in sorted(rows, key=lambda r: (r.position or 0, r.id))]
+
+        # Every container is worked out from the state as stored, before any
+        # row is touched: the root is folders and loose favorites together,
+        # each folder its own favorites. A folder not named in `folders`
+        # wants nothing — its unmentioned rows stay, and the ones the payload
+        # placed elsewhere leave it.
+        plans = [(None, _fav_slot_fill(
+            stored(list(folders.values()) + [f for f in favs.values() if f.folder_id is None]),
+            mentioned, [key_of(r) for r in new_root]))]
+        for fid in folders:
+            plans.append((fid, _fav_slot_fill(
+                stored([f for f in favs.values() if f.folder_id == fid]),
+                mentioned, [key_of(r) for r in new_in.get(fid, [])])))
+        for container, order in plans:
+            for pos, (t, i) in enumerate(order):
+                if t == "folder":
+                    folders[i].position = pos
+                else:
+                    favs[i].folder_id = container
+                    favs[i].position = pos
+        db.commit()
+        return _json(_fav_state(db, user_id))
+
+
+@app.post("/api/favorites/folders")
+def create_favorite_folder(data: dict, user_id: int = Depends(current_user_id)):
+    """A new folder of this person's own, at the end of the root list."""
+    with Session(engine) as db:
+        name = _fav_check_folder_name(db, user_id, data.get("name"))
+        ff = FavoriteFolder(user_id=user_id, name=name,
+                            position=_fav_root_end(db, user_id), collapsed=False)
+        db.add(ff)
+        db.commit()
+        db.refresh(ff)
+        return _json(_fav_folder_item(ff))
+
+
+@app.patch("/api/favorites/folders/{folder_id}")
+def update_favorite_folder(folder_id: int, data: dict,
+                           user_id: int = Depends(current_user_id)):
+    """Rename a folder, or fold it. Only the actor's own."""
+    with Session(engine) as db:
+        ff = _fav_own_folder_or_404(db, user_id, folder_id)
+        if "name" in data:
+            ff.name = _fav_check_folder_name(db, user_id, data.get("name"),
+                                             exclude_id=ff.id)
+        if "collapsed" in data:
+            if not isinstance(data.get("collapsed"), bool):
+                raise HTTPException(400, "ערך קיפול לא תקין")
+            ff.collapsed = data["collapsed"]
+        db.commit()
+        db.refresh(ff)
+        return _json(_fav_folder_item(ff))
+
+
+@app.delete("/api/favorites/folders/{folder_id}")
+def delete_favorite_folder(folder_id: int, user_id: int = Depends(current_user_id)):
+    """Remove a folder and keep what was in it.
+
+    A folder is a shelf, and taking a shelf down does not throw away what
+    was on it: its favorites go to the end of the root list, in the order
+    they had inside it — the hidden ones too, or they would be left pointing
+    at a folder that is gone. One commit, so there is never a moment where
+    the folder is gone and its favorites are not yet anywhere.
+    """
+    with Session(engine) as db:
+        ff = _fav_own_folder_or_404(db, user_id, folder_id)
+        inside = (db.query(Favorite)
+                    .filter(Favorite.user_id == user_id, Favorite.folder_id == ff.id)
+                    .order_by(Favorite.position, Favorite.id).all())
+        pos = _fav_root_end(db, user_id)
+        moved = []
+        for f in inside:
+            f.folder_id = None
+            f.position = pos
+            pos += 1
+            moved.append(f.id)
+        db.flush()
+        db.delete(ff)
+        db.commit()
+        return _json({"status": "deleted", "moved": moved})
+
+
+@app.patch("/api/favorites/prefs")
+def update_favorites_prefs(data: dict, user_id: int = Depends(current_user_id)):
+    """Fold or unfold the whole "מועדפים" section — the actor's own."""
+    if "section_collapsed" not in data:
+        raise HTTPException(422, "נדרש section_collapsed")
+    if not isinstance(data.get("section_collapsed"), bool):
+        raise HTTPException(400, "ערך קיפול לא תקין")
+    with Session(engine) as db:
+        u = db.query(User).filter(User.id == user_id).first()
+        if u is None:
+            raise HTTPException(404, "המשתמש לא נמצא")
+        u.favorites_collapsed = data["section_collapsed"]
+        db.commit()
+        return _json({"section_collapsed": bool(u.favorites_collapsed)})
+
+
 # ── דשבורד עצמאי בסביבת עבודה ────────────────────────────────────────
 
 @app.post("/api/dashboards")
@@ -16467,6 +17040,13 @@ def _hard_delete_board(db, board_id: int):
     for t in tasks:          # clear assignee links via the ORM relationship
         t.assignees = []
     db.flush()
+    # Stars on it go too, by hand: a favorite points at its target through
+    # (kind, target_id) and carries no board_id, so the sweep below cannot
+    # find it. Left behind it would not merely be clutter — board ids are
+    # reissued, and the next board created into this id would arrive already
+    # starred in a stranger's sidebar.
+    db.query(Favorite).filter(Favorite.kind == "board",
+                              Favorite.target_id == board_id).delete(synchronize_session=False)
     # ...and everything else that names this board, found rather than listed
     _delete_rows_pointing_at_board(db, board_id, task_ids)
     db.delete(b)
@@ -40554,6 +41134,8 @@ USER_PURGE_DELETE = [
     ("comments", "user_id"), ("audit_logs", "changed_by"),
     ("automation_runs", "actor_id"), ("automation_versions", "changed_by"),
     ("automation_test_runs", "tested_by"),
+    # their favorites — before the folders, which the favorites point at
+    ("favorites", "user_id"), ("favorite_folders", "user_id"),
 ]
 USER_PURGE_NULL = [
     ("tasks", "created_by"), ("tasks", "deleted_by"), ("boards", "deleted_by"),

@@ -227,6 +227,11 @@ class User(Base):
     # account as "brought in from outside on purpose" — auth.is_invited_guest
     # reads it to let that person past the domain allowlist at sign-in.
     entra_object_id = Column(String(64), nullable=True)
+    # Whether this person folded the "מועדפים" section of the sidebar shut. On
+    # the user and not in the browser because it is the same kind of thing as
+    # the favorites themselves — "how I keep my sidebar" — and is expected to
+    # be waiting on the next machine. False (open) for everyone until they fold.
+    favorites_collapsed = Column(Boolean, default=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     organization = relationship("Organization", back_populates="users")
     department = relationship("Department", back_populates="users")
@@ -380,6 +385,70 @@ class BoardViewPrefs(Base):
     # NULL is "no choice recorded", which is every row written before this.
     chose_main = Column(Boolean, nullable=True)
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+# ── מועדפים (personal favorites) ─────────────────────────────────────
+# What a favorite may point at. A board dashboard is a tab of its board and is
+# reached through the board, so only a standalone dashboard is its own target.
+FAVORITE_KINDS = ("board", "dashboard")
+
+
+class FavoriteFolder(Base):
+    """One of a person's own folders in the "מועדפים" section.
+
+    Personal and one level deep, on purpose: these are not the environment's
+    folders (Folder), which belong to the environment's manager and nest. A
+    favorites folder is somebody's shelf, nobody else ever sees it, and a
+    shelf inside a shelf is a tree nobody asked for. The no-nesting rule is
+    structural here — a Favorite has a folder_id, a FavoriteFolder has none.
+
+    `position` shares one ordering space with the favorites that sit at the
+    root (folder_id NULL): the root list is folders and loose favorites
+    interleaved, in whatever order the person dragged them into.
+    """
+    __tablename__ = "favorite_folders"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    name = Column(String(80), nullable=False)
+    position = Column(Integer, default=0)
+    collapsed = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class Favorite(Base):
+    """A board or a standalone dashboard one person starred.
+
+    **A favorite grants nothing.** It is a pointer, by id, and every read
+    resolves it again against the target's own rules (_board_role,
+    _dash_access). Losing access hides the favorite rather than deleting it:
+    the row stays, with its folder and its place, so a board that is restored
+    from the bin or a membership that is given back brings the star back
+    exactly where it was. Only a target that no longer exists at all is
+    forgotten — lazily on read, and eagerly when a board is purged, because
+    board ids are reissued and a stale row would star a stranger's new board.
+
+    `target_id` carries no foreign key because it points into one of two
+    tables, chosen by `kind`. By id rather than by name, so a rename or a move
+    to another folder or environment never breaks it.
+    """
+    __tablename__ = "favorites"
+    __table_args__ = (
+        # One star per target per person. Also what makes POST idempotent
+        # under a race: the second insert fails here and the route answers
+        # with the row the first one wrote.
+        UniqueConstraint("user_id", "kind", "target_id", name="uq_favorite_target"),
+        CheckConstraint("kind IN ('board', 'dashboard')", name="ck_favorite_kind"),
+    )
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    kind = Column(String(10), nullable=False)
+    target_id = Column(Integer, nullable=False)
+    # NULL is the root of the section; otherwise one of the SAME person's
+    # FavoriteFolder rows — enforced by the routes, which never accept a
+    # folder id the actor does not own.
+    folder_id = Column(Integer, ForeignKey("favorite_folders.id"), nullable=True, index=True)
+    position = Column(Integer, default=0)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 # ── תצוגת טופס (Form View) ───────────────────────────────────────────
 # The closed sets live here rather than in main.py because the CHECK

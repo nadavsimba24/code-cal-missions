@@ -494,6 +494,75 @@ body.sb-dragging #sb-root.sb-drop-target{border-color:var(--primary)}
 .sb-folder-head:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
 .sb-folder-head:focus-within .sb-more{opacity:1}
 .rm-sub-label{font-size:10px;font-weight:700;color:var(--text-light);text-transform:uppercase;letter-spacing:.04em;padding:6px 11px 2px}
+/* ── מועדפים — the boards and dashboards one person keeps at hand ──
+   A section of its own at the top of the sidebar, above the workspace and its
+   board list, because what it holds crosses workspaces: the list below only
+   ever shows the active one. It scrolls inside its own band (max-height) so a
+   long list of favourites cannot push the board list off the bottom of the
+   drawer. Every control is a real <button>, so Tab and Enter reach all of it,
+   and the ring of :focus-visible shows where the keyboard is. */
+.fav-sec{flex-shrink:0;max-height:42vh;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:0 8px 6px;border-bottom:1px solid var(--border)}
+.fav-sec[hidden]{display:none}
+.fav-head{display:flex;align-items:center;gap:2px;padding-top:6px;position:sticky;top:0;background:var(--surface);z-index:1}
+.fav-head-btn{flex:1;min-width:0;display:flex;align-items:center;gap:7px;background:none;border:none;padding:6px 4px;border-radius:6px;cursor:pointer;
+  font:inherit;font-size:11px;font-weight:700;color:var(--text-light);letter-spacing:.4px;text-align:start}
+.fav-head-btn .fav-caret{font-size:9px;width:10px;flex-shrink:0}
+.fav-head-btn .fa-star{color:var(--yellow)}
+.fav-hbtn{flex:none;width:28px;height:28px;border:none;background:none;border-radius:6px;color:var(--text-light);cursor:pointer;display:grid;place-items:center;font-size:12px}
+.fav-hbtn:hover,.fav-head-btn:hover{background:var(--row-hover);color:var(--text)}
+.fav-hbtn[aria-pressed="true"],.fav-hbtn.on{color:var(--primary);background:var(--primary-soft)}
+.fav-search{padding:4px 2px 6px}
+.fav-search input{width:100%;box-sizing:border-box;height:32px;border:1px solid var(--border);border-radius:6px;padding-inline:8px;font:inherit;font-size:13px;background:var(--surface);color:var(--text)}
+.fav-chips{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}
+.fav-chip{border:1px solid var(--border);background:var(--bg);color:var(--text-muted);border-radius:999px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
+.fav-chip[aria-pressed="true"]{background:var(--primary-soft);border-color:var(--primary);color:var(--primary);font-weight:700}
+.fav-arrange-note{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);padding:2px 4px 6px}
+.fav-arrange-note button{margin-inline-start:auto;border:1px solid var(--primary);background:none;color:var(--primary);border-radius:6px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
+.fav-list{list-style:none;margin:0;padding:0}
+.fav-node{margin:0}
+.fav-row,.fav-folder-head{display:flex;align-items:center;border-radius:6px;position:relative;-webkit-user-select:none;user-select:none}
+.fav-row:hover,.fav-folder-head:hover{background:var(--row-hover)}
+.fav-row.active{background:var(--primary-soft)}
+.fav-open,.fav-folder-btn{flex:1;min-width:0;display:flex;align-items:center;gap:9px;background:none;border:none;padding:7px 10px;
+  font:inherit;font-size:14px;color:var(--text-strong);cursor:pointer;text-align:start;border-radius:6px}
+.fav-row.active .fav-open{color:var(--primary-hover);font-weight:600}
+.fav-open .ic,.fav-folder-btn .ic{width:22px;text-align:center;font-size:15px;flex-shrink:0}
+.fav-open .ic i,.fav-folder-btn .ic i{color:var(--primary)}
+.fav-folder-btn{font-weight:600}
+.fav-folder-btn .fav-caret{font-size:10px;color:var(--text-light);width:11px;flex-shrink:0}
+.fav-txt{min-width:0;display:flex;flex-direction:column}
+.fav-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fav-ctx{font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:400}
+.fav-count{font-size:11px;color:var(--text-light);font-weight:500;margin-inline-start:auto}
+.fav-more,.fav-arr{flex:none;width:26px;height:26px;border:none;background:none;color:var(--text-light);border-radius:5px;cursor:pointer;display:grid;place-items:center;font-size:13px}
+.fav-more{opacity:0;transition:opacity .12s}
+.fav-row:hover .fav-more,.fav-row:focus-within .fav-more,.fav-row.active .fav-more,
+.fav-folder-head:hover .fav-more,.fav-folder-head:focus-within .fav-more{opacity:1}
+.fav-more:hover,.fav-arr:hover{background:var(--row-hover);color:var(--text)}
+.fav-arr[disabled]{opacity:.3;cursor:default}
+@media (pointer:coarse){ .fav-sec .fav-more{opacity:1} }
+.fav-folder-body{list-style:none;margin:0;padding:0;padding-inline-start:14px;min-height:4px}
+.fav-folder-body[hidden]{display:none}
+.fav-folder-body:empty::before{content:'התיקייה ריקה';display:block;padding:4px 10px;font-size:12px;color:var(--text-light)}
+.fav-state{padding:10px 6px;font-size:12.5px;color:var(--text-muted);text-align:center;line-height:1.55}
+.fav-state .spin{width:16px;height:16px;border-width:2px;margin:0 auto 6px}
+.fav-state button{margin-top:8px;border:1px solid var(--primary);background:none;color:var(--primary);border-radius:6px;padding:5px 12px;font:inherit;font-size:12.5px;cursor:pointer}
+.fav-sec button:focus-visible,.fav-sec input:focus-visible{outline:2px solid var(--primary);outline-offset:-2px}
+.fav-node.sortable-ghost{background:var(--primary-soft);outline:2px dashed var(--primary);outline-offset:-2px;border-radius:6px}
+.fav-node.sortable-ghost>*{opacity:.35}
+.fav-node.sortable-drag{background:var(--surface);box-shadow:var(--shadow);border-radius:6px;list-style:none}
+body.fav-dragging .fav-folder-body{min-height:16px}
+/* The star beside a board's or a dashboard's name. Its SHAPE says whether it
+   is on — an outline star, a filled one — and the colour only adds to that,
+   so it reads the same to someone who cannot tell yellow from grey. */
+.fav-star{border:none;background:none;cursor:pointer;width:32px;height:32px;border-radius:7px;display:inline-grid;place-items:center;
+  font-size:17px;color:var(--text-light);vertical-align:middle;flex:none;padding:0}
+.fav-star:hover{background:var(--row-hover);color:var(--text)}
+.fav-star.on,.fav-star.on:hover{color:var(--yellow)}
+.fav-star:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+/* .dash-title paints its own icons in the primary blue; the star keeps its own colour */
+.fav-star i.fa-star{color:inherit}
+.fav-err{color:var(--red);font-size:12.5px;margin-top:6px;min-height:1em}
 /* environment (workspace) switcher */
 #ws-switch{position:relative}
 .ws-btn .ws-caret{margin-inline-start:auto;flex-shrink:0;font-size:11px;color:var(--text-light);transition:transform .15s}
@@ -3735,6 +3804,16 @@ body.sb-collapsed .sb-toggle i{transform:rotate(180deg)}   /* flip arrow when th
   .kcol{width:76vw;min-width:76vw}
   /* comfortable touch targets in the sidebar */
   .sb-item,.sb-folder-head{padding:11px 10px}
+  /* מועדפים: every target a finger can land on is at least 40px, and the
+     band gets a little more of the drawer, which is the whole screen */
+  .fav-sec{max-height:46vh}
+  .fav-open,.fav-folder-btn{min-height:40px;padding:9px 10px}
+  .fav-head-btn{min-height:40px;font-size:12px}
+  .fav-more,.fav-hbtn,.fav-arr{width:40px;height:40px;opacity:1}
+  .fav-chip{min-height:40px;padding:6px 14px}
+  .fav-search input{height:40px;font-size:16px}
+  .fav-state button{min-height:40px}
+  .fav-star{width:40px;height:40px}
   #sb-resizer{display:none}                      /* the drawer has its own width */
   /* Desktop-only controls. !important because renderSidebar sets display inline
      from the user's permissions — the breakpoint has to win over that. */
@@ -4182,6 +4261,11 @@ span.dash-w-f{cursor:default}
   <aside id="sidebar">
     <div id="sb-resizer" title="גרור לשינוי רוחב התפריט" aria-hidden="true"></div>
     <div class="sb-logo" style="font-size:15px"><img class="brand-icon" src="/brand/icon-64.png" alt=""> Missions</div>
+    <!-- מועדפים — drawn by Favorites.render once someone is signed in. Above
+         the workspace switcher rather than under it: a favourite may live in
+         any workspace, and nothing here changes when the workspace does. The
+         drawer on a phone is this same <aside>, so it heads that too. -->
+    <section id="fav-section" class="fav-sec" aria-label="מועדפים" hidden></section>
     <div class="sb-section">סביבת עבודה <span class="sb-sec-acts"><i id="env-trash-btn" class="fa-solid fa-trash-can" title="לוחות שנמחקו — ניתנים לשחזור" style="display:none" onclick="Trash.open()"></i> <i id="env-manage-btn" class="fa-solid fa-user-gear" title="ניהול משתמשים והרשאות בסביבה" style="display:none" onclick="Env.manageActive()"></i></span></div>
     <div id="ws-switch"></div>
     <div class="sb-section">לוחות <span class="sb-sec-acts"><i id="new-board-btn" class="fa-solid fa-plus" title="לוח או תיקייה חדשה" onclick="newThingMenu(event)"></i></span></div>
@@ -5421,6 +5505,12 @@ async function loadBoards(opts){
   ]);
   st.boards=boards||[]; st.folders=(folders||{}).folders||[];
   st.dashboards=(dashboards||{}).dashboards||[];
+  /* The favourites travel with the board list rather than on a timer of their
+     own: every place that has just changed which boards exist, what they are
+     called or who may see them (a rename, a move, a delete, a restore, the
+     entry itself) already comes through here. Not awaited — the sidebar must
+     not wait for them; their section shows its own loading state. */
+  if(typeof Favorites!=='undefined') Favorites.load();
   if(!(opts&&opts.render===false)) renderSidebar();
 }
 /* One definition of "narrow screen", matching the CSS breakpoint below.
@@ -5654,6 +5744,8 @@ function renderSidebar(){
   // the environment-management icon sits by the "סביבת עבודה" title — visible only
   // when the active environment is one this user may manage
   const embtn=document.getElementById('env-manage-btn'); if(embtn)embtn.style.display=canManage?'':'none';
+  // the favourites' "you are here" follows every repaint of the sidebar
+  if(typeof Favorites!=='undefined') Favorites.onSidebar();
   if(!active){ el.innerHTML=`<div class="sb-empty">אין לוחות שהוזמנת אליהם</div>`; return; }
   if(!st._foldersCollapsed){ try{ st._foldersCollapsed=new Set(JSON.parse(localStorage.getItem('cc_folders_collapsed')||'[]')); }catch(e){ st._foldersCollapsed=new Set(); } }
   const collapsed=st._foldersCollapsed;
@@ -6007,6 +6099,8 @@ function boardRowMenu(e,id){
     Folders.ordered(tree).forEach(({f,d})=>{ if(f.id!==b.folder_id) items.push(Folders.optionHTML(tree,f,d,`closeCellPops();Folders.moveBoard(${id},${f.id})`)); });
     if(!folders.length) items.push(`<div class="rm-note">אין תיקיות — צור תיקייה חדשה</div>`);
   }
+  // anybody who can see the board may keep it at hand — it is their own list
+  if(typeof Favorites!=='undefined') items.push(Favorites.menuItemHTML('board',id));
   if(canDelete) items.push(`<button class="rm-item danger" onclick="closeCellPops();deleteBoardById(${id})"><i class="fa-solid fa-trash"></i> מחק לוח</button>`);
   else items.push(`<div class="rm-note">רק מנהל הלוח או הסביבה יכול למחוק</div>`);
   openCellPop(e.currentTarget,`<div class="row-menu" onclick="event.stopPropagation()">${items.join('')}</div>`,'row-menu-pop');
@@ -6022,6 +6116,9 @@ function deleteBoardById(id){
       dropCachedBoard(id);                 // deleted — not something to show from memory
       if(st.board&&st.board.id===id) st.board=null;
       st.boards=await api('/api/boards'+(meId()?'?user_id='+meId():''));
+      // a board in the bin is not shown among the favourites (the server
+      // leaves it out), so the list is asked again
+      if(typeof Favorites!=='undefined') Favorites.load();
       renderSidebar();
       if(!st.board){
         if(st.boards.length){ await openBoard(st.boards[0].id); }
@@ -6600,6 +6697,7 @@ function renderBoardHead(){
   document.getElementById('bh-title').innerHTML =
     `<span class="bt-icon${canEdit?' editable':''}" ${canEdit?'onclick="editBoardIcon(event)" title="שנה אייקון"':''}>${st.board.icon||'📋'}</span> `+
     `<span class="board-name${canEdit?' editable':''}" ${canEdit?'onclick="startBoardRename()" title="לחץ לשינוי שם"':''}>${esc(st.board.name)}</span> `+
+    (typeof Favorites!=='undefined'?Favorites.starHTML('board',st.board.id):'')+
     membersChipHTML()+
     (st.board.can_view_automations!==false
       ? `<button class="bh-log bh-auto" id="bh-auto" onclick="Automations.open()" title="אוטומציות" aria-label="אוטומציות">${robotIcon()}</button>`
@@ -7331,6 +7429,8 @@ function startBoardRename(){
       catch(e){ toast('שגיאה בעדכון שם'); }
     }
     const b=(st.boards||[]).find(x=>x.id===st.board.id); if(b)b.name=st.board.name;
+    // a favourite shows the board's current name, which the server holds
+    if(v!==cur && typeof Favorites!=='undefined') Favorites.load();
     renderBoardHead(); renderSidebar();
   };
   inp.addEventListener('blur',commit);
@@ -18049,6 +18149,8 @@ const Trash = {
       // the board is live again — refresh the sidebar and the per-environment counts
       st.boards=await api('/api/boards'+(meId()?'?user_id='+meId():''));
       if(typeof Env!=='undefined' && Env.load) await Env.load();
+      // …and a favourite it had comes back with it
+      if(typeof Favorites!=='undefined') Favorites.load();
       renderSidebar();
     }catch(e){ toast('לא ניתן לשחזר את הלוח'); }
     await this.load(); this.render();   // the bin stays open for further restores
@@ -31280,7 +31382,10 @@ const Dash = {
     const stamp=this.lastStamp();
     el.innerHTML=`
       <div class="dash-head">
-        <div class="dash-title"><i class="fa-solid fa-chart-simple"></i>${esc(d.name||'')}</div>
+        <div class="dash-title"><i class="fa-solid fa-chart-simple"></i>${esc(d.name||'')}${
+          /* only a standalone dashboard can be a favourite — one that is a
+             tab on a board is reached through its board */
+          (!this.onBoard()&&typeof Favorites!=='undefined')?Favorites.starHTML('dashboard',d.id):''}</div>
         <div class="dash-meta">
           ${this.isEditor()&&!this.onBoard()
             ? `<button class="dash-chip${sources.length?'':' on'}" onclick="Dash.sourcesPanel()"
@@ -38752,6 +38857,658 @@ async function renderAiInsights(projectId, projectName){
     body.innerHTML='<div class="empty"><i class="fa-solid fa-wand-magic-sparkles"></i><div>שגיאה בטעינת תובנות AI</div><div style="font-size:12px;color:var(--text-muted)">'+esc(e.message)+'</div></div>';
   }
 }
+
+/* ============ מועדפים — a person's own favourite boards and dashboards ============
+   A list that belongs to one person and to nobody else: which boards and
+   standalone dashboards she wants at hand, in the order she put them, in
+   folders of her own. It is drawn at the top of the sidebar (#fav-section)
+   and crosses workspaces, which the board list under it never does.
+
+   The server is the only judge of what may be listed — GET /api/favorites
+   already leaves out a board she was removed from, one in the bin, an
+   archived one — so nothing here filters by permission; it only draws what
+   came back, and asks again whenever the board list itself is asked again
+   (loadBoards), which is every place that renames, moves, deletes or
+   restores a board.
+
+   Every change is applied on screen first and sent second (mutate): a star
+   that waits for the network to fill in feels broken. When the server says
+   no, the list as it was before is put back and she is told, rather than
+   being left with a screen that disagrees with what was saved.
+
+   Search and the type chips are deliberately in memory only — a reload or a
+   new sign-in starts with the whole list. While either is on, folders show
+   opened around their matches without that being saved, and reordering is
+   off: a move made among the rows a filter left would put them somewhere
+   relative to rows she cannot see. */
+const Favorites={
+  status:'idle',          // 'idle' | 'loading' | 'ready' | 'error' — of the list, not of a change
+  q:'',                   // the search text
+  kind:'all',             // the chip: 'all' | 'board' | 'dashboard'
+  searchOpen:false,
+  arrange:false,          // "סידור מועדפים": arrows on every row, for the keyboard and the phone
+  _uid:null,              // whose list st.favorites is
+  _seq:0,                 // bumped by every load and every change, so a late answer cannot undo a newer one
+  _menuKey:null,          // the data-fkey of the button a row menu was opened from
+
+  /* ---- the list ---- */
+  async load(){
+    const uid=meId();
+    if(!uid){ this.reset(); this.render(); return; }
+    // somebody else signed in in this tab: nothing of the last person's list,
+    // search included, may survive into theirs
+    if(this._uid!==uid){ this.reset(); this._uid=uid; }
+    const seq=++this._seq;
+    if(!st.favorites){ this.status='loading'; this.render(); }
+    try{
+      const d=await api('/api/favorites');
+      if(seq!==this._seq || meId()!==uid) return;
+      st.favorites={section_collapsed:!!(d&&d.section_collapsed),
+        folders:(d&&d.folders)||[], favorites:(d&&d.favorites)||[]};
+      this.status='ready';
+    }catch(e){
+      if(seq!==this._seq) return;
+      /* A refresh that fails keeps the list already on screen — it is only a
+         little stale. With nothing on screen yet it says so, and never shows
+         an empty list in its place: "you have no favourites" is a claim, and
+         a failed request is not evidence for it. */
+      if(!st.favorites) this.status='error';
+    }
+    this.render();
+  },
+  retry(){ this.status='loading'; this.render(); this.load(); },
+  reset(){
+    st.favorites=null; this.status='idle'; this._uid=null; this._seq++;
+    this.q=''; this.kind='all'; this.searchOpen=false; this.arrange=false;
+  },
+  items(){ return (st.favorites&&st.favorites.favorites)||[]; },
+  folderList(){ return (st.favorites&&st.favorites.folders)||[]; },
+  // a favourite's id as it appears in the DOM — the server's number, or the
+  // placeholder an add stands on until the server answers
+  keyOf(f){ return String(f.id).replace(/[^\w-]/g,''); },
+  byKey(k){ return this.items().find(f=>this.keyOf(f)===String(k)); },
+  folderById(fid){ return this.folderList().find(x=>x.id===+fid); },
+  find(kind,tid){ return this.items().find(f=>f.kind===kind&&+f.target_id===+tid); },
+  isFav(kind,tid){ return !!this.find(kind,tid); },
+  _pos(a,b){ return ((a.position||0)-(b.position||0))||((+a.id||0)-(+b.id||0)); },
+  // a favourite whose folder is not in the list is shown at the top level
+  // rather than nowhere
+  inFolder(fid){ return this.items().filter(f=>f.folder_id!=null&&+f.folder_id===+fid).sort(this._pos); },
+  rootNodes(){
+    const fids=new Set(this.folderList().map(x=>x.id));
+    const nodes=this.folderList().map(o=>({type:'folder',obj:o,position:o.position||0,id:o.id,folder:1}))
+      .concat(this.items().filter(f=>f.folder_id==null||!fids.has(+f.folder_id))
+        .map(f=>({type:'favorite',obj:f,position:f.position||0,id:f.id,folder:0})));
+    return nodes.sort((a,b)=>(a.position-b.position)||(b.folder-a.folder)||((+a.id||0)-(+b.id||0)));
+  },
+  nextRootPos(){ return this.rootNodes().reduce((m,n)=>Math.max(m,n.position+1),0); },
+  /* The whole visible order, in the shape PUT /api/favorites/layout takes.
+     A favourite still waiting for its id cannot be placed, so it is left out
+     — the server puts it at the end, which is where it is shown. */
+  layout(){
+    const real=f=>/^\d+$/.test(String(f.id));
+    const lay={root:[],folders:{}};
+    this.rootNodes().forEach(n=>{ if(n.type==='folder'||real(n.obj)) lay.root.push({type:n.type,id:+n.id}); });
+    this.folderList().forEach(o=>{ lay.folders[String(o.id)]=this.inFolder(o.id).filter(real).map(f=>+f.id); });
+    return lay;
+  },
+  applyLayout(lay){
+    (lay.root||[]).forEach((n,i)=>{
+      if(n.type==='folder'){ const o=this.folderById(n.id); if(o)o.position=i; }
+      else{ const f=this.byKey(n.id); if(f){ f.folder_id=null; f.position=i; } }
+    });
+    Object.keys(lay.folders||{}).forEach(fid=>(lay.folders[fid]||[]).forEach((id,i)=>{
+      const f=this.byKey(id); if(f){ f.folder_id=+fid; f.position=i; } }));
+  },
+
+  /* Apply now, send, and put it all back if the server refuses. `after` runs
+     once the optimistic paint is on screen — where a removed row hands its
+     keyboard focus on. Bumping _seq first means a load that was already on
+     its way when this began is dropped when it lands, instead of painting
+     the list from before the change over it. */
+  /* The snapshot is put back only while this change is still the newest
+     thing that happened. Once another change or a load has followed it, the
+     snapshot predates work that may well have been saved — two quick presses
+     of "down", the first failing and the second succeeding, restored the
+     original order over a server that held both moves — so the list is read
+     again from the server instead, which is the only state worth showing. */
+  async mutate(apply,request,after){
+    if(!st.favorites) return {ok:false};
+    const before=JSON.parse(JSON.stringify(st.favorites));
+    const mine=++this._seq;
+    apply(); this.render();
+    if(after) after();
+    try{ const r=await request(); return {ok:true,r}; }
+    catch(e){
+      if(mine===this._seq){ st.favorites=before; this.render(); }
+      else this.load();
+      toast('השינוי לא נשמר. אפשר לנסות שוב');
+      return {ok:false,e};
+    }
+  },
+  _json(method,body){ return {method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}; },
+  saveLayout(lay,focus){
+    return this.mutate(()=>this.applyLayout(lay),
+      ()=>api('/api/favorites/layout',this._json('PUT',lay)),
+      focus?()=>this.focusKey(focus[0])||(focus[1]&&this.focusKey(focus[1])):null);
+  },
+
+  /* ---- adding and removing ---- */
+  async add(kind,tid){
+    tid=+tid;
+    if(this.find(kind,tid)) return;
+    const body={kind,target_id:tid};
+    if(!st.favorites){
+      // the list never arrived: ask the server, then read the list again
+      try{ await api('/api/favorites',this._json('POST',body)); toast('נוסף למועדפים'); }
+      catch(e){ toast('השינוי לא נשמר. אפשר לנסות שוב'); }
+      this.load(); return;
+    }
+    const src=kind==='board'?(st.boards||[]).find(b=>b.id===tid):(st.dashboards||[]).find(x=>x.id===tid);
+    const tmp={id:'new-'+kind+'-'+tid,kind,target_id:tid,folder_id:null,position:this.nextRootPos(),
+      name:(src&&src.name)||'',icon:(src&&src.icon)||null,context:'',_tmp:true};
+    const res=await this.mutate(()=>st.favorites.favorites.push(tmp),()=>api('/api/favorites',this._json('POST',body)));
+    if(!res.ok) return;
+    const arr=this.items(), i=arr.findIndex(f=>f.id===tmp.id), got=res.r;
+    if(got&&got.id!=null){
+      if(arr.some(f=>f.id===got.id)){ if(i>=0) arr.splice(i,1); }
+      else if(i>=0) arr[i]=got; else arr.push(got);
+    }
+    this.render();
+    toast('נוסף למועדפים');
+  },
+  /* No question first — it is her own shortcut, and the toast's "ביטול" puts
+     it back where it was. Removed from a row, the keyboard moves on to the
+     row beside it, or up to the section's head when it was the last one. */
+  async remove(key,opts){
+    const fav=this.byKey(key); if(!fav) return;
+    const next=(opts&&opts.fromRow)?this.adjacentKey('fav-'+this.keyOf(fav)):null;
+    const res=await this.mutate(
+      ()=>{ st.favorites.favorites=this.items().filter(f=>f!==fav); },
+      ()=>fav._tmp?api('/api/favorites/by-target/'+fav.kind+'/'+(+fav.target_id),{method:'DELETE'})
+                  :api('/api/favorites/'+(+fav.id),{method:'DELETE'}),
+      next?()=>{ if(!this.focusKey(next)) this.focusKey('head'); }:null);
+    if(!res.ok) return;
+    const old=(res.r&&res.r.favorite)||fav;
+    toastAction('הוסר מהמועדפים',{label:'ביטול',ariaLabel:'ביטול ההסרה מהמועדפים',onAction:()=>this.undoRemove(old)});
+  },
+  async removeTarget(kind,tid){
+    const fav=this.find(kind,tid);
+    if(fav) return this.remove(this.keyOf(fav));
+    // not in the list this tab has (it never loaded): ask by what it points at
+    try{ await api('/api/favorites/by-target/'+kind+'/'+(+tid),{method:'DELETE'}); toast('הוסר מהמועדפים'); }
+    catch(e){ toast('השינוי לא נשמר. אפשר לנסות שוב'); }
+    this.load();
+  },
+  /* Undo puts it back where it stood — the same folder, the same place — by
+     sending the folder and position the DELETE answered with. The list is
+     then read again, since every row after it moved down one. */
+  async undoRemove(old){
+    if(!old) return;
+    const body={kind:old.kind,target_id:+old.target_id};
+    if(old.folder_id!=null) body.folder_id=+old.folder_id;
+    if(old.position!=null) body.position=+old.position;
+    const back=Object.assign({},old,{id:'new-'+old.kind+'-'+(+old.target_id),_tmp:true});
+    // The folder it left may have been deleted since; then the POST answers
+    // 404 for the folder, and the star goes back to the main list rather
+    // than not coming back at all.
+    const send=()=>api('/api/favorites',this._json('POST',body)).catch(e=>{
+      if(body.folder_id==null || !e || e.status!==404) throw e;
+      return api('/api/favorites',this._json('POST',{kind:body.kind,target_id:body.target_id}));
+    });
+    const res=await this.mutate(()=>{ if(!this.find(old.kind,old.target_id)) st.favorites.favorites.push(back); },send);
+    if(res.ok) this.load();
+  },
+  toggleStar(kind,tid){ return this.isFav(kind,tid)?this.removeTarget(kind,tid):this.add(kind,tid); },
+
+  /* ---- opening ---- */
+  /* Exactly the way the sidebar opens it — openBoard / Dash.open — with the
+     workspace following, as a deep link does. Nothing of how it was last
+     looked at is replayed: a favourite is a place, not a saved filter. */
+  async open(key){
+    const fav=this.byKey(key); if(!fav) return;
+    const tid=+fav.target_id;
+    if(fav.kind==='board'){
+      if(!(st.boards||[]).some(b=>b.id===tid)) return this.unavailable();
+      const gen=Router._gen;
+      followBoardEnv(tid);
+      await openBoard(tid);
+      // openBoard draws its own "no access" page; the list then has to learn it too
+      if(Router._gen===gen && !(st.board&&st.board.id===tid)) this.unavailable();
+      return;
+    }
+    const d=(st.dashboards||[]).find(x=>x.id===tid);
+    if(!d) return this.unavailable();
+    const env=(typeof Env!=='undefined')&&(Env.items||[]).find(e=>e.id===d.environment_id);
+    if(env && (!st.env||st.env.id!==env.id)){ st.env=env; Env.render(); rememberEnv(); }
+    await Dash.open(tid);
+    if(st.view==='dash'&&st.dashId===tid&&!Dash.d&&Dash.err&&(Dash.err.status===403||Dash.err.status===404))
+      this.unavailable();
+  },
+  unavailable(){ toast('הרכיב אינו זמין או שאין לך הרשאה לצפות בו'); this.load(); },
+  isActive(f){
+    const tid=+f.target_id;
+    return f.kind==='dashboard' ? (st.view==='dash'&&st.dashId===tid)
+                                : (st.view!=='dash'&&!!st.board&&st.board.id===tid);
+  },
+
+  /* ---- drawing ---- */
+  filtering(){ return !!this.q.trim() || this.kind!=='all'; },
+  match(f){
+    if(this.kind!=='all' && f.kind!==this.kind) return false;
+    const q=this.q.trim().toLocaleLowerCase();
+    return !q || String(f.name||'').toLocaleLowerCase().includes(q);
+  },
+  render(){
+    const sec=document.getElementById('fav-section'); if(!sec) return;
+    if(!meId()){ sec.hidden=true; sec.innerHTML=''; return; }
+    sec.hidden=false;
+    const keep=this.captureFocus();
+    const collapsed=!!(st.favorites&&st.favorites.section_collapsed);
+    sec.innerHTML=this.headHTML(collapsed)
+      +`<div id="fav-body"${collapsed?' hidden':''}>${this.searchHTML()}${this.arrangeHTML()}<div id="fav-list">${this.listHTML()}</div></div>`;
+    this.initDrag(); this.syncStars();
+    if(keep) this.focusKey(keep.key,keep.sel);
+  },
+  // the search box keeps its caret while she types: only the list is redrawn
+  renderList(){
+    const el=document.getElementById('fav-list'); if(!el) return this.render();
+    const keep=this.captureFocus();
+    el.innerHTML=this.listHTML();
+    this.initDrag();
+    if(keep) this.focusKey(keep.key,keep.sel);
+  },
+  headHTML(collapsed){
+    return `<div class="fav-head">
+      <button type="button" id="fav-toggle" class="fav-head-btn" data-fkey="head" aria-expanded="${collapsed?'false':'true'}" aria-controls="fav-body" onclick="Favorites.toggleSection()">
+        <i class="fa-solid fa-chevron-${collapsed?'left':'down'} fav-caret" aria-hidden="true"></i>
+        <i class="fa-solid fa-star" aria-hidden="true"></i><span>מועדפים</span></button>
+      <button type="button" id="fav-search-btn" class="fav-hbtn" data-fkey="search-btn" aria-pressed="${this.searchOpen?'true':'false'}" aria-controls="fav-body"
+        aria-label="חיפוש במועדפים" title="חיפוש במועדפים" onclick="Favorites.toggleSearch()"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></button>
+      <button type="button" id="fav-menu-btn" class="fav-hbtn" data-fkey="menu-btn" aria-haspopup="true"
+        aria-label="פעולות מועדפים" title="פעולות מועדפים" onclick="Favorites.sectionMenu(event)"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+    </div>`;
+  },
+  searchHTML(){
+    if(!this.searchOpen) return '';
+    const chip=(k,l)=>`<button type="button" class="fav-chip" data-fav-kind="${k}" data-fkey="chip-${k}" aria-pressed="${this.kind===k?'true':'false'}" onclick="Favorites.setKind('${k}')">${l}</button>`;
+    return `<div id="fav-search" class="fav-search" role="search">
+      <input id="fav-q" type="search" data-fkey="q" placeholder="חיפוש במועדפים" aria-label="חיפוש במועדפים" autocomplete="off"
+        value="${esc(this.q)}" oninput="Favorites.setQ(this.value)" onkeydown="Favorites.qKey(event)">
+      <div class="fav-chips" role="group" aria-label="סינון לפי סוג">${chip('all','הכול')}${chip('board','לוחות')}${chip('dashboard','דשבורדים')}</div>
+    </div>`;
+  },
+  arrangeHTML(){
+    if(!this.arrange) return '';
+    return `<div class="fav-arrange-note"><span>מצב סידור — החצים מזיזים${isTouch()?'':', ואפשר גם לגרור'}</span>
+      <button type="button" data-fkey="arrange-done" onclick="Favorites.setArrange(false)">סיום</button></div>`;
+  },
+  listHTML(){
+    if(!st.favorites){
+      if(this.status==='error') return `<div class="fav-state" role="alert">לא הצלחנו לטעון את המועדפים<br>
+        <button type="button" id="fav-retry" data-fkey="retry" onclick="Favorites.retry()">ניסיון נוסף</button></div>`;
+      return `<div class="fav-state" role="status"><div class="spin" aria-hidden="true"></div>טוען מועדפים…</div>`;
+    }
+    const all=this.items(), folders=this.folderList();
+    if(!all.length&&!folders.length)
+      return `<div class="fav-state fav-empty">הלוחות והדשבורדים שחשובים לך, במקום אחד. לחיצה על הכוכב ליד השם תוסיף אותם לכאן.</div>`;
+    const filt=this.filtering();
+    const shown=filt?all.filter(f=>this.match(f)):all;
+    if(filt&&!shown.length) return `<div class="fav-state" role="status">לא נמצאו מועדפים מתאימים<br>
+      <button type="button" id="fav-clear" data-fkey="clear" onclick="Favorites.clearSearch()">ניקוי חיפוש וסינון</button></div>`;
+    /* The context line is there to tell two of the same name apart and for
+       nothing else — on every row it would only be noise. */
+    const norm=n=>String(n||'').trim().toLocaleLowerCase();
+    const seen=new Map(); shown.forEach(f=>seen.set(norm(f.name),(seen.get(norm(f.name))||0)+1));
+    const ctx={shown:new Set(shown),dup:f=>(seen.get(norm(f.name))||0)>1,filt};
+    const nodes=this.rootNodes();
+    const html=nodes.map((n,i)=>n.type==='folder'
+      ? this.folderHTML(n.obj,i,nodes.length,ctx)
+      : (ctx.shown.has(n.obj)?this.rowHTML(n.obj,i,nodes.length,ctx):'')).join('');
+    return `<ul id="fav-root" class="fav-list" aria-label="רשימת המועדפים">${html}</ul>`;
+  },
+  // `call` is the start of the move call, up to the direction: "Favorites.move('folder',3,"
+  arrowsHTML(fkey,label,i,n,call){
+    if(!this.arrange||this.filtering()) return '';
+    return `<button type="button" class="fav-arr" data-fkey="${fkey}-up" aria-label="העברה למעלה: ${esc(label)}" title="העברה למעלה"${i===0?' disabled':''} onclick="${call}-1)"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button>`
+      +`<button type="button" class="fav-arr" data-fkey="${fkey}-down" aria-label="העברה למטה: ${esc(label)}" title="העברה למטה"${i===n-1?' disabled':''} onclick="${call}1)"><i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button>`;
+  },
+  rowHTML(f,i,n,ctx){
+    const k=this.keyOf(f), name=String(f.name||''), act=this.isActive(f);
+    const kindHe=f.kind==='dashboard'?'דשבורד':'לוח';
+    const sub=(ctx.dup(f)&&f.context)?String(f.context):'';
+    const ic=f.kind==='dashboard'?'<i class="fa-solid fa-chart-simple" aria-hidden="true"></i>'
+                                 :`<span aria-hidden="true">${esc(f.icon||'📋')}</span>`;
+    const full=name+(sub?' — '+sub:'');
+    return `<li class="fav-node fav-row${act?' active':''}" data-fav-id="${k}" data-kind="${f.kind==='dashboard'?'dashboard':'board'}" data-target-id="${+f.target_id}">
+      <button type="button" class="fav-open" data-fkey="fav-${k}" onclick="Favorites.open('${k}')" title="${esc(full)}" aria-label="${esc(full+' ('+kindHe+')')}"${act?' aria-current="page"':''}>
+        <span class="ic">${ic}</span><span class="fav-txt"><span class="fav-name">${esc(name)}</span>${sub?`<span class="fav-ctx">${esc(sub)}</span>`:''}</span></button>
+      ${this.arrowsHTML('fav-'+k,name,i,n,`Favorites.move('favorite','${k}',`)}
+      <button type="button" class="fav-more" data-fkey="fav-${k}-more" aria-haspopup="true" aria-label="אפשרויות עבור ${esc(name)}" title="אפשרויות" onclick="Favorites.rowMenu(event,'${k}')"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+    </li>`;
+  },
+  folderHTML(o,i,n,ctx){
+    const fid=+o.id, kids=this.inFolder(fid), shown=ctx.filt?kids.filter(f=>ctx.shown.has(f)):kids;
+    if(ctx.filt&&!shown.length) return '';
+    // opened around the matches while a search is on, without saving that
+    const open=ctx.filt?true:!o.collapsed;
+    const name=String(o.name||'');
+    return `<li class="fav-node fav-folder" data-fav-folder-id="${fid}">
+      <div class="fav-folder-head">
+        <button type="button" class="fav-folder-btn" data-fkey="folder-${fid}" aria-expanded="${open?'true':'false'}" aria-controls="fav-fb-${fid}"${ctx.filt?' aria-disabled="true"':''}
+          title="${esc(name)}" aria-label="${esc(name)} — תיקייה, ${kids.length} מועדפים" onclick="Favorites.toggleFolder(${fid})">
+          <i class="fa-solid fa-chevron-${open?'down':'left'} fav-caret" aria-hidden="true"></i>
+          <span class="ic"><i class="fa-solid fa-folder" aria-hidden="true"></i></span>
+          <span class="fav-name">${esc(name)}</span><span class="fav-count" aria-hidden="true">${kids.length}</span></button>
+        ${this.arrowsHTML('folder-'+fid,name,i,n,`Favorites.move('folder',${fid},`)}
+        <button type="button" class="fav-more" data-fkey="folder-${fid}-more" aria-haspopup="true" aria-label="אפשרויות תיקייה ${esc(name)}" title="אפשרויות תיקייה" onclick="Favorites.folderMenu(event,${fid})"><i class="fa-solid fa-ellipsis-vertical" aria-hidden="true"></i></button>
+      </div>
+      <ul class="fav-list fav-folder-body" id="fav-fb-${fid}" data-fav-folder="${fid}" aria-label="${esc(name)}"${open?'':' hidden'}>${shown.map((f,j)=>this.rowHTML(f,j,shown.length,ctx)).join('')}</ul>
+    </li>`;
+  },
+  /* Called by renderSidebar, which runs on every change of screen: only the
+     "you are here" mark moves, so a search being typed is never redrawn
+     under the caret. */
+  onSidebar(){
+    if(!meId()){ if(st.favorites||this._uid) this.reset(); this.render(); return; }
+    const sec=document.getElementById('fav-section'); if(!sec) return;
+    if(sec.hidden){ this.render(); return; }
+    sec.querySelectorAll('.fav-row').forEach(li=>{
+      const f=this.byKey(li.dataset.favId); if(!f) return;
+      const act=this.isActive(f), b=li.querySelector('.fav-open');
+      li.classList.toggle('active',act);
+      if(b){ if(act) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); }
+    });
+    this.syncStars();
+  },
+  /* ---- the star ---- */
+  starLabel(on){ return on?'הסרה ממועדפים':'הוספה למועדפים'; },
+  starHTML(kind,tid){
+    kind=kind==='dashboard'?'dashboard':'board'; tid=+tid;
+    const on=this.isFav(kind,tid), l=this.starLabel(on);
+    return `<button type="button" class="fav-star${on?' on':''}" data-fav-star="${kind}" data-fav-target="${tid}" aria-pressed="${on?'true':'false'}" aria-label="${l}" title="${l}"
+      onclick="event.stopPropagation();Favorites.toggleStar('${kind}',${tid})"><i class="fa-${on?'solid':'regular'} fa-star" aria-hidden="true"></i></button>`;
+  },
+  // the stars already on screen follow the list without being redrawn, so
+  // the one just pressed keeps the keyboard focus
+  syncStars(){
+    document.querySelectorAll('.fav-star[data-fav-star]').forEach(b=>{
+      const on=this.isFav(b.dataset.favStar,+b.dataset.favTarget), l=this.starLabel(on);
+      b.classList.toggle('on',on); b.setAttribute('aria-pressed',on?'true':'false');
+      b.setAttribute('aria-label',l); b.title=l;
+      const i=b.querySelector('i'); if(i) i.className='fa-'+(on?'solid':'regular')+' fa-star';
+    });
+  },
+  // the add/remove line of the sidebar's board menu
+  menuItemHTML(kind,tid){
+    kind=kind==='dashboard'?'dashboard':'board'; tid=+tid;
+    const on=this.isFav(kind,tid);
+    return `<button class="rm-item" data-fav-menu="${kind}" onclick="closeCellPops();Favorites.toggleStar('${kind}',${tid})"><i class="fa-${on?'solid':'regular'} fa-star"${on?' style="color:var(--yellow)"':''} aria-hidden="true"></i> ${this.starLabel(on)}</button>`;
+  },
+
+  /* ---- focus ---- */
+  captureFocus(){
+    const a=document.activeElement, sec=document.getElementById('fav-section');
+    if(!a||!sec||!sec.contains(a)||!a.dataset||!a.dataset.fkey) return null;
+    return {key:a.dataset.fkey,sel:(a.tagName==='INPUT'&&a.selectionStart!=null)?[a.selectionStart,a.selectionEnd]:null};
+  },
+  focusKey(key,sel){
+    if(!key) return false;
+    const el=document.querySelector('#fav-section [data-fkey="'+String(key).replace(/[^\w-]/g,'')+'"]');
+    if(!el||el.disabled) return false;
+    el.focus();
+    if(sel&&el.setSelectionRange) try{ el.setSelectionRange(sel[0],sel[1]); }catch(e){}
+    return document.activeElement===el;
+  },
+  // the row after this one in reading order, or the one before it
+  adjacentKey(key){
+    const rows=[...document.querySelectorAll('#fav-section .fav-open,#fav-section .fav-folder-btn')];
+    const i=rows.findIndex(b=>b.dataset.fkey===key); if(i<0) return 'head';
+    const nb=rows[i+1]||rows[i-1];
+    return nb?nb.dataset.fkey:'head';
+  },
+
+  /* ---- the section's head ---- */
+  toggleSection(){
+    if(!st.favorites) return;
+    const now=!st.favorites.section_collapsed;
+    this.mutate(()=>{ st.favorites.section_collapsed=now; },
+      ()=>api('/api/favorites/prefs',this._json('PATCH',{section_collapsed:now})));
+  },
+  toggleSearch(){
+    this.searchOpen=!this.searchOpen;
+    if(this.searchOpen){
+      this.arrange=false;
+      if(st.favorites&&st.favorites.section_collapsed) this.toggleSection();
+      this.render(); this.focusKey('q');
+    }else{
+      // a filter nobody can see any more would only hide favourites
+      this.q=''; this.kind='all';
+      this.render(); this.focusKey('search-btn');
+    }
+  },
+  setQ(v){ this.q=String(v||''); this.renderList(); },
+  setKind(k){ this.kind=['board','dashboard'].includes(k)?k:'all'; this.render(); },
+  clearSearch(){ this.q=''; this.kind='all'; this.render(); this.focusKey(this.searchOpen?'q':'head'); },
+  qKey(e){
+    if(e.key==='Escape'){
+      e.preventDefault(); e.stopPropagation();
+      if(this.filtering()) this.clearSearch();
+      else{ this.searchOpen=false; this.render(); this.focusKey('search-btn'); }
+    }else if(e.key==='Enter'){
+      e.preventDefault();
+      const b=document.querySelector('#fav-list .fav-open'); if(b) b.click();
+    }
+  },
+  setArrange(on){
+    this.arrange=!!on;
+    if(this.arrange){
+      this.q=''; this.kind='all'; this.searchOpen=false;
+      if(st.favorites&&st.favorites.section_collapsed) this.toggleSection();
+    }
+    this.render();
+    if(this.arrange){ const b=document.querySelector('#fav-section .fav-arr:not([disabled])'); if(b) b.focus(); else this.focusKey('arrange-done'); }
+    else this.focusKey('menu-btn');
+  },
+
+  /* ---- menus ----
+     The popovers every other sidebar menu uses (openCellPop). Opened from the
+     keyboard (a click with no pointer, detail 0) the first entry takes the
+     focus, Escape closes and gives it back to the button, and the arrows walk
+     the entries. */
+  _openMenu(e,html){
+    e.stopPropagation(); e.preventDefault();
+    const btn=e.currentTarget;
+    this._menuKey=btn&&btn.dataset?btn.dataset.fkey:null;
+    const pop=openCellPop(btn,`<div class="row-menu fav-menu" onclick="event.stopPropagation()" onkeydown="Favorites.menuKey(event)">${html}</div>`,'row-menu-pop');
+    if(pop && e.detail===0){ const f=pop.querySelector('button,a'); if(f) f.focus(); }
+  },
+  menuKey(ev){
+    if(ev.key==='Escape'){ ev.preventDefault(); ev.stopPropagation(); closeCellPops(); this.focusKey(this._menuKey); return; }
+    if(ev.key!=='ArrowDown'&&ev.key!=='ArrowUp') return;
+    const items=[...ev.currentTarget.querySelectorAll('button')].filter(b=>b.offsetParent!==null&&!b.disabled);
+    if(!items.length) return;
+    ev.preventDefault();
+    const i=items.indexOf(document.activeElement);
+    items[(i+(ev.key==='ArrowDown'?1:-1)+items.length)%items.length].focus();
+  },
+  sectionMenu(e){
+    this._openMenu(e,`<button class="rm-item" onclick="closeCellPops();Favorites.newFolder()"><i class="fa-solid fa-folder-plus" aria-hidden="true"></i> תיקייה חדשה</button>
+      <button class="rm-item" onclick="closeCellPops();Favorites.setArrange(${this.arrange?'false':'true'})"><i class="fa-solid fa-arrow-down-up-across-line" aria-hidden="true"></i> ${this.arrange?'סיום סידור':'סידור מועדפים'}</button>`);
+  },
+  // where a favourite stands: its list and its index in it
+  _where(lay,key){
+    for(const fid of Object.keys(lay.folders)){
+      const i=lay.folders[fid].findIndex(id=>String(id)===String(key));
+      if(i>=0) return {list:lay.folders[fid],i,fid:+fid};
+    }
+    const i=lay.root.findIndex(n=>n.type==='favorite'&&String(n.id)===String(key));
+    return i>=0?{list:lay.root,i,fid:null}:null;
+  },
+  rowMenu(e,key){
+    const f=this.byKey(key); if(!f) return;
+    const k=this.keyOf(f), rows=[];
+    rows.push(`<button class="rm-item" onclick="closeCellPops();Favorites.open('${k}')"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> פתיחה</button>`);
+    // a favourite still waiting for its id has no place to be moved from yet
+    if(f._tmp){ /* opening and removing only */ }
+    else if(this.filtering()) rows.push(`<div class="rm-note">הסידור זמין כשהחיפוש והסינון כבויים</div>`);
+    else{
+      const w=this._where(this.layout(),k);
+      if(w){
+        if(w.i>0) rows.push(`<button class="rm-item" onclick="closeCellPops();Favorites.move('favorite','${k}',-1)"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i> העברה למעלה</button>`);
+        if(w.i<w.list.length-1) rows.push(`<button class="rm-item" onclick="closeCellPops();Favorites.move('favorite','${k}',1)"><i class="fa-solid fa-arrow-down" aria-hidden="true"></i> העברה למטה</button>`);
+        const targets=[];
+        if(w.fid!=null) targets.push(`<button class="rm-item" onclick="closeCellPops();Favorites.moveToFolder('${k}',null)"><i class="fa-solid fa-inbox" aria-hidden="true"></i> רשימה ראשית</button>`);
+        this.folderList().slice().sort(this._pos).forEach(o=>{ if(o.id!==w.fid)
+          targets.push(`<button class="rm-item" onclick="closeCellPops();Favorites.moveToFolder('${k}',${+o.id})" title="${esc(o.name)}"><i class="fa-solid fa-folder" aria-hidden="true"></i> ${esc(o.name)}</button>`); });
+        if(targets.length) rows.push(isMobile()
+          ? `<div class="rm-sub-label">העברה לתיקייה</div>${targets.join('')}`
+          : `<div class="pop-sub"><button class="rm-item" onclick="togglePopSub(event)"><i class="fa-solid fa-folder-tree" aria-hidden="true"></i> העברה לתיקייה
+               <i class="fa-solid fa-chevron-left pop-sub-caret" aria-hidden="true"></i></button><div class="pop-subm">${targets.join('')}</div></div>`);
+      }
+    }
+    rows.push(`<button class="rm-item" onclick="closeCellPops();Favorites.remove('${k}',{fromRow:true})"><i class="fa-regular fa-star" aria-hidden="true"></i> הסרה ממועדפים</button>`);
+    this._openMenu(e,rows.join(''));
+  },
+  folderMenu(e,fid){
+    const o=this.folderById(fid); if(!o) return;
+    const rows=[`<button class="rm-item" onclick="closeCellPops();Favorites.renameFolder(${+fid})"><i class="fa-solid fa-pen" aria-hidden="true"></i> שינוי שם</button>`];
+    if(!this.filtering()){
+      const lay=this.layout(), i=lay.root.findIndex(n=>n.type==='folder'&&n.id===+fid);
+      if(i>0) rows.push(`<button class="rm-item" onclick="closeCellPops();Favorites.move('folder',${+fid},-1)"><i class="fa-solid fa-arrow-up" aria-hidden="true"></i> העברה למעלה</button>`);
+      if(i>=0&&i<lay.root.length-1) rows.push(`<button class="rm-item" onclick="closeCellPops();Favorites.move('folder',${+fid},1)"><i class="fa-solid fa-arrow-down" aria-hidden="true"></i> העברה למטה</button>`);
+    }
+    rows.push(`<button class="rm-item danger" onclick="closeCellPops();Favorites.deleteFolder(${+fid})"><i class="fa-solid fa-trash" aria-hidden="true"></i> מחיקת תיקייה</button>`);
+    this._openMenu(e,rows.join(''));
+  },
+
+  /* ---- reordering ---- */
+  move(type,id,dir){
+    if(this.filtering()||!st.favorites) return;
+    const lay=this.layout();
+    let list,i;
+    if(type==='folder'){ list=lay.root; i=list.findIndex(n=>n.type==='folder'&&n.id===+id); }
+    else{ const w=this._where(lay,id); if(!w) return; list=w.list; i=w.i; }
+    const j=i+dir; if(i<0||j<0||j>=list.length) return;
+    [list[i],list[j]]=[list[j],list[i]];
+    // the keyboard stays on what was moved, so a second press moves it again
+    const base=(type==='folder'?'folder-':'fav-')+String(id);
+    const arrow=base+(dir<0?'-up':'-down');
+    this.saveLayout(lay,this.arrange?[arrow,base]:[base+'-more',base]);
+  },
+  moveToFolder(key,fid){
+    if(this.filtering()||!st.favorites) return;
+    const lay=this.layout(), w=this._where(lay,key); if(!w) return;
+    const id=w.list===lay.root?w.list[w.i].id:w.list[w.i];
+    w.list.splice(w.i,1);
+    if(fid==null) lay.root.push({type:'favorite',id});
+    else (lay.folders[String(+fid)]=lay.folders[String(+fid)]||[]).push(id);
+    const o=fid!=null?this.folderById(fid):null;
+    this.saveLayout(lay,[(o&&o.collapsed)?'folder-'+(+fid):'fav-'+key,'head']);
+  },
+  /* Drag on a desktop: the top level holds folders and favourites, a folder
+     holds favourites only — a folder dragged over another folder's list is
+     refused there (put). forceFallback as every other drag here has it:
+     without it the browser's native drag takes the gesture and nothing
+     starts, while every harness still passes. Off on a touch screen for the
+     reason syncSidebarDrag gives, and never built while a search is on. */
+  initDrag(){
+    if(!window.Sortable||this.filtering()) return;
+    const root=document.getElementById('fav-root'); if(!root) return;
+    const off=isTouch();
+    const common={animation:150,forceFallback:true,fallbackOnBody:true,fallbackTolerance:4,
+      ghostClass:'sortable-ghost',dragClass:'sortable-drag',disabled:off,
+      filter:'.fav-more,.fav-arr',preventOnFilter:false,
+      onStart:()=>document.body.classList.add('fav-dragging'),
+      onEnd:()=>{ document.body.classList.remove('fav-dragging'); setTimeout(()=>Favorites.dropped(),0); }};
+    sortableOn(root,Object.assign({},common,{group:{name:'fav',pull:true,put:true},draggable:'>.fav-node'}));
+    root.querySelectorAll('.fav-folder-body').forEach(ul=>sortableOn(ul,Object.assign({},common,{
+      group:{name:'fav',pull:true,put:(to,from,dragEl)=>!(dragEl&&dragEl.classList&&dragEl.classList.contains('fav-folder'))},
+      draggable:'>.fav-row'})));
+  },
+  // the order the drop left on screen, read back as a layout and saved
+  dropped(){
+    const root=document.getElementById('fav-root'); if(!root||!st.favorites) return;
+    const direct=(c,cls)=>[...c.children].filter(el=>el.classList.contains(cls)
+      &&!el.classList.contains('sortable-drag')&&!el.classList.contains('sortable-fallback'));
+    const num=s=>/^\d+$/.test(String(s))?+s:null;
+    const lay={root:[],folders:{}};
+    direct(root,'fav-node').forEach(li=>{
+      if(li.classList.contains('fav-folder')){
+        const fid=+li.dataset.favFolderId; lay.root.push({type:'folder',id:fid});
+        const body=li.querySelector(':scope>.fav-folder-body');
+        lay.folders[String(fid)]=body?direct(body,'fav-row').map(r=>num(r.dataset.favId)).filter(x=>x!=null):[];
+      }else{ const id=num(li.dataset.favId); if(id!=null) lay.root.push({type:'favorite',id}); }
+    });
+    if(JSON.stringify(lay)===JSON.stringify(this.layout())) return;
+    this.saveLayout(lay);
+  },
+
+  /* ---- folders ---- */
+  toggleFolder(fid){
+    if(this.filtering()) return;          // opened for the search; her own state is untouched
+    const o=this.folderById(fid); if(!o) return;
+    const now=!o.collapsed;
+    this.mutate(()=>{ const x=this.folderById(fid); if(x) x.collapsed=now; },
+      ()=>api('/api/favorites/folders/'+(+fid),this._json('PATCH',{collapsed:now})));
+  },
+  folderModal(fid){
+    const o=fid!=null?this.folderById(fid):null;
+    showModal(`<h2><i class="fa-solid fa-folder-plus" style="color:var(--primary)"></i> ${o?'שינוי שם תיקייה':'תיקייה חדשה במועדפים'}</h2>
+      <div class="mbody">
+        <div class="field"><label for="favf-name">שם התיקייה</label>
+          <input id="favf-name" maxlength="80" value="${o?esc(o.name):''}" aria-describedby="favf-err"
+            onkeydown="if(event.key==='Enter'){event.preventDefault();Favorites.saveFolder(${o?+o.id:'null'});}"></div>
+        <div id="favf-err" class="fav-err" role="alert"></div>
+      </div>
+      <div class="mfoot"><button class="btn btn-primary" onclick="Favorites.saveFolder(${o?+o.id:'null'})"><i class="fa-solid fa-check"></i> ${o?'שמירה':'יצירת תיקייה'}</button>
+        <button class="btn btn-ghost" onclick="closeModals()">ביטול</button></div>`);
+    setTimeout(()=>{ const n=document.getElementById('favf-name'); if(n){ n.focus(); if(n.select) n.select(); } },40);
+  },
+  newFolder(){ this.folderModal(null); },
+  renameFolder(fid){ this.folderModal(fid); },
+  /* The server says why a name will not do — empty, or one she already has —
+     and that sentence is shown in the dialog, which stays open to fix it. */
+  async saveFolder(fid){
+    const inp=document.getElementById('favf-name'), err=document.getElementById('favf-err');
+    const name=((inp&&inp.value)||'').trim();
+    const say=m=>{ if(err) err.textContent=m; else toast(m); if(inp) inp.focus(); };
+    if(!name) return say('צריך שם לתיקייה');
+    if(this._savingFolder) return;
+    this._savingFolder=true;
+    try{
+      const r=fid!=null
+        ? await api('/api/favorites/folders/'+(+fid),this._json('PATCH',{name}))
+        : await api('/api/favorites/folders',this._json('POST',{name}));
+      closeModals();
+      if(st.favorites){
+        this._seq++;
+        if(fid!=null){ const o=this.folderById(fid); if(o) o.name=(r&&r.name)||name; }
+        else if(r&&r.id!=null && !this.folderById(r.id))
+          st.favorites.folders.push(Object.assign({position:this.nextRootPos(),collapsed:false},r));
+      }
+      this.render();
+      toast(fid!=null?'שם התיקייה עודכן':'התיקייה נוצרה');
+      if(!st.favorites) this.load();
+    }catch(e){
+      say((e&&e.status===400&&typeof e.detail==='string'&&e.detail)||'השינוי לא נשמר. אפשר לנסות שוב');
+    }finally{ this._savingFolder=false; }
+  },
+  deleteFolder(fid){
+    const o=this.folderById(fid); if(!o) return;
+    askConfirm('למחוק את התיקייה? המועדפים שבתוכה יעברו לרשימה הראשית',async()=>{
+      const next=this.adjacentKey('folder-'+(+fid));
+      const res=await this.mutate(()=>{
+        let p=this.nextRootPos();
+        this.inFolder(fid).forEach(f=>{ f.folder_id=null; f.position=p++; });
+        st.favorites.folders=this.folderList().filter(x=>x.id!==+fid);
+      },()=>api('/api/favorites/folders/'+(+fid),{method:'DELETE'}),
+      ()=>{ if(!this.focusKey(next)) this.focusKey('head'); });
+      if(res.ok){ toast('התיקייה נמחקה'); this.load(); }
+    },{title:'מחיקת תיקייה',confirmText:'מחיקה',note:'התיקייה: '+(o.name||'')});
+  },
+};
+
 
 boot();
 </script>
