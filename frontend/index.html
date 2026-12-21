@@ -32802,9 +32802,13 @@ Dash.Editor = {
                 </select></div>`;}).join('')}
           </div></div>`:''}
         ${['pie','donut'].includes(d.chart.type)?'':`<div style="margin-top:8px">
-          <select class="inp" onchange="Dash.Editor.chart('split',this.value)">
+          <select class="inp" onchange="Dash.Editor.split(this.value)">
             ${this.splitOptions().map(([v,l])=>
               `<option value="${v}" ${(d.chart.split||'')===v?'selected':''}>${esc(l)}</option>`).join('')}
+            ${this.splitColumns().length?`<optgroup label="עמודות הלוח">
+              ${this.splitColumns().map(c=>`<option value="${esc(c.id)}" ${
+                 d.chart.split===c.id?'selected':''}>${esc(c.title||c.id)}</option>`).join('')}
+            </optgroup>`:''}
           </select></div>`}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
           <select class="inp" style="flex:1;min-width:120px" onchange="Dash.Editor.chart('sort',this.value)">
@@ -33161,15 +33165,36 @@ Dash.Editor = {
   dim(v){
     this.draft.chart.dimension=v||undefined;
     if(!v) delete this.draft.chart.dimension;
+    this.mapCol(v);
+    // splitting by what the bars are grouped by is refused by the server —
+    // one series per category says nothing — so the split lets go instead
+    if(v && this.draft.chart.split===v) delete this.draft.chart.split;
+    this.paint();
+  },
+  /* The same column named on every source board, through the mapping — what
+     a column dimension needs, and now a column split too. */
+  mapCol(v){
     const col=this.dimColumns().find(c=>c.id===v);
-    if(col){
-      const map=this.draft.mapping||(this.draft.mapping={});
-      for(const bid of this.srcIds()){
-        const twin=((this.boards[bid]||{}).dims||[]).find(
-          x=>(x.title||'').trim()===(col.title||'').trim() && x.type===col.type);
-        if(twin){ map[String(bid)]=map[String(bid)]||{}; map[String(bid)][v]=twin.id; }
-      }
+    if(!col) return;
+    const map=this.draft.mapping||(this.draft.mapping={});
+    for(const bid of this.srcIds()){
+      const twin=((this.boards[bid]||{}).dims||[]).find(
+        x=>(x.title||'').trim()===(col.title||'').trim() && x.type===col.type);
+      if(twin){ map[String(bid)]=map[String(bid)]||{}; map[String(bid)][v]=twin.id; }
     }
+  },
+  /* A stack by a column of the board — monday's "חוזים לפי חודש, מוערם לפי
+     רשות" stacks by a status/dropdown column of the board, and the split
+     offered only group, status, person and source board, so that chart
+     could not be built here. Any column that may group a chart may split
+     one, except the one it is already grouped by. */
+  splitColumns(){
+    const dim=this.draft.chart.dimension;
+    return this.dimColumns().filter(c=>c.id!==dim);
+  },
+  split(v){
+    if(!v) delete this.draft.chart.split; else this.draft.chart.split=v;
+    this.mapCol(v);
     this.paint();
   },
   chart(k,v){

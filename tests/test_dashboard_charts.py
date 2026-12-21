@@ -239,7 +239,16 @@ def test_an_empty_dimension_becomes_a_category_that_can_be_hidden(client, admin_
 
 
 def test_the_source_board_is_a_series_and_never_a_dimension(client, admin_id):
-    """R06 — "להציג לוחות מקור כסדרות; לוח מקור אינו ממד קיבוץ נוסף"."""
+    """R06 — "להציג לוחות מקור כסדרות; לוח מקור אינו ממד קיבוץ נוסף".
+
+    With ONE measure a series is named by its value alone — "לוח א", not
+    "ספירה · לוח א". It used to carry the measure's name in front of every
+    entry, which says nothing when there is only one measure, and monday's
+    legend reads just the value ("אבן יהודה"); a stack by a city column with
+    a couple of dozen entries each opening "ספירה ·" was the report. With
+    several measures the prefix is what tells "סכום · X" from "ממוצע · X",
+    so there it stays — asserted at the bottom.
+    """
     env = _env(client, admin_id)
     a, b = _board(client, admin_id, "לוח א"), _board(client, admin_id, "לוח ב")
     _item(client, a, admin_id, "a1", status="done")
@@ -258,11 +267,23 @@ def test_the_source_board_is_a_series_and_never_a_dimension(client, admin_id):
                        "split": "board"}).json()["widget"]
     out = _chart(client, admin_id, d["id"], w["id"])
     assert len(out["series"]) == 2
-    assert {s["label"] for s in out["series"]} == {"ספירה · לוח א", "ספירה · לוח ב"}
+    assert {s["label"] for s in out["series"]} == {"לוח א", "לוח ב"}
     byname = {s["label"]: s for s in out["series"]}
     i = [c["label"] for c in out["categories"]].index("בוצע")
-    assert byname["ספירה · לוח א"]["points"][i] == 2
-    assert byname["ספירה · לוח ב"]["points"][i] == 1
+    assert byname["לוח א"]["points"][i] == 2
+    assert byname["לוח ב"]["points"][i] == 1
+
+    # Two measures: the prefix is back, because without it the legend would
+    # hold two entries called "לוח א".
+    d = client.get(f"/api/dashboards/{d['id']}", headers=AS(admin_id)).json()
+    two = _widget(client, admin_id, d,
+                  metrics=[{"key": "c", "calc": "count"},
+                           {"key": "c2", "calc": "count", "title": "עוד ספירה"}],
+                  chart={"type": "vbar", "dimension": "status",
+                         "split": "board"}).json()["widget"]
+    out2 = _chart(client, admin_id, d["id"], two["id"])
+    assert {s["label"] for s in out2["series"]} == \
+        {"ספירה · לוח א", "ספירה · לוח ב", "עוד ספירה · לוח א", "עוד ספירה · לוח ב"}
 
 
 def test_splitting_by_the_dimension_itself_is_refused(client, admin_id):
@@ -436,23 +457,30 @@ def test_too_many_categories_blocks_with_an_explanation_and_cuts_nothing(
 
 
 def test_the_series_cap_counts_the_combinations_not_the_metrics(client, admin_id):
-    """R10 — "10 סדרות לתרשים, כולל סדרות שנוצרו ממדדים מרובים". Three
-    measures split four ways is twelve series, not three."""
+    """R10 — "סדרות לתרשים, כולל סדרות שנוצרו ממדדים מרובים". Two measures
+    split thirteen ways is twenty-six series, not two.
+
+    The cap is 25, no longer 10: a split may now be a column of the board,
+    and the column monday users stack by — a city/authority column — holds a
+    couple of dozen labels (the "פורטפוליו" chart that asked for this had
+    19), so at 10 that chart was refused outright. 25 draws it and still
+    refuses a legend nobody can read; 26 is the first number over it.
+    """
     env = _env(client, admin_id)
     bid = _board(client, admin_id, "סדרות")
     col = _add_col(client, bid, admin_id, {"type": "number", "title": "ערך"})
-    for i in range(4):
+    for i in range(13):
         g = _group(client, bid, admin_id, f"ג{i}")
         _item(client, bid, admin_id, f"פ{i}", group_id=g, cf={col["id"]: i})
     d = _dash(client, admin_id, env, [bid])
-    metrics = [{"key": f"m{i}", "field": f"m{i}", "calc": "sum"} for i in range(3)]
-    mapping = {str(bid): {f"m{i}": col["id"] for i in range(3)}}
+    metrics = [{"key": f"m{i}", "field": f"m{i}", "calc": "sum"} for i in range(2)]
+    mapping = {str(bid): {f"m{i}": col["id"] for i in range(2)}}
     w = _widget(client, admin_id, d, mapping=mapping, metrics=metrics,
                 chart={"type": "vbar", "dimension": "status",
                        "split": "group"}).json()["widget"]
     out = _chart(client, admin_id, d["id"], w["id"])
     assert out["state"] == "too_many" and out["limit"] == "series"
-    assert out["found"] == 12 and out["max"] == 10
+    assert out["found"] == 26 and out["max"] == 25
 
 
 # ── DASH-22.2 · הצבעים ──────────────────────────────────────────────────────

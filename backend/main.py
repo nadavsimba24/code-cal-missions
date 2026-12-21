@@ -8045,6 +8045,23 @@ def _widget_required(db, d, w):
                 unmapped.add(key)
                 continue
             cols.add((bid, str(cid)))
+        # A chart's grouping and split columns, resolved the way the
+        # computation resolves them (_dash_dim_column) and not only through
+        # the loop above. The two disagreed in two places: a key with no
+        # mapping entry is read by the chart as the column id itself, and a
+        # key spelled like a built-in field ("priority") is skipped above yet
+        # read through its mapping. Either way a column the reader has "none"
+        # on was drawn on their chart — a widget sent straight to the API,
+        # never built by the editor, read SECRET_A off a column its own author
+        # was refused (code review, 2026-12-21). Whatever the chart will read
+        # is what gets checked.
+        if w is not None and w.type == "chart":
+            for key in ((w.chart or {}).get("dimension"), (w.chart or {}).get("split")):
+                if not key or key in CHART_SPLITS:
+                    continue
+                col = _dash_dim_column(db, bid, key, mapping)
+                if col is not None:
+                    cols.add((bid, str(col.get("id"))))
 
     # ── the walk ──
     # Each round expands the columns found so far into the columns and boards
@@ -9807,24 +9824,30 @@ def _dash_check_builtin_dim(db, sources, key, mapping, what):
                  "בחרי עמודה של הלוח.")
 
 
-def _dash_dim_ok(db, sources, dim, mapping):
+def _dash_dim_ok(db, sources, dim, mapping, *, split=False):
     """A dimension is one of the four kinds, or a column that can be one.
 
     Returns the kind it behaves as, or raises. A text column is refused by
     name: R06 names four kinds rather than saying "any column" precisely
     because a chart grouped by free text is a chart with one bar per record.
+
+    A SPLIT by a column is held to the same rule (`split=True` only changes
+    the words): a series per free-text value is a legend with one entry per
+    record, which is the same chart that says nothing, turned sideways.
     """
     if not dim or dim in CHART_DIMS:
         return dim
+    noun, verb = ("לפיצול", "לפצל") if split else ("לקיבוץ", "לקבץ")
     seen = None
     for sc in sources:
         col = _dash_dim_column(db, sc["board_id"], dim, mapping)
         if col is None:
-            raise HTTPException(400, "העמודה שנבחרה לקיבוץ אינה קיימת בלוח המקור")
+            raise HTTPException(400, f"העמודה שנבחרה {noun} אינה קיימת בלוח המקור")
         if col.get("type") not in CHART_DIM_COLUMN_TYPES:
             raise HTTPException(
-                400, f'לא ניתן לקבץ לפי "{col.get("title") or dim}" — '
-                     "קיבוץ אפשרי לפי סטטוס, רשימה נפתחת, אדם, תאריך או סימון")
+                400, f'לא ניתן {verb} לפי "{col.get("title") or dim}" — '
+                     + ("פיצול" if split else "קיבוץ")
+                     + " אפשרי לפי סטטוס, רשימה נפתחת, אדם, תאריך או סימון")
         seen = col.get("type")
     return "date" if seen in ("date", "created_at") else seen
 
@@ -9863,7 +9886,15 @@ def _dash_validate_chart(w_type, chart, metrics, db=None, sources=None, mapping=
             # R06 — "עוגה ודונאט משתמשות במדד אחד וללא פיצול נוסף."
             raise HTTPException(400, "עוגה ודונאט אינן תומכות בפיצול לסדרות")
         if split not in CHART_SPLITS:
-            raise HTTPException(400, "פיצול אפשרי לפי קבוצה, סטטוס, אדם או לוח מקור")
+            # A column of the board may split a chart as it may group one —
+            # monday stacks a month axis by a city column, and there is no
+            # built-in that column could have been. The built-in `date` is
+            # still no split (it is in CHART_DIMS but not CHART_SPLITS): a
+            # series per period is what the dimension is for.
+            if db is None or not _dash_split_of(split):
+                raise HTTPException(400, "פיצול אפשרי לפי קבוצה, סטטוס, אדם, לוח מקור "
+                                         "או עמודת סטטוס, רשימה נפתחת, אדם, תאריך או סימון")
+            _dash_dim_ok(db, sources or [], split, mapping or {}, split=True)
         _dash_check_builtin_dim(db, sources or [], split, mapping or {}, "לפצל")
         if split == dim or split == dim_kind:
             # "לוח מקור אינו ממד קיבוץ נוסף", and no more is the dimension
@@ -10225,8 +10256,16 @@ CHART_TYPES = ("vbar", "hbar", "pie", "donut", "stacked", "line")
 CHART_PERIODS = ("day", "week", "month", "quarter", "year")
 # R10. The series cap counts every combination that reaches the legend —
 # "כולל סדרות שנוצרו ממדדים מרובים" — so two metrics split three ways is six.
+#
+# The series cap was 10, which was enough while a split could only be a
+# group, a status, a person or a board. A split by a COLUMN is what monday
+# users actually stack by — a month axis stacked by a city/authority column
+# holds a couple of dozen labels (the chart that asked for this had 19) — and
+# at 10 that chart was refused as "too_many" outright. 25 lets that chart
+# draw while still refusing a legend nobody can read; _CHART_PALETTE holds
+# at least as many colours, so no two series of one chart share one.
 CHART_MAX_CATEGORIES = 50
-CHART_MAX_SERIES = 10
+CHART_MAX_SERIES = 25
 # The category a record with no value for the dimension falls into. "ממד ריק
 # מוצג בקטגוריית ללא ערך כברירת מחדל וניתן להסתירו" — and R06 is explicit
 # that this is a DIFFERENT setting from the numeric empty policy of R03.
@@ -10337,6 +10376,86 @@ def _dash_dim_column(db, board_id, dim, mapping):
     cid = (mapping.get(str(board_id)) or {}).get(dim) or dim
     return next((c for c in _dash_cols(db, board_id)
                  if str(c.get("id")) == str(cid)), None)
+
+
+def _dash_split_of(split):
+    """The split a chart's settings name, or None when there is none to use.
+
+    One answer for the three places that ask — the save-time check, the
+    computation and the drill-down — because they used to each test
+    `split in CHART_SPLITS` on their own, and a split the save accepted but
+    the drill-down ignored would open a segment onto the whole bar.
+
+    A built-in split is one of CHART_SPLITS. Anything else that is not a
+    built-in DIMENSION is a column key, resolved per board through the
+    widget's mapping exactly as a column dimension is (_dash_dim_column);
+    whether that column exists and is of a groupable type was decided at
+    save (_dash_dim_ok), and a column deleted since then is the needs_fix of
+    _widget_state, because the split key is one of _widget_field_keys.
+    """
+    if not split:
+        return None
+    if split in CHART_SPLITS:
+        return split
+    return None if split in CHART_DIMS else split
+
+
+def _dash_dim_is_date(db, d, w, dim, mapping):
+    """Whether a COLUMN dimension is a date, and so drawn as a calendar.
+
+    R06 — "תאריך תמיד כרונולוגי" — is about what the axis IS, not about
+    which word picked it. A chart grouped by a date column used to fall to
+    _dash_sort_categories and come out in label order, "אוגוסט 2027" before
+    "פברואר 2027", with the empty months simply missing. The kind is the
+    one _dash_dim_ok gave the column at save; asked again here because a
+    widget only stores the column's id.
+
+    Every source whose column resolves must be a date: the chronological
+    branch walks period keys with _period_next, and one board answering
+    with status labels would put a word where a "2027-02" is expected.
+    """
+    if not dim or dim in CHART_DIMS:
+        return dim == "date"
+    seen = False
+    for s in _widget_sources(d, w):
+        col = _dash_dim_column(db, s["board_id"], dim, mapping)
+        if col is None:
+            continue
+        if col.get("type") not in ("date", "created_at"):
+            return False
+        seen = True
+    return seen
+
+
+def _dash_split_option_colors(db, d, w, split, mapping):
+    """A status COLUMN's own option colours, keyed as its split series are.
+
+    The column analogue of _dash_status_colors, for the series rather than
+    the categories: "ברירת המחדל לצבעי סטטוס תילקח מהלוח" (DASH-22.2), and a
+    stack by a status column whose segments ignore the colours the board
+    shows them in is a chart that has to be learned twice. Keyed by label —
+    what _dash_column_dim_values makes the series key of — and by option id
+    as well, for a cell that holds only the id. Read, never written; the
+    chart's own `colors` map still wins.
+    """
+    out = {}
+    if not split or split in CHART_SPLITS or split in CHART_DIMS:
+        return out
+    for s in _widget_sources(d, w):
+        col = _dash_dim_column(db, s["board_id"], split, mapping)
+        if col is None or col.get("type") != "status":
+            continue
+        for o in _status_col_vocab(col):
+            # An option nobody coloured is stored as the neutral grey
+            # (_status_col_options), and taking it would paint every city of
+            # an uncoloured column the same grey — a stack nobody can read.
+            # Only a colour somebody chose is the column's; the rest take the
+            # palette by position, as a dropdown's values do.
+            if o.get("color") and str(o["color"]).lower() != "#c4c4c4":
+                out.setdefault(str(o["label"]), o["color"])
+                if o.get("id"):
+                    out.setdefault(str(o["id"]), o["color"])
+    return out
 
 
 def _dash_column_dim_values(db, task, col, period, names):
@@ -10474,8 +10593,19 @@ def _dash_status_colors(db, d, w):
 # A palette for series that have no colour of their own. The monday values
 # the rest of the product uses — nothing is invented here, and nothing is
 # purple (invariant 7).
+#
+# The first ten are the original palette and stay first, in their order: a
+# series takes its colour by position, so reordering them would repaint
+# every chart already on somebody's dashboard. The other fifteen came with
+# CHART_MAX_SERIES rising to 25, so a stack by a city column does not cycle
+# back and paint two cities alike. Monday's own label colours again — the
+# greens, oranges, reds, blues, browns and greys — with its purples, indigo
+# and berry left out on purpose.
 _CHART_PALETTE = ["#0073ea", "#00c875", "#fdab3d", "#e2445c", "#579bfc",
-                  "#ffcb00", "#037f4c", "#bb3354", "#00c2b8", "#9badbc"]
+                  "#ffcb00", "#037f4c", "#bb3354", "#00c2b8", "#9badbc",
+                  "#9cd326", "#ff642e", "#225091", "#ff7575", "#4eccc6",
+                  "#cab641", "#7f5347", "#0086c0", "#cd9282", "#66ccff",
+                  "#bca58a", "#808080", "#ffadad", "#74afcc", "#333333"]
 # How a series key carries its metric and its split half. Two characters that
 # cannot appear in a metric key or a board id, so splitting it back apart is
 # exact rather than a guess.
@@ -10579,7 +10709,7 @@ def _dash_chart(db, d, w, user_id, temp=None):
                     field=(None if blocked_field == "__bad__" else blocked_field))
 
     metrics = w.metrics or [{"key": "m", "calc": "count"}]
-    split = cfg["split"] if cfg["split"] in CHART_SPLITS else None
+    split = _dash_split_of(cfg["split"])
     if ctype in ("pie", "donut"):
         # "עוגה ודונאט משתמשות במדד אחד וללא פיצול נוסף" (R06).
         metrics, split = metrics[:1], None
@@ -10610,16 +10740,24 @@ def _dash_chart(db, d, w, user_id, temp=None):
                 cat_label.setdefault(ck, cl)
                 for sk, sl in splits:
                     full = mk if sk is None else mk + _SER_SEP + sk
-                    ser_label.setdefault(full, mlabel if sl is None else mlabel + " · " + sl)
+                    # With one measure the metric half says nothing — every
+                    # entry of the legend would begin "ספירה ·" — and monday's
+                    # legend reads just "אבן יהודה". With several it is what
+                    # tells "סכום · X" from "ממוצע · X", so it stays.
+                    ser_label.setdefault(
+                        full, mlabel if sl is None
+                        else (sl if len(metrics) == 1 else mlabel + " · " + sl))
                     cells.setdefault((full, ck), []).append(val)
                     counts[(full, ck)] = counts.get((full, ck), 0) + 1
 
     cat_keys = list(cat_label)
     if not cfg["show_no_value"]:
         cat_keys = [k for k in cat_keys if k != NO_VALUE_KEY]
-    if dim == "date":
+    if _dash_dim_is_date(db, d, w, dim, mapping):
         # "תאריך תמיד כרונולוגי" (R06), and the intervening periods are filled
-        # in so a gap is drawn as a gap rather than skipped (R07).
+        # in so a gap is drawn as a gap rather than skipped (R07). A date
+        # COLUMN is the same axis and takes the same branch — it used to be
+        # sorted by its Hebrew month names, alphabetically.
         real = sorted(k for k in cat_keys if k != NO_VALUE_KEY)
         filled, guard = [], 0
         if real:
@@ -10658,6 +10796,10 @@ def _dash_chart(db, d, w, user_id, temp=None):
                   or (status_colors.get(ck) if dim == "status" else None)
                   or _CHART_PALETTE[i % len(_CHART_PALETTE)])
         out_cats.append({"key": ck, "label": cat_label.get(ck, ck), "color": colour})
+    # A split by a status COLUMN paints each series in that option's colour,
+    # as the built-in status dimension paints its categories above; any
+    # other split, and any value the column does not list, takes the palette.
+    split_colors = _dash_split_option_colors(db, d, w, split, mapping)
     out_series = []
     for i, sk in enumerate(ser_keys):
         mk = _ser_metric(sk)
@@ -10679,7 +10821,10 @@ def _dash_chart(db, d, w, user_id, temp=None):
             points.append(None if state == "no_data" else result)
         out_series.append({
             "key": sk, "label": ser_label.get(sk, sk), "metric": mk, "calc": calc,
-            "color": cfg["colors"].get(sk) or _CHART_PALETTE[i % len(_CHART_PALETTE)],
+            "color": (cfg["colors"].get(sk)
+                      or (split_colors.get(sk.split(_SER_SEP, 1)[1])
+                          if split_colors and _SER_SEP in sk else None)
+                      or _CHART_PALETTE[i % len(_CHART_PALETTE)]),
             "unit": m.get("unit"), "points": points, **fmt})
     return dict(base, state=("ok" if out_cats else "no_data"),
                 dimension=dim, period=cfg["period"], split=split,
@@ -10704,7 +10849,7 @@ def _dash_narrow_to_cell(db, d, w, records, category, series, user_id):
         return records
     cfg = _chart_cfg(w)
     dim = cfg["dimension"]
-    split = cfg["split"] if cfg["split"] in CHART_SPLITS else None
+    split = _dash_split_of(cfg["split"])
     want_split = None
     if series and _SER_SEP in series:
         want_split = series.split(_SER_SEP, 1)[1]
