@@ -12855,6 +12855,19 @@ const Live = {
     try{ st.board=await api('/api/boards/'+id+(meId()?'?user_id='+meId():'')); }catch(e){ return; }
     if(!st.board || st.board.id!==id)return;
     refreshToolbar(); renderView();
+    /* …and on a paged board that was only half of it. Past the threshold the
+       board arrives without its rows — they live in Paged — so the read above
+       brought new groups and counts and left every row on screen as it was.
+       A rule that filed an item into another group ("כאשר «סטטוס ההליך»
+       משתנה ל«הכל חתום», העבר את הפריט לקבוצה", board 245) therefore kept it
+       in the old group until F5: for everybody else watching the board, and
+       for the person who made the change too whenever the stream's
+       automation.ran reached them in the same moment as their own answer —
+       apply() takes that event as "refresh the board" and never fetches the
+       row. The rows held are asked for again here, and the board is redrawn
+       only if they came back different. */
+    if(typeof Paged!=='undefined' && Paged.on && typeof revalidatePaged==='function')
+      await revalidatePaged(id);
   },
 
   /* An item this page itself just changed behind the board's back — an undo
