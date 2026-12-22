@@ -11093,8 +11093,17 @@ function advCell(t,f){
   if(f.col&&f.col.type==='link') return linkFilterWords(v);
   switch(f.kind){
     case 'people': {
+      /* Ids, and also the names the monday import keeps for a person with no
+         account here ("Deleted member"). The cell shows that name, so "ריק"
+         must not catch it — dropped as NaN before, it did. A name stays a
+         string, so "מוקצה ל", which compares numbers, never matches it. Same
+         rule as filter_ast._cell, so a big board and a small one agree. */
       const arr=Array.isArray(v)?v:(v==null||v===''?[]:[v]);
-      return arr.map(x=>(x&&typeof x==='object')?x.id:x).map(Number).filter(x=>!isNaN(x));
+      return arr.map(x=>(x&&typeof x==='object')?x.id:x)
+                .map(x=>{ const n=Number(x);
+                          if(x!=null&&String(x).trim()!==''&&!isNaN(n)) return n;
+                          return (typeof x==='string'&&x.trim())?x.trim():null; })
+                .filter(x=>x!=null);
     }
     case 'status': {
       if(v==null||v==='')return null;

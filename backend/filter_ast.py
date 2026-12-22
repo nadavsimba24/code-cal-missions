@@ -357,6 +357,13 @@ def _cell(item, field, kind, offset_min, ctype=None):
         return day_in_zone(item.get("due_date"), offset_min)
     v = cf.get(field)
     if kind == "people":
+        # Ids, and also the NAMES the monday import keeps when a person had no
+        # account here — "Deleted member" on 34 items of "ניהול פרויקטים 2026"
+        # (see the people branch of the import in main.py). The board shows
+        # that name in the cell, and dropping it here, as only ids were kept
+        # before, made "ריק" answer with rows that plainly have a project
+        # manager on screen. A name stays a string, so "מוקצה ל", which asks
+        # for an int id, can never match it by accident.
         arr = v if isinstance(v, list) else ([] if v in (None, "") else [v])
         out = []
         for x in arr:
@@ -364,7 +371,8 @@ def _cell(item, field, kind, offset_min, ctype=None):
             try:
                 out.append(int(x))
             except (TypeError, ValueError):
-                pass
+                if isinstance(x, str) and x.strip():
+                    out.append(x.strip())
         return out
     if kind == "status":
         if v in (None, ""):
